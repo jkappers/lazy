@@ -8,8 +8,8 @@ use lazy_domain::workspace::WorkspaceSettings;
 use lazy_domain::{
     AttachmentId, ChannelName, ChannelVisibility, ConversationId, ConversationKind, DisplayName,
     EmojiId, EmojiName, EventSeq, GroupHandle, GroupId, InvitationId, MessageDocument, MessageId,
-    OperationId, ReactionEmoji, Timestamp, UserId, Username, WebhookId, WorkspaceId, WorkspaceName,
-    WorkspaceRole,
+    OperationId, PageId, ReactionEmoji, Timestamp, UserId, Username, WebhookId, WorkspaceId,
+    WorkspaceName, WorkspaceRole,
 };
 use serde::{Deserialize, Serialize};
 
@@ -20,7 +20,7 @@ pub mod paths {
     use lazy_domain::connector::ConnectorProvider;
     use lazy_domain::{
         AttachmentId, ConversationId, EmojiId, GroupId, InvitationId, MessageId, OperationId,
-        UserId, WebhookId, WorkspaceId,
+        PageId, UserId, WebhookId, WorkspaceId,
     };
 
     pub const HEALTH: &str = "/healthz";
@@ -40,6 +40,14 @@ pub mod paths {
     pub const MESSAGE_ROUTE: &str = "/v1/messages/{message_id}";
     /// `PUT` sets or clears the caller's reaction with one emoji.
     pub const REACTIONS_ROUTE: &str = "/v1/messages/{message_id}/reactions";
+    /// `GET` lists a conversation's pages, `POST` creates one (D42).
+    pub const PAGES_ROUTE: &str = "/v1/conversations/{conversation_id}/pages";
+    /// `GET` returns one page, `PATCH` changes it, `DELETE` puts it in the trash.
+    pub const PAGE_ROUTE: &str = "/v1/pages/{page_id}";
+    /// `POST` brings a trashed page back.
+    pub const PAGE_RESTORE_ROUTE: &str = "/v1/pages/{page_id}/restore";
+    /// `DELETE` removes a trashed page for good.
+    pub const PAGE_PURGE_ROUTE: &str = "/v1/pages/{page_id}/purge";
     /// `PUT` replaces the caller's notification settings for a workspace.
     pub const NOTIFICATION_SETTINGS_ROUTE: &str =
         "/v1/workspaces/{workspace_id}/notification-settings";
@@ -457,6 +465,22 @@ pub mod paths {
 
     pub fn group(group_id: GroupId) -> String {
         format!("/v1/groups/{group_id}")
+    }
+
+    pub fn pages(conversation_id: ConversationId) -> String {
+        format!("/v1/conversations/{conversation_id}/pages")
+    }
+
+    pub fn page(page_id: PageId) -> String {
+        format!("/v1/pages/{page_id}")
+    }
+
+    pub fn page_restore(page_id: PageId) -> String {
+        format!("/v1/pages/{page_id}/restore")
+    }
+
+    pub fn page_purge(page_id: PageId) -> String {
+        format!("/v1/pages/{page_id}/purge")
     }
 
     pub fn reactions(message_id: MessageId) -> String {
@@ -2156,6 +2180,105 @@ pub struct MarkReadRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UserStateResponse {
     pub state: ConversationUserState,
+}
+
+// --- Pages (D42) -------------------------------------------------------------------------------
+
+/// A page: a markdown document in one channel. `revision` starts at 1 and rises by one with every
+/// change to the title or body.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Page {
+    pub id: PageId,
+    pub conversation_id: ConversationId,
+    pub creator_id: UserId,
+    pub title: String,
+    pub body: String,
+    pub revision: u32,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+    /// When the page was put in the trash, if it is there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trashed_at: Option<Timestamp>,
+}
+
+/// A page as listed: no body, only the start of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageSummary {
+    pub id: PageId,
+    pub conversation_id: ConversationId,
+    pub creator_id: UserId,
+    pub title: String,
+    /// The first characters of the body ([`lazy_domain::page::EXCERPT_CHARS`]).
+    pub excerpt: String,
+    pub revision: u32,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trashed_at: Option<Timestamp>,
+}
+
+/// `POST /v1/conversations/{id}/pages`: create a page. The client chooses the id, so a retried
+/// create is the same create: the same id with the same content returns the page as it was
+/// created (even after later edits it returns the page as it now stands), and the same id with
+/// different content, or from someone else, is a `conflict`. A blank title becomes "Untitled".
+/// Needs what posting in the channel needs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreatePageRequest {
+    pub page_id: PageId,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub body: String,
+}
+
+/// How an update treats the body it carries.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PageBodyMode {
+    /// The body replaces the page's body.
+    #[default]
+    Replace,
+    /// The body is added after the page's body, separated by a blank line.
+    Append,
+}
+
+/// `PATCH /v1/pages/{id}`: change a page's title and/or body.
+///
+/// An operation like an edit: `base_revision` must be the page's current revision or the answer is
+/// `stale_revision` (fetch the page and reconcile). A repeat of the page's latest operation
+/// returns the page as it now stands and changes nothing, so a save whose answer was lost can be
+/// sent again. A request that changes nothing appends no revision. A trashed page is `forbidden`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdatePageRequest {
+    pub operation_id: OperationId,
+    pub base_revision: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    #[serde(default)]
+    pub mode: PageBodyMode,
+}
+
+/// Query string of `GET /v1/conversations/{id}/pages`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageListQuery {
+    /// `true` lists only the trash; absent or `false` lists live pages.
+    #[serde(default)]
+    pub trashed: bool,
+}
+
+/// A single page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageResponse {
+    pub page: Page,
+}
+
+/// `GET /v1/conversations/{id}/pages?trashed=true|false`: the channel's pages, most recently
+/// changed first (ties broken by id, newest first). `trashed=true` lists only the trash.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageList {
+    pub pages: Vec<PageSummary>,
 }
 
 #[cfg(test)]

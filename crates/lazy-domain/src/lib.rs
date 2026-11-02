@@ -18,6 +18,7 @@ pub mod mention;
 pub mod message;
 pub mod names;
 pub mod notification;
+pub mod page;
 pub mod rich;
 pub mod search;
 pub mod time_stamp;
@@ -33,7 +34,7 @@ pub use document::{Block, DocumentError, Inline, Marks, MessageDocument};
 pub use emoji::{MAX_CUSTOM_EMOJI, MAX_REACTION_KINDS, ReactionEmoji};
 pub use ids::{
     AppCommandId, AppId, AttachmentId, ConnectorSubscriptionId, ConversationId, EmojiId, EventSeq,
-    GithubSubscriptionId, GroupId, InvitationId, MessageId, OperationId, UserId, WebhookId,
+    GithubSubscriptionId, GroupId, InvitationId, MessageId, OperationId, PageId, UserId, WebhookId,
     WorkspaceId,
 };
 pub use mention::{MapDirectory, MentionDirectory, MentionTarget, NoMentions};
@@ -41,6 +42,7 @@ pub use message::{MAX_THREAD_REPLIERS_LISTED, MessageFacts, Permalink};
 pub use names::{
     ChannelName, DisplayName, EmojiName, GroupHandle, NameError, Username, WorkspaceName,
 };
+pub use page::{PageError, PageFacts};
 pub use rich::{Button, ButtonStyle, RichBlock, RichContent, RichError};
 pub use search::{FileKind, SearchError, SearchQuery};
 pub use time_stamp::Timestamp;

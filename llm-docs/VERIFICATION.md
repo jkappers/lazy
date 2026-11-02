@@ -472,3 +472,18 @@ Built and checked on the Coolify host with a user-local Rust 1.99.0 toolchain an
   - previews of real sites, which the tests cannot reach (Miro, GitHub, and sites behind bot protection or consent pages may give nothing);
   - IPv6-only sites;
   - the buttons and cards on a real display, by keyboard (the buttons are not tab stops), or with a screen reader.
+
+## Pages, server side (D42, 2026-11-02)
+
+- *Measured:* `lazy-server/tests/pages.rs` passes 9 tests on the `pages` Postgres instance (:54340), and the 6 `lazy-domain::page` unit tests pass. They cover:
+  - create, read, and list, with a blank title and the excerpt;
+  - a retried create, including after an edit, and a reused id from another person or with other content;
+  - revisions: a repeated save, a stale save, a no-op save, title-only and append saves;
+  - the title and body limits, with a body of exactly 1,000,000 characters sent through the request limit;
+  - the trash: trash, restore, and purge are idempotent where they should be, and only trashed pages purge;
+  - 30-day pruning;
+  - channel rules: public but not joined, private and outside, an admin moderating without joining, and a member who leaves;
+  - eight simultaneous saves from one revision: exactly one wins.
+- *Measured:* with it, `lazy-domain`, `lazy-protocol`, and `lazy-server` pass 764 tests with 0 failures (the migration count pinned in `upgrade.rs` and `log_server.rs` moved to 26).
+- *Unverified:* any client, editor, or UI behavior (none exists yet).
+

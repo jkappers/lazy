@@ -16,7 +16,7 @@ use axum::routing::{delete, get, patch, post, put};
 use futures_util::FutureExt;
 use lazy_domain::{
     AttachmentId, ConversationId, EmojiId, GroupId, InvitationId, MAX_WEBHOOK_BODY_BYTES,
-    MessageId, OperationId, UserId, WebhookId, WorkspaceId,
+    MessageId, OperationId, PageId, UserId, WebhookId, WorkspaceId,
 };
 use lazy_protocol::api::paths;
 use lazy_protocol::{
@@ -27,17 +27,18 @@ use lazy_protocol::{
     AddMembersRequest, AttachmentResponse, BootstrapResponse, BrowseChannelsQuery,
     BrowseChannelsResponse, ConversationMembersResponse, ConversationNotificationPrefsResponse,
     ConversationResponse, CreateChannelRequest, CreateGroupRequest, CreateInvitationRequest,
-    CreateWebhookRequest, CreatedInvitation, CreatedWebhook, CustomEmojiResponse,
-    EditMessageRequest, ErrorCode, GroupResponse, GroupsResponse, HealthResponse, HistoryPage,
-    HistoryQuery, InboxPage, InboxQuery, InboxReadResponse, IncomingWebhookResponse,
-    InvitationList, InvitationResponse, LoginRequest, MarkReadRequest, MarkThreadReadRequest,
-    MessageResponse, NotificationSettingsResponse, OpenConversationRequest, OperationStatus,
-    PROTOCOL_VERSION, PeoplePage, PeopleQuery, PersonResponse, RegisterRequest, RenameEmojiRequest,
-    SavedPage, SavedQuery, SavedResponse, SearchParams, SearchResponse, SendMessageRequest,
-    SendMessageResponse, SessionResponse, SetConversationNotificationPrefsRequest,
-    SetDeactivatedRequest, SetFavoriteRequest, SetReactionRequest, SetRoleRequest, SetSavedRequest,
-    SetStatusRequest, SetThreadFollowRequest, StatusResponse, ThreadStateResponse,
-    UpdateConversationRequest, UpdateGroupRequest, UpdateWorkspaceRequest, UserStateResponse,
+    CreatePageRequest, CreateWebhookRequest, CreatedInvitation, CreatedWebhook,
+    CustomEmojiResponse, EditMessageRequest, ErrorCode, GroupResponse, GroupsResponse,
+    HealthResponse, HistoryPage, HistoryQuery, InboxPage, InboxQuery, InboxReadResponse,
+    IncomingWebhookResponse, InvitationList, InvitationResponse, LoginRequest, MarkReadRequest,
+    MarkThreadReadRequest, MessageResponse, NotificationSettingsResponse, OpenConversationRequest,
+    OperationStatus, PROTOCOL_VERSION, PageList, PageListQuery, PageResponse, PeoplePage,
+    PeopleQuery, PersonResponse, RegisterRequest, RenameEmojiRequest, SavedPage, SavedQuery,
+    SavedResponse, SearchParams, SearchResponse, SendMessageRequest, SendMessageResponse,
+    SessionResponse, SetConversationNotificationPrefsRequest, SetDeactivatedRequest,
+    SetFavoriteRequest, SetReactionRequest, SetRoleRequest, SetSavedRequest, SetStatusRequest,
+    SetThreadFollowRequest, StatusResponse, ThreadStateResponse, UpdateConversationRequest,
+    UpdateGroupRequest, UpdatePageRequest, UpdateWorkspaceRequest, UserStateResponse,
     WebhookDeliveriesResponse, WebhookDeliveryOutcome, WebhooksResponse, WorkspaceResponse,
     WorkspaceWebhooksResponse,
 };
@@ -49,11 +50,14 @@ use crate::app::AppState;
 use crate::error::AppError;
 use crate::{
     admin, attachments, bootstrap, conversations, discovery, emoji, groups, logging, messages,
-    notifications, onboarding, profile, realtime, search, threads, webhooks, workspaces,
+    notifications, onboarding, pages, profile, realtime, search, threads, webhooks, workspaces,
 };
 
 /// Largest accepted request body.
 const MAX_BODY_BYTES: usize = 256 * 1024;
+/// Largest accepted body for creating or changing a page: a full page of four-byte characters,
+/// escaped as JSON, with room for the rest of the request.
+const MAX_PAGE_BODY_BYTES: usize = 4 * lazy_domain::page::BODY_MAX + 64 * 1024;
 /// Longest a request may take before the server gives up on it.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// Largest accepted WebSocket message from a client.
@@ -97,6 +101,21 @@ pub fn router(state: AppState) -> Router {
             get(get_message).patch(edit_message).delete(delete_message),
         )
         .route(paths::REACTIONS_ROUTE, put(set_reaction))
+        .route(
+            paths::PAGES_ROUTE,
+            get(list_pages)
+                .post(create_page)
+                .layer(DefaultBodyLimit::max(MAX_PAGE_BODY_BYTES)),
+        )
+        .route(
+            paths::PAGE_ROUTE,
+            get(get_page)
+                .patch(update_page)
+                .delete(trash_page)
+                .layer(DefaultBodyLimit::max(MAX_PAGE_BODY_BYTES)),
+        )
+        .route(paths::PAGE_RESTORE_ROUTE, post(restore_page))
+        .route(paths::PAGE_PURGE_ROUTE, delete(purge_page))
         .route(
             paths::WEBHOOKS_ROUTE,
             post(create_webhook).get(list_webhooks),
@@ -1387,6 +1406,78 @@ async fn mark_thread_read(
     let state =
         threads::mark_read(&state.pool, principal.user_id, message_id, request.up_to).await?;
     Ok(Json(ThreadStateResponse { state }))
+}
+
+async fn create_page(
+    State(state): State<AppState>,
+    Auth(principal): Auth,
+    ApiPath(conversation_id): ApiPath<ConversationId>,
+    ApiJson(request): ApiJson<CreatePageRequest>,
+) -> Result<Json<PageResponse>, AppError> {
+    let page = pages::create_page(&state.pool, principal.user_id, conversation_id, request).await?;
+    Ok(Json(PageResponse { page }))
+}
+
+async fn list_pages(
+    State(state): State<AppState>,
+    Auth(principal): Auth,
+    ApiPath(conversation_id): ApiPath<ConversationId>,
+    ApiQuery(query): ApiQuery<PageListQuery>,
+) -> Result<Json<PageList>, AppError> {
+    pages::list_pages(
+        &state.pool,
+        principal.user_id,
+        conversation_id,
+        query.trashed,
+    )
+    .await
+    .map(Json)
+}
+
+async fn get_page(
+    State(state): State<AppState>,
+    Auth(principal): Auth,
+    ApiPath(page_id): ApiPath<PageId>,
+) -> Result<Json<PageResponse>, AppError> {
+    let page = pages::get_page(&state.pool, principal.user_id, page_id).await?;
+    Ok(Json(PageResponse { page }))
+}
+
+async fn update_page(
+    State(state): State<AppState>,
+    Auth(principal): Auth,
+    ApiPath(page_id): ApiPath<PageId>,
+    ApiJson(request): ApiJson<UpdatePageRequest>,
+) -> Result<Json<PageResponse>, AppError> {
+    let page = pages::update_page(&state.pool, principal.user_id, page_id, request).await?;
+    Ok(Json(PageResponse { page }))
+}
+
+async fn trash_page(
+    State(state): State<AppState>,
+    Auth(principal): Auth,
+    ApiPath(page_id): ApiPath<PageId>,
+) -> Result<Json<PageResponse>, AppError> {
+    let page = pages::trash_page(&state.pool, principal.user_id, page_id).await?;
+    Ok(Json(PageResponse { page }))
+}
+
+async fn restore_page(
+    State(state): State<AppState>,
+    Auth(principal): Auth,
+    ApiPath(page_id): ApiPath<PageId>,
+) -> Result<Json<PageResponse>, AppError> {
+    let page = pages::restore_page(&state.pool, principal.user_id, page_id).await?;
+    Ok(Json(PageResponse { page }))
+}
+
+async fn purge_page(
+    State(state): State<AppState>,
+    Auth(principal): Auth,
+    ApiPath(page_id): ApiPath<PageId>,
+) -> Result<StatusCode, AppError> {
+    pages::purge_page(&state.pool, principal.user_id, page_id).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn set_reaction(

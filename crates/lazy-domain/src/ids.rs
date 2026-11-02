@@ -63,6 +63,12 @@ uuid_id!(
     Uuid::now_v7()
 );
 uuid_id!(
+    /// A page: a long-form markdown document that lives in one channel. Chosen by the creating
+    /// client, so a retried create is the same create.
+    PageId,
+    Uuid::now_v7()
+);
+uuid_id!(
     /// A user group: a named set of people that a message can mention together.
     GroupId,
     Uuid::now_v7()

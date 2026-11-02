@@ -545,6 +545,42 @@ Goal: native iOS and Android clients on the shared core. Estimate the calendar a
 
 ---
 
+## [ ] Phase 8: Pages
+
+Source: the "pages" of Corpus (`~/Projects/corpus`), without its boards. D42.
+
+Goal: long-form markdown documents that live in a channel, with a rich editor, autosave, history, notes, files, and a trash. Corpus has no co-editing, page tree, backlinks, templates, or export, so none are built.
+
+- [ ] 8.1 Core pages (D42)
+  - [X] Domain: `PageId`, limits, title and body rules, who may do what (`lazy-domain::page`)
+  - [X] Protocol: create, list, get, save, trash, restore, and purge, with no new events and no version bump
+  - [X] Server: migration 0026, `pages.rs`, routes, revisions with `stale_revision`, repeat-safe saves, 30-day trash pruning
+  - [X] Server tests (`lazy-server/tests/pages.rs`)
+  - [ ] Client core: `Input`, `Effect`, and `Change` for pages; journaled saves
+  - [ ] Client runtime: execute the page effects
+  - [ ] UI: a channel's page list, opening a page, plain title and body
+  - [ ] End-to-end test (`lazy-e2e/tests/pages.rs`)
+- [ ] 8.2 Editor
+  - [ ] Markdown: headings 1 to 3, task lists, tables, five alert types, dividers, code languages, images with layout
+  - [ ] Block editor view with the slash menu and the selection toolbar
+  - [ ] Code blocks with highlighting, language picker, and copy
+  - [ ] `@` page links
+  - [ ] Read-only view for people who cannot write
+  - [ ] IME, selection, and scaling checked by hand and recorded in `VERIFICATION.md`
+- [ ] 8.3 Autosave and conflicts
+  - [ ] 800 ms autosave, save now, the status line, the quit guard, and flush on close
+  - [ ] Unknown outcomes reconciled without a fresh operation
+- [ ] 8.4 Versions: snapshots, history list, preview, restore
+- [ ] 8.5 Notes: anchored notes, replies, completion, assignment, and the inbox
+- [ ] 8.6 Files: page uploads, inline images and files, and the files library
+- [ ] 8.7 Trash, move, and search: trash view, move between channels, title search and quick switcher
+- [ ] 8.8 Audit and API: audit log, bot scopes, and MCP
+- [ ] 8.9 Phase gate
+  - [ ] Two-client verification of saves, conflicts, and notes
+  - [ ] Verification outcomes recorded
+
+---
+
 ## Open decisions
 
 Resolve each by the task that needs it and record the answer in `llm-docs/`.

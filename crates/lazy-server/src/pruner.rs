@@ -216,6 +216,12 @@ pub fn spawn(pool: PgPool, policy: RetentionPolicy, shutdown: CancellationToken)
                     }
                     Err(error) => tracing::warn!(error = %error.describe(), "event pruning failed; will retry"),
                 }
+                // Pages that have been in the trash for the retention period go with the events.
+                match crate::pages::prune_trash(&pool).await {
+                    Ok(0) => {}
+                    Ok(removed) => tracing::info!(removed, "removed old trashed pages"),
+                    Err(error) => tracing::warn!(error = %error.describe(), "page trash pruning failed; will retry"),
+                }
                 completed.send_modify(|count| *count += 1);
                 tokio::select! {
                     () = shutdown.cancelled() => return,

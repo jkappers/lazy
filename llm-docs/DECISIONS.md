@@ -809,3 +809,22 @@ Goal: a link a person posts shows what the page says about itself (its site, tit
 **In the client.** `Input::LoadPreviews`, kept per message and revision (at most 2,000 held), shown under the text as quiet cards: the site, the title (which opens the link), and two lines of description. Plain text only.
 
 **Not yet:** images in previews (they would need the server to fetch and serve them, with the same rules); removing a preview from one's own message; a workspace setting to turn previews off; previews for links in apps' messages; providers' own APIs (oEmbed) beyond what their pages' tags say.
+
+## D42. Pages (Phase 8, task 8.1)
+
+Goal: long-form markdown documents that live in a channel, ported from the pages of Corpus (without its boards).
+
+**A page lives in one channel and follows it.** Anyone who can read the channel reads its pages, trashed ones included. Anyone who could post there writes, trashes, and restores them, and anyone may edit a page another person made. An admin or owner can trash, restore, and purge in a channel they can read without joining it, as with messages, but cannot write. A trashed page is read-only. Pages have no access rules of their own (`lazy_domain::PageFacts`).
+
+**The body is markdown text.** Up to 1,000,000 characters; a title is at most 255, and a blank one becomes "Untitled". Page routes accept a larger request body than the rest of the API.
+
+**Revisions, not events.** A page has a `revision` that starts at 1 and rises with every change to the title or body. A save names the revision it started from; any other current revision is `stale_revision`, and the client fetches rather than overwrites. A save carries an operation id, and a repeat of the page's latest operation changes nothing, so a save whose answer was lost can be sent again. This holds only for the latest operation, because a client sends one save of a page at a time. A save that changes nothing makes no revision. Two changes to one page exclude each other on its row.
+
+**Asked for, not pushed.** As with link previews (D41), no event is appended: a client asks for a channel's pages when it shows them and learns of someone else's change when its own save is refused as stale. Pages therefore take no position in the workspace log (D3) and `PROTOCOL_VERSION` stays 14. Pushing page changes is left until live updates are wanted.
+
+**Creating.** The client chooses the page id, so a retried create is the same create. The same id with the same content from the same person returns the page as it now stands. Anything else with that id is a `conflict`.
+
+**The trash.** Trashing sets `trashed_at` and keeps the revision. Trash, restore, and purge are idempotent for people who could do them. Only a trashed page can be purged. A page is removed for good after 30 days in the trash, by the same task that prunes old events.
+
+**Not yet:** the client, the editor, autosave, history, notes, files, search, moving between channels, an audit log, and API access. See Phase 8.
+

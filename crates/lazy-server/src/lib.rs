@@ -38,6 +38,7 @@ pub mod logging;
 pub mod messages;
 pub mod notifications;
 pub mod onboarding;
+pub mod pages;
 pub mod profile;
 pub mod provider_text;
 pub mod pruner;
