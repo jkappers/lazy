@@ -588,7 +588,7 @@ Goal: long-form markdown documents that live in a channel, with a rich editor, a
 - [ ] 8.6 Files: page uploads, inline images and files, and the files library
 - [ ] 8.7 Trash, move, and search
   - [X] Server: move a page to another channel (checked like a save, needs both channels), and a workspace search over titles and bodies (migration 0029)
-  - [ ] Client core and runtime: the trash list, restore and purge, move, and search
+  - [X] Client core, runtime, and an end-to-end test: the trash list, restore and purge, move, and search
   - [ ] UI: a trash view with days left, Move to a channel, and a search field over the workspace's pages
 - [ ] 8.8 Audit and API: audit log, bot scopes, and MCP
 - [ ] 8.9 Phase gate

@@ -1813,6 +1813,87 @@ impl Inner {
                     inner.emit(Input::PageTrashed { page, result }).await;
                 });
             }
+            Effect::LoadTrash { conversation } => {
+                let inner = self.clone();
+                self.spawn(async move {
+                    let path = paths::pages(conversation);
+                    let query = lazy_protocol::PageListQuery { trashed: true };
+                    let result = inner
+                        .retry_read(|| {
+                            inner
+                                .api
+                                .get_query::<lazy_protocol::PageList, _>(&path, &query)
+                        })
+                        .await;
+                    inner
+                        .emit(Input::TrashLoaded {
+                            conversation,
+                            result,
+                        })
+                        .await;
+                });
+            }
+            Effect::RestorePage { page } => {
+                let inner = self.clone();
+                self.spawn(async move {
+                    let path = paths::page_restore(page);
+                    // Restoring a page that is not in the trash changes nothing, so repeating
+                    // after an unknown outcome is safe.
+                    let result = inner
+                        .retry_read(|| inner.api.post_empty::<lazy_protocol::PageResponse>(&path))
+                        .await
+                        .map(|response| response.page);
+                    inner.emit(Input::PageRestored { page, result }).await;
+                });
+            }
+            Effect::PurgePage { page } => {
+                let inner = self.clone();
+                self.spawn(async move {
+                    let path = paths::page_purge(page);
+                    let result = inner.retry_read(|| inner.api.delete_unit(&path)).await;
+                    inner.emit(Input::PagePurged { page, result }).await;
+                });
+            }
+            Effect::MovePage { page, request } => {
+                let inner = self.clone();
+                self.spawn(async move {
+                    // One attempt: the core repeats an unknown outcome with the same operation id.
+                    let operation = request.operation_id;
+                    let result = inner
+                        .api
+                        .post::<lazy_protocol::PageResponse, _>(&paths::page_move(page), &request)
+                        .await
+                        .map(|response| response.page);
+                    inner
+                        .emit(Input::PageMoved {
+                            page,
+                            operation,
+                            result,
+                        })
+                        .await;
+                });
+            }
+            Effect::SearchPages { workspace, text } => {
+                let inner = self.clone();
+                self.spawn(async move {
+                    let path = paths::workspace_page_search(workspace);
+                    let query = lazy_protocol::PageSearchQuery {
+                        q: text.clone(),
+                        limit: None,
+                    };
+                    let result = inner
+                        .api
+                        .get_query::<lazy_protocol::PageSearchResponse, _>(&path, &query)
+                        .await;
+                    inner
+                        .emit(Input::PagesSearched {
+                            workspace,
+                            text,
+                            result,
+                        })
+                        .await;
+                });
+            }
             Effect::LoadNotes { page } => {
                 let inner = self.clone();
                 self.spawn(async move {

@@ -345,6 +345,53 @@ impl fmt::Debug for Input {
                 .field("block", block)
                 .field("action_id", action_id)
                 .finish_non_exhaustive(),
+            Input::LoadTrash { conversation } => f
+                .debug_struct("LoadTrash")
+                .field("conversation", conversation)
+                .finish(),
+            Input::TrashLoaded {
+                conversation,
+                result,
+            } => f
+                .debug_struct("TrashLoaded")
+                .field("conversation", conversation)
+                .field("ok", &result.is_ok())
+                .finish(),
+            Input::RestorePage { page } => {
+                f.debug_struct("RestorePage").field("page", page).finish()
+            }
+            Input::PageRestored { page, result } => f
+                .debug_struct("PageRestored")
+                .field("page", page)
+                .field("ok", &result.is_ok())
+                .finish(),
+            Input::PurgePage { page } => f.debug_struct("PurgePage").field("page", page).finish(),
+            Input::PagePurged { page, result } => f
+                .debug_struct("PagePurged")
+                .field("page", page)
+                .field("ok", &result.is_ok())
+                .finish(),
+            Input::MovePage { to } => f.debug_struct("MovePage").field("to", to).finish(),
+            Input::PageMoved {
+                page,
+                operation,
+                result,
+            } => f
+                .debug_struct("PageMoved")
+                .field("page", page)
+                .field("operation", operation)
+                .field("ok", &result.is_ok())
+                .finish(),
+            // The text searched for is what a person typed: never logged.
+            Input::SearchPages(_) => f.debug_struct("SearchPages").finish_non_exhaustive(),
+            Input::ClearPageSearch => f.write_str("ClearPageSearch"),
+            Input::PagesSearched {
+                workspace, result, ..
+            } => f
+                .debug_struct("PagesSearched")
+                .field("workspace", workspace)
+                .field("ok", &result.is_ok())
+                .finish_non_exhaustive(),
             Input::LoadNotes => f.write_str("LoadNotes"),
             Input::NotesLoaded { page, result } => f
                 .debug_struct("NotesLoaded")

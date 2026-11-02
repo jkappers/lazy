@@ -11,6 +11,9 @@ use lazy_protocol::{
 pub struct PageListView {
     /// Most recently changed first. Empty until `loaded`.
     pub pages: Vec<PageSummary>,
+    /// The channel's trash, most recently trashed first. Empty until `trash_loaded`.
+    pub trash: Vec<PageSummary>,
+    pub trash_loaded: bool,
     /// Whether the server has answered at least once.
     pub loaded: bool,
     /// Why the last request failed, in words for a person.
@@ -223,4 +226,32 @@ pub struct NoteInboxView {
     pub items: Vec<InboxNote>,
     /// Why the last change to a note was refused or failed.
     pub error: Option<String>,
+}
+
+/// Where moving the open page to another channel has got to.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum MoveState {
+    #[default]
+    Idle,
+    Moving,
+    /// The server refused, or could not be reached.
+    Failed(String),
+}
+
+/// A move that is on its way.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MoveInFlight {
+    pub operation: OperationId,
+    pub to: lazy_domain::ConversationId,
+    pub base_revision: u32,
+    pub resends: u32,
+}
+
+/// A search over the workspace's pages.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageSearchView {
+    pub workspace: WorkspaceId,
+    pub text: String,
+    pub load: NotesLoad,
+    pub results: Vec<PageSummary>,
 }

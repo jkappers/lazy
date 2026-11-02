@@ -362,6 +362,29 @@ pub enum Effect {
     TrashPage {
         page: lazy_domain::PageId,
     },
+    /// List a channel's trash. Answered with `Input::TrashLoaded`.
+    LoadTrash {
+        conversation: lazy_domain::ConversationId,
+    },
+    /// Bring a page back from the trash. Answered with `Input::PageRestored`.
+    RestorePage {
+        page: lazy_domain::PageId,
+    },
+    /// Remove a trashed page for good. Answered with `Input::PagePurged`.
+    PurgePage {
+        page: lazy_domain::PageId,
+    },
+    /// Move a page to another channel. Answered with `Input::PageMoved` naming the request's
+    /// operation. The core repeats it, with the same operation id, after an unknown outcome.
+    MovePage {
+        page: lazy_domain::PageId,
+        request: lazy_protocol::MovePageRequest,
+    },
+    /// Search a workspace's pages. Answered with `Input::PagesSearched`, echoing `text`.
+    SearchPages {
+        workspace: lazy_domain::WorkspaceId,
+        text: String,
+    },
     /// List a page's notes. Answered with `Input::NotesLoaded`.
     LoadNotes {
         page: lazy_domain::PageId,

@@ -433,6 +433,51 @@ pub enum Input {
         page: lazy_domain::PageId,
         result: Result<lazy_protocol::Page, RequestError>,
     },
+    // ----- The trash, moving, and searching pages (D42, task 8.7) -----
+    /// Ask for a channel's trash.
+    LoadTrash {
+        conversation: ConversationId,
+    },
+    /// A channel's trash arrived (or could not be read).
+    TrashLoaded {
+        conversation: ConversationId,
+        result: Result<lazy_protocol::PageList, RequestError>,
+    },
+    /// Bring a page back from the trash.
+    RestorePage {
+        page: lazy_domain::PageId,
+    },
+    PageRestored {
+        page: lazy_domain::PageId,
+        result: Result<lazy_protocol::Page, RequestError>,
+    },
+    /// Remove a trashed page for good.
+    PurgePage {
+        page: lazy_domain::PageId,
+    },
+    PagePurged {
+        page: lazy_domain::PageId,
+        result: Result<(), RequestError>,
+    },
+    /// Move the open page to another channel. Refused while it has unsaved edits.
+    MovePage {
+        to: ConversationId,
+    },
+    PageMoved {
+        page: lazy_domain::PageId,
+        operation: OperationId,
+        result: Result<lazy_protocol::Page, RequestError>,
+    },
+    /// Search the workspace's pages for this text. Blank text ends the search.
+    SearchPages(String),
+    ClearPageSearch,
+    /// A search was answered, for the text it was asked with.
+    PagesSearched {
+        workspace: WorkspaceId,
+        text: String,
+        result: Result<lazy_protocol::PageSearchResponse, RequestError>,
+    },
+
     // ----- Notes on pages (D42, task 8.5) -----
     /// Ask again for the open page's notes.
     LoadNotes,

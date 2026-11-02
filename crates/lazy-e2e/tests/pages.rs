@@ -3,7 +3,7 @@
 mod support;
 
 use lazy_client_core::{
-    Input, NotesLoad, PageLoad, RestoreState, SaveState, VersionPreview, VersionsLoad,
+    Input, MoveState, NotesLoad, PageLoad, RestoreState, SaveState, VersionPreview, VersionsLoad,
 };
 use lazy_client_runtime::MemoryStorage;
 use sqlx::PgPool;
@@ -372,4 +372,131 @@ async fn a_note_assigned_to_someone_reaches_their_inbox_and_can_be_answered_and_
     .await;
     alice.stop().await;
     bob.stop().await;
+}
+
+#[sqlx::test(migrations = "../lazy-server/migrations")]
+async fn the_trash_restores_and_purges_a_page_moves_and_is_found(pool: PgPool) {
+    let world = World::start(pool).await;
+    let dir = tempfile::tempdir().unwrap();
+    let alice = start(&world, dir.path(), "alice");
+    alice.register("alice").await;
+    let general = alice.read(|core| core.selected_conversation().expect("a channel"));
+    let workspace = alice.read(|core| core.active_workspace().expect("a workspace"));
+
+    // Make a page with some words, and wait for its save.
+    alice.act(Input::CreatePage {
+        conversation: general,
+        title: "Launch plan".into(),
+    });
+    alice
+        .wait_until("the page open", |core| core.open_page().is_some())
+        .await;
+    let id = alice.read(|core| core.open_page().unwrap().id);
+    alice.act(Input::EditPage {
+        title: None,
+        body: Some("The rollout steps".into()),
+    });
+    alice.act(Input::SavePage);
+    alice
+        .wait_until("the save", |core| {
+            core.open_page()
+                .is_some_and(|open| !open.has_unsaved() && open.save == SaveState::Idle)
+        })
+        .await;
+
+    // Found by a word of its body.
+    alice.act(Input::SearchPages("rollout".into()));
+    alice
+        .wait_until("the search", move |core| {
+            core.page_search().is_some_and(|view| {
+                view.load == NotesLoad::Ready && view.results.iter().any(|p| p.id == id)
+            })
+        })
+        .await;
+
+    // Moved to a channel the person makes.
+    alice.act(Input::CreateChannel {
+        name: "design".into(),
+        visibility: lazy_domain::ChannelVisibility::Public,
+        topic: String::new(),
+        description: String::new(),
+    });
+    alice
+        .wait_until("the new channel", |core| {
+            core.conversations()
+                .iter()
+                .any(|c| c.name.as_ref().is_some_and(|n| n.to_string() == "design"))
+        })
+        .await;
+    let design = alice.read(|core| {
+        core.conversations()
+            .iter()
+            .find(|c| c.name.as_ref().is_some_and(|n| n.to_string() == "design"))
+            .map(|c| c.id)
+            .unwrap()
+    });
+    alice.act(Input::MovePage { to: design });
+    alice
+        .wait_until("the move", move |core| {
+            core.open_page().is_some_and(|open| {
+                open.page
+                    .as_ref()
+                    .is_some_and(|p| p.conversation_id == design)
+            }) && *core.page_move() == MoveState::Idle
+        })
+        .await;
+
+    // Trashed, listed in the trash, restored, then trashed again and removed for good.
+    alice.act(Input::TrashPage { page: id });
+    alice
+        .wait_until("the trash", |core| core.open_page().is_none())
+        .await;
+    alice.act(Input::LoadTrash {
+        conversation: design,
+    });
+    alice
+        .wait_until("the trash list", move |core| {
+            core.page_list(design)
+                .is_some_and(|view| view.trash.iter().any(|p| p.id == id))
+        })
+        .await;
+    alice.act(Input::RestorePage { page: id });
+    alice
+        .wait_until("the restore", move |core| {
+            core.page_list(design).is_some_and(|view| {
+                view.trash.iter().all(|p| p.id != id) && view.pages.iter().any(|p| p.id == id)
+            })
+        })
+        .await;
+    alice.act(Input::TrashPage { page: id });
+    alice
+        .wait_until("the page trashed again", move |core| {
+            core.page_list(design)
+                .is_some_and(|view| view.pages.iter().all(|p| p.id != id))
+        })
+        .await;
+    alice.act(Input::LoadTrash {
+        conversation: design,
+    });
+    alice
+        .wait_until("the trash again", move |core| {
+            core.page_list(design)
+                .is_some_and(|view| view.trash.iter().any(|p| p.id == id))
+        })
+        .await;
+    alice.act(Input::PurgePage { page: id });
+    alice
+        .wait_until("the purge", move |core| {
+            core.page_list(design)
+                .is_some_and(|view| view.trash.iter().all(|p| p.id != id))
+        })
+        .await;
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM pages WHERE id = $1")
+        .bind(id.as_uuid())
+        .fetch_one(&world.pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, 0);
+    let _ = workspace;
+    alice.stop().await;
 }

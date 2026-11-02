@@ -43,6 +43,7 @@ mod messages;
 mod notify;
 mod onboarding;
 mod page_notes;
+mod page_tools;
 mod page_versions;
 mod pages;
 mod permalink;
@@ -820,6 +821,28 @@ impl ClientCore {
             Input::ReloadPage => self.reload_page(&mut out),
             Input::TrashPage { page } => self.trash_page(page, &mut out),
             Input::PageTrashed { page, result } => self.page_trashed(page, result, &mut out),
+            Input::LoadTrash { conversation } => self.load_trash(conversation, &mut out),
+            Input::TrashLoaded {
+                conversation,
+                result,
+            } => self.trash_loaded(conversation, result, &mut out),
+            Input::RestorePage { page } => self.restore_page(page, &mut out),
+            Input::PageRestored { page, result } => self.page_restored(page, result, &mut out),
+            Input::PurgePage { page } => self.purge_page(page, &mut out),
+            Input::PagePurged { page, result } => self.page_purged(page, result, &mut out),
+            Input::MovePage { to } => self.move_page(to, &mut out),
+            Input::PageMoved {
+                page,
+                operation,
+                result,
+            } => self.page_moved(page, operation, result, &mut out),
+            Input::SearchPages(text) => self.search_pages(text, &mut out),
+            Input::ClearPageSearch => self.clear_page_search(&mut out),
+            Input::PagesSearched {
+                workspace,
+                text,
+                result,
+            } => self.pages_searched(workspace, text, result, &mut out),
             Input::LoadNotes => self.load_notes(&mut out),
             Input::NotesLoaded { page, result } => self.notes_loaded(page, result, &mut out),
             Input::AddNote {

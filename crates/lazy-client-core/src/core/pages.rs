@@ -16,7 +16,7 @@ use crate::pages::{OpenPage, PageListView, PageLoad, SaveInFlight, SaveState};
 /// Everything held about pages.
 #[derive(Debug, Default)]
 pub(super) struct PagesState {
-    lists: HashMap<ConversationId, PageListView>,
+    pub(super) lists: HashMap<ConversationId, PageListView>,
     pub(super) open: Option<OpenPage>,
     pub(super) in_flight: Option<SaveInFlight>,
     /// Creates on their way, by page id, with the number of times each was sent again.
@@ -24,6 +24,11 @@ pub(super) struct PagesState {
     /// The history of the open page, while it is showing (task 8.4).
     pub(super) versions: Option<crate::pages::VersionsView>,
     pub(super) restoring: Option<crate::pages::RestoreInFlight>,
+    /// Where moving the open page has got to (task 8.7).
+    pub(super) move_state: crate::pages::MoveState,
+    pub(super) moving: Option<crate::pages::MoveInFlight>,
+    /// The search over the workspace's pages, while there is text.
+    pub(super) search: Option<crate::pages::PageSearchView>,
 }
 
 fn summary_of(page: &Page) -> PageSummary {
@@ -147,6 +152,7 @@ impl ClientCore {
             return;
         }
         self.pages.in_flight = None;
+        self.reset_move();
         self.close_versions(out);
         self.end_notes(out);
         self.pages.open = Some(OpenPage {
@@ -209,6 +215,7 @@ impl ClientCore {
         };
         self.close_versions(out);
         self.end_notes(out);
+        self.reset_move();
         let sendable = self.pages.in_flight.is_none()
             && open.load == PageLoad::Ready
             && open.save != SaveState::Conflict
@@ -381,6 +388,7 @@ impl ClientCore {
                     self.pages.in_flight = None;
                     self.close_versions(out);
                     self.end_notes(out);
+                    self.reset_move();
                     out.changes.push(Change::OpenPageChanged);
                 }
                 out.changes.push(Change::PagesChanged { conversation });
@@ -392,6 +400,12 @@ impl ClientCore {
                 }
             }
         }
+    }
+
+    /// Forgets a move that was on its way or had failed (the page changed or closed).
+    pub(super) fn reset_move(&mut self) {
+        self.pages.moving = None;
+        self.pages.move_state = crate::pages::MoveState::Idle;
     }
 
     /// Records `page` in its channel's list, newest change first.
