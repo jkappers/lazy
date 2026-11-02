@@ -19,6 +19,8 @@ pub struct BlockCommand {
     /// How many bytes back from the end of `insert` the caret goes (into a code block's body, a
     /// table's first cell).
     pub caret_back: usize,
+    /// Choosing it opens the file chooser instead of writing text.
+    pub attach: bool,
 }
 
 /// Every command, in the order an empty menu lists them.
@@ -29,6 +31,7 @@ pub const COMMANDS: &[BlockCommand] = &[
         keywords: &["paragraph", "plain", "p"],
         insert: "",
         caret_back: 0,
+        attach: false,
     },
     BlockCommand {
         label: "Heading 1",
@@ -36,6 +39,7 @@ pub const COMMANDS: &[BlockCommand] = &[
         keywords: &["h1", "title", "heading"],
         insert: "# ",
         caret_back: 0,
+        attach: false,
     },
     BlockCommand {
         label: "Heading 2",
@@ -43,6 +47,7 @@ pub const COMMANDS: &[BlockCommand] = &[
         keywords: &["h2", "subtitle", "heading"],
         insert: "## ",
         caret_back: 0,
+        attach: false,
     },
     BlockCommand {
         label: "Heading 3",
@@ -50,6 +55,7 @@ pub const COMMANDS: &[BlockCommand] = &[
         keywords: &["h3", "heading"],
         insert: "### ",
         caret_back: 0,
+        attach: false,
     },
     BlockCommand {
         label: "Bullet list",
@@ -57,6 +63,7 @@ pub const COMMANDS: &[BlockCommand] = &[
         keywords: &["ul", "unordered", "list", "bullets"],
         insert: "- ",
         caret_back: 0,
+        attach: false,
     },
     BlockCommand {
         label: "Numbered list",
@@ -64,6 +71,7 @@ pub const COMMANDS: &[BlockCommand] = &[
         keywords: &["ol", "ordered", "list", "numbers"],
         insert: "1. ",
         caret_back: 0,
+        attach: false,
     },
     BlockCommand {
         label: "Task list",
@@ -71,6 +79,7 @@ pub const COMMANDS: &[BlockCommand] = &[
         keywords: &["todo", "checkbox", "checklist", "tasks"],
         insert: "- [ ] ",
         caret_back: 0,
+        attach: false,
     },
     BlockCommand {
         label: "Quote",
@@ -78,6 +87,7 @@ pub const COMMANDS: &[BlockCommand] = &[
         keywords: &["blockquote", "cite"],
         insert: "> ",
         caret_back: 0,
+        attach: false,
     },
     BlockCommand {
         label: "Table",
@@ -85,6 +95,7 @@ pub const COMMANDS: &[BlockCommand] = &[
         keywords: &["grid", "columns", "rows"],
         insert: "| Column | Column |\n| --- | --- |\n| Cell | Cell |\n",
         caret_back: 0,
+        attach: false,
     },
     BlockCommand {
         label: "Note",
@@ -92,6 +103,7 @@ pub const COMMANDS: &[BlockCommand] = &[
         keywords: &["alert", "callout", "info"],
         insert: "> [!NOTE]\n> ",
         caret_back: 0,
+        attach: false,
     },
     BlockCommand {
         label: "Tip",
@@ -99,6 +111,7 @@ pub const COMMANDS: &[BlockCommand] = &[
         keywords: &["alert", "callout", "hint"],
         insert: "> [!TIP]\n> ",
         caret_back: 0,
+        attach: false,
     },
     BlockCommand {
         label: "Important",
@@ -106,6 +119,7 @@ pub const COMMANDS: &[BlockCommand] = &[
         keywords: &["alert", "callout"],
         insert: "> [!IMPORTANT]\n> ",
         caret_back: 0,
+        attach: false,
     },
     BlockCommand {
         label: "Warning",
@@ -113,6 +127,7 @@ pub const COMMANDS: &[BlockCommand] = &[
         keywords: &["alert", "callout", "careful"],
         insert: "> [!WARNING]\n> ",
         caret_back: 0,
+        attach: false,
     },
     BlockCommand {
         label: "Caution",
@@ -120,6 +135,7 @@ pub const COMMANDS: &[BlockCommand] = &[
         keywords: &["alert", "callout", "danger"],
         insert: "> [!CAUTION]\n> ",
         caret_back: 0,
+        attach: false,
     },
     BlockCommand {
         label: "Code block",
@@ -127,6 +143,15 @@ pub const COMMANDS: &[BlockCommand] = &[
         keywords: &["code", "snippet", "pre", "fence"],
         insert: "```\n\n```\n",
         caret_back: 5,
+        attach: false,
+    },
+    BlockCommand {
+        label: "Attach file",
+        hint: "choose a file",
+        keywords: &["file", "image", "picture", "upload", "attachment", "photo"],
+        insert: "",
+        caret_back: 0,
+        attach: true,
     },
     BlockCommand {
         label: "Divider",
@@ -134,6 +159,7 @@ pub const COMMANDS: &[BlockCommand] = &[
         keywords: &["rule", "hr", "line", "separator"],
         insert: "---\n",
         caret_back: 0,
+        attach: false,
     },
 ];
 
@@ -222,6 +248,8 @@ pub struct Edit {
     pub with: &'static str,
     /// Byte offset of the caret in the text after the edit.
     pub caret: usize,
+    /// The command opens the file chooser: nothing is written but the slash is taken out.
+    pub attach: bool,
 }
 
 pub fn apply(trigger: &SlashTrigger, caret: usize, command: &BlockCommand) -> Edit {
@@ -229,7 +257,21 @@ pub fn apply(trigger: &SlashTrigger, caret: usize, command: &BlockCommand) -> Ed
         replace: trigger.start..caret,
         with: command.insert,
         caret: trigger.start + command.insert.len() - command.caret_back,
+        attach: command.attach,
     }
+}
+
+/// What to write for a block (a picture or a file) inserted at the caret, given the text before it:
+/// on a line of its own, with a blank line before it unless it starts the text or follows one.
+pub fn block_at_caret(before: &str, block: &str) -> String {
+    let lead = if before.is_empty() || before.ends_with("\n\n") {
+        ""
+    } else if before.ends_with('\n') {
+        "\n"
+    } else {
+        "\n\n"
+    };
+    format!("{lead}{block}\n")
 }
 
 /// The `@` of a link to another page being typed at the caret.
@@ -509,5 +551,27 @@ mod tests {
             &inlines[0],
             Inline::Text { style, .. } if style.link.as_deref() == Some("https://e.com/a b")
         ));
+    }
+
+    #[test]
+    fn a_block_goes_on_its_own_line_after_a_blank_one() {
+        assert_eq!(block_at_caret("", "![a](x)"), "![a](x)\n");
+        assert_eq!(block_at_caret("one", "![a](x)"), "\n\n![a](x)\n");
+        assert_eq!(block_at_caret("one\n", "![a](x)"), "\n![a](x)\n");
+        assert_eq!(block_at_caret("one\n\n", "![a](x)"), "![a](x)\n");
+    }
+
+    #[test]
+    fn attach_file_is_found_and_opens_the_chooser_instead_of_writing() {
+        let command = matching("attach")[0];
+        assert_eq!(command.label, "Attach file");
+        for word in ["file", "image", "upload", "photo"] {
+            assert!(labels(word).contains(&"Attach file"), "{word}");
+        }
+        let trigger = slash_trigger("/att", 4).unwrap();
+        let edit = apply(&trigger, 4, command);
+        assert!(edit.attach);
+        assert_eq!((edit.replace, edit.with), (0..4, ""));
+        assert!(!apply(&trigger, 4, matching("text")[0]).attach);
     }
 }

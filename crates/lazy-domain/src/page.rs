@@ -65,6 +65,17 @@ pub fn parse_page_link(address: &str) -> Option<PageId> {
     address.strip_prefix("lazy-page:")?.parse().ok()
 }
 
+/// The address a link to a file of a page carries in markdown: `lazy-file:` and the file's id. A
+/// picture is written `![name](lazy-file:id)` and anything else `[name](lazy-file:id)`.
+pub fn file_link(id: crate::AttachmentId) -> String {
+    format!("lazy-file:{id}")
+}
+
+/// The file a link address names, if it is a [`file_link`].
+pub fn parse_file_link(address: &str) -> Option<crate::AttachmentId> {
+    address.strip_prefix("lazy-file:")?.parse().ok()
+}
+
 /// Trims a note's or reply's text. Empty, or longer than [`NOTE_BODY_MAX`], is refused.
 pub fn normalize_note_text(raw: &str) -> Result<String, PageError> {
     let text = raw.trim();
@@ -359,5 +370,15 @@ mod tests {
         assert_eq!(parse_page_link(&format!("lazy-page: {id}")), None);
         assert_eq!(parse_page_link(&format!("lazy-page:{id}/extra")), None);
         assert_eq!(parse_page_link(""), None);
+    }
+
+    #[test]
+    fn a_file_link_round_trips_and_is_not_a_page_link() {
+        let id = crate::AttachmentId::generate();
+        assert_eq!(parse_file_link(&file_link(id)), Some(id));
+        assert_eq!(parse_file_link("lazy-file:nope"), None);
+        assert_eq!(parse_file_link("https://example.com"), None);
+        assert_eq!(parse_file_link(&page_link(PageId::generate())), None);
+        assert_eq!(parse_page_link(&file_link(id)), None);
     }
 }

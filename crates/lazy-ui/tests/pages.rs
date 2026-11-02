@@ -2346,3 +2346,242 @@ fn edits_that_cannot_be_saved_hold_the_close_up_once(cx: &mut TestAppContext) {
         "and then it closes, discarding the edits"
     );
 }
+
+// --- Adding files and showing pictures ---------------------------------------------------------
+
+fn png(width: u32, height: u32) -> Vec<u8> {
+    let picture = image::RgbaImage::from_pixel(width, height, image::Rgba([200, 40, 40, 255]));
+    let mut out = std::io::Cursor::new(Vec::new());
+    picture.write_to(&mut out, image::ImageFormat::Png).unwrap();
+    out.into_inner()
+}
+
+fn stored(
+    id: lazy_domain::AttachmentId,
+    name: &str,
+    media_type: &str,
+) -> lazy_protocol::Attachment {
+    lazy_protocol::Attachment {
+        id,
+        name: name.into(),
+        media_type: media_type.into(),
+        size: 10,
+        sha256: "00".repeat(32),
+        width: None,
+        height: None,
+        has_thumbnail: false,
+    }
+}
+
+impl World {
+    /// Starts adding a file to the open page and returns the id the core gave it.
+    fn add_file(&self, cx: &mut VisualTestContext, name: &str) -> lazy_domain::AttachmentId {
+        self.take_effects();
+        self.dispatch(
+            cx,
+            Input::AttachFile {
+                name: name.into(),
+                source: lazy_client_core::FileSource::Bytes(lazy_client_core::FileBytes::new(
+                    b"data".to_vec(),
+                )),
+            },
+        );
+        self.take_effects()
+            .into_iter()
+            .find_map(|e| match e {
+                Effect::UploadPageFile { attachment, .. } => Some(attachment),
+                _ => None,
+            })
+            .expect("the file is sent to the page")
+    }
+}
+
+#[gpui::test]
+fn a_finished_upload_is_written_into_the_page_at_the_caret(cx: &mut TestAppContext) {
+    let (world, cx) = start(cx, false);
+    world.reach(cx);
+    let page = world.open_empty_page(cx);
+    cx.simulate_input("intro");
+
+    // A document becomes a link on a line of its own, after a blank line.
+    let doc = world.add_file(cx, "report.pdf");
+    assert!(
+        world.on_screen(cx, "pages-upload-0"),
+        "it says it is adding it"
+    );
+    world.dispatch(
+        cx,
+        Input::PageFileUploaded {
+            page: page.id,
+            attachment: doc,
+            result: Ok(stored(doc, "report.pdf", "application/pdf")),
+        },
+    );
+    assert_eq!(
+        world.texts(cx).1,
+        format!("intro\n\n[report.pdf](lazy-file:{doc})\n")
+    );
+    assert!(
+        world
+            .model
+            .read_with(cx, |m, _| m.core().page_uploads().is_empty()),
+        "the line goes once the link is written"
+    );
+    assert!(
+        world
+            .model
+            .read_with(cx, |m, _| m.core().open_page().unwrap().body.clone())
+            == format!("intro\n\n[report.pdf](lazy-file:{doc})\n"),
+        "the core has it too, so it is saved"
+    );
+
+    // A picture becomes an image.
+    let pic = world.add_file(cx, "chart [v2].png");
+    world.dispatch(
+        cx,
+        Input::PageFileUploaded {
+            page: page.id,
+            attachment: pic,
+            result: Ok(stored(pic, "chart [v2].png", "image/png")),
+        },
+    );
+    assert!(
+        world
+            .texts(cx)
+            .1
+            .ends_with(&format!("![chart \\[v2\\].png](lazy-file:{pic})\n")),
+        "brackets in the name are escaped: {:?}",
+        world.texts(cx).1
+    );
+}
+
+#[gpui::test]
+fn a_file_that_could_not_be_added_says_so_until_dismissed(cx: &mut TestAppContext) {
+    let (world, cx) = start(cx, false);
+    world.reach(cx);
+    let page = world.open_empty_page(cx);
+    let id = world.add_file(cx, "huge.bin");
+    world.dispatch(
+        cx,
+        Input::PageFileUploaded {
+            page: page.id,
+            attachment: id,
+            result: Err(lazy_client_core::TransferError::TooLarge { size: 40 << 20 }),
+        },
+    );
+    assert!(world.on_screen(cx, "pages-upload-0"));
+    assert!(world.on_screen(cx, "pages-upload-dismiss-0"));
+    assert_eq!(world.texts(cx).1, "", "nothing was written");
+    world.click(cx, "pages-upload-dismiss-0");
+    assert!(!world.on_screen(cx, "pages-upload-0"));
+}
+
+#[gpui::test]
+fn the_slash_command_takes_the_slash_out_and_the_format_bar_has_a_file_button(
+    cx: &mut TestAppContext,
+) {
+    let (world, cx) = start(cx, false);
+    world.reach(cx);
+    let _page = world.open_empty_page(cx);
+    assert!(world.on_screen(cx, "pages-format-file"));
+    cx.simulate_input("/attach");
+    assert!(world.on_screen(cx, "pages-slash-0"));
+    cx.simulate_keystrokes("enter");
+    assert_eq!(world.texts(cx).1, "", "the chooser writes nothing itself");
+    assert!(!world.on_screen(cx, "pages-slash-menu"));
+}
+
+#[gpui::test]
+fn a_pictures_of_the_page_are_fetched_and_drawn_when_they_arrive(cx: &mut TestAppContext) {
+    let (world, cx) = start(cx, false);
+    world.reach(cx);
+    let pic = lazy_domain::AttachmentId::generate();
+    let page = world.page(
+        "Gallery",
+        &format!("Look:\n\n![chart](lazy-file:{pic}#a=center&w=50)\n"),
+        1,
+    );
+    world.take_effects();
+    world.click(cx, "sidebar-pages");
+    world.dispatch(
+        cx,
+        Input::PagesLoaded {
+            conversation: world.general,
+            result: Ok(PageList {
+                pages: vec![World::summary(&page)],
+            }),
+        },
+    );
+    world.click(cx, "pages-row-0");
+    world.dispatch(
+        cx,
+        Input::PageLoaded {
+            page: page.id,
+            result: Ok(page.clone()),
+        },
+    );
+    draw(cx);
+    cx.run_until_parked();
+
+    // It is asked for once, and says it is loading meanwhile.
+    assert!(
+        world.take_effects().iter().any(
+            |e| matches!(e, Effect::FetchImage { attachment, full: false } if *attachment == pic)
+        ),
+        "the thumbnail is asked for"
+    );
+    assert!(world.on_screen(cx, "page-picture-missing"));
+    assert!(!world.on_screen(cx, "page-picture"));
+
+    world.dispatch(
+        cx,
+        Input::ImageLoaded {
+            attachment: pic,
+            full: false,
+            result: Ok(lazy_client_core::ImageData::new(png(60, 40))),
+        },
+    );
+    draw(cx);
+    cx.run_until_parked();
+    draw(cx);
+    assert!(world.on_screen(cx, "page-picture"), "the picture is drawn");
+    assert!(!world.on_screen(cx, "page-picture-missing"));
+}
+
+#[gpui::test]
+fn a_picture_that_could_not_be_fetched_is_said_not_hidden(cx: &mut TestAppContext) {
+    let (world, cx) = start(cx, false);
+    world.reach(cx);
+    let pic = lazy_domain::AttachmentId::generate();
+    let page = world.page("Gallery", &format!("![chart](lazy-file:{pic})"), 1);
+    world.click(cx, "sidebar-pages");
+    world.dispatch(
+        cx,
+        Input::PagesLoaded {
+            conversation: world.general,
+            result: Ok(PageList {
+                pages: vec![World::summary(&page)],
+            }),
+        },
+    );
+    world.click(cx, "pages-row-0");
+    world.dispatch(
+        cx,
+        Input::PageLoaded {
+            page: page.id,
+            result: Ok(page),
+        },
+    );
+    draw(cx);
+    world.dispatch(
+        cx,
+        Input::ImageLoaded {
+            attachment: pic,
+            full: false,
+            result: Err(lazy_client_core::TransferError::Missing),
+        },
+    );
+    draw(cx);
+    assert!(world.on_screen(cx, "page-picture-missing"));
+    assert!(!world.on_screen(cx, "page-picture"));
+}

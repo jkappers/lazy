@@ -4,13 +4,15 @@
 //! Drawing only; nothing here changes the page. Pictures are not loaded yet (they need the
 //! files work of task 8.6), so one shows as its description in a muted box.
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{
     AnyElement, ElementId, FontFeatures, FontStyle, FontWeight, Hsla, InteractiveText, IntoElement,
-    ParentElement, SharedString, StrikethroughStyle, Styled, StyledText, TextRun, UnderlineStyle,
-    div, font, prelude::*, px,
+    ObjectFit, ParentElement, RenderImage, SharedString, StrikethroughStyle, Styled, StyledText,
+    TextRun, UnderlineStyle, div, font, prelude::*, px,
 };
 use lazy_domain::page_markdown::{self as md, AlertKind, Align, PageDocument};
 
@@ -254,6 +256,57 @@ pub type CopyHandler = Rc<dyn Fn(String, &mut gpui::Window, &mut gpui::App)>;
 /// Called when a link to a page is clicked.
 pub type PageLinkHandler = Rc<dyn Fn(lazy_domain::PageId, &mut gpui::Window, &mut gpui::App)>;
 
+/// A picture on the page, as far as it has got.
+#[derive(Clone)]
+pub enum PreviewImage {
+    Loading,
+    Failed,
+    /// Decoded, with its size in pixels.
+    Ready(Arc<RenderImage>, u32, u32),
+}
+
+/// Called when a link to a file of the page is clicked.
+pub type FileLinkHandler = Rc<dyn Fn(lazy_domain::AttachmentId, &mut gpui::Window, &mut gpui::App)>;
+
+/// The files a page's pictures and links name (`lazy-file:`), so a view can fetch what it needs
+/// before drawing.
+pub fn file_images(document: &PageDocument) -> Vec<lazy_domain::AttachmentId> {
+    fn inlines(items: &[md::Inline], out: &mut Vec<lazy_domain::AttachmentId>) {
+        for item in items {
+            if let md::Inline::Image { url, .. } = item
+                && let Some(id) = lazy_domain::page::parse_file_link(url)
+                && !out.contains(&id)
+            {
+                out.push(id);
+            }
+        }
+    }
+    fn blocks(items: &[md::Block], out: &mut Vec<lazy_domain::AttachmentId>) {
+        for block in items {
+            match block {
+                md::Block::Paragraph(i) | md::Block::Heading { inlines: i, .. } => inlines(i, out),
+                md::Block::Quote(inner) | md::Block::Alert { blocks: inner, .. } => {
+                    blocks(inner, out)
+                }
+                md::Block::List { items, .. } => {
+                    for item in items {
+                        blocks(&item.blocks, out);
+                    }
+                }
+                md::Block::Table { head, rows, .. } => {
+                    for cell in head.iter().chain(rows.iter().flatten()) {
+                        inlines(cell, out);
+                    }
+                }
+                md::Block::Code { .. } | md::Block::Rule => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    blocks(&document.blocks, &mut out);
+    out
+}
+
 /// What a view hands the drawing: where to send a link that was clicked, and ids that keep one
 /// page's elements apart from another's.
 #[derive(Clone)]
@@ -263,6 +316,10 @@ pub struct PreviewProps {
     pub on_page: PageLinkHandler,
     /// Called with a code block's text when its Copy button is pressed.
     pub on_copy: CopyHandler,
+    /// Called when a link to a file of the page is clicked.
+    pub on_file: FileLinkHandler,
+    /// The pictures of the page that are known, by file.
+    pub images: Rc<HashMap<lazy_domain::AttachmentId, PreviewImage>>,
     pub id: SharedString,
     /// Words to mark where they are found: what the page's notes are about.
     pub highlights: Vec<String>,
@@ -324,15 +381,78 @@ fn text_el(
     let (ranges, urls): (Vec<_>, Vec<_>) = flat.links.into_iter().unzip();
     let on_link = Rc::clone(&ctx.props.on_link);
     let on_page = Rc::clone(&ctx.props.on_page);
+    let on_file = Rc::clone(&ctx.props.on_file);
     InteractiveText::new(ctx.id(what), styled)
         .on_click(ranges, move |index, window, cx| {
             if let Some(page) = lazy_domain::page::parse_page_link(&urls[index]) {
                 on_page(page, window, cx);
+            } else if let Some(file) = lazy_domain::page::parse_file_link(&urls[index]) {
+                on_file(file, window, cx);
             } else if let Some(target) = LinkTarget::classify(&urls[index]) {
                 on_link(target, window, cx);
             }
         })
         .into_any_element()
+}
+
+/// A picture of the page: the image at its place and width, or a quiet box saying what is missing.
+fn picture(
+    theme: &Theme,
+    alt: &str,
+    layout: &md::ImageLayout,
+    shown: Option<PreviewImage>,
+) -> AnyElement {
+    let colors = theme.colors;
+    let row = div().w_full().flex().map(|row| match layout.align {
+        md::ImageAlign::Left => row.justify_start(),
+        md::ImageAlign::Center => row.justify_center(),
+        md::ImageAlign::Right => row.justify_end(),
+    });
+    let width = gpui::relative(f32::from(layout.width) / 100.0);
+    match shown {
+        Some(PreviewImage::Ready(image, w, h)) => row
+            .child(
+                div()
+                    .debug_selector(|| "page-picture".into())
+                    .w(width)
+                    .max_w(px(w as f32))
+                    .child(
+                        gpui::img(image)
+                            .w_full()
+                            .h_auto()
+                            .max_h(px(h as f32))
+                            .object_fit(ObjectFit::Contain)
+                            .rounded(theme.radii.medium),
+                    ),
+            )
+            .into_any_element(),
+        other => row
+            .child(
+                div()
+                    .debug_selector(|| "page-picture-missing".into())
+                    .px_3()
+                    .py_2()
+                    .rounded(theme.radii.medium)
+                    .bg(colors.code_surface)
+                    .text_size(theme.type_scale.small)
+                    .text_color(colors.text_muted)
+                    .child(match other {
+                        Some(PreviewImage::Failed) => {
+                            format!("The picture didn't load{}", name_after(alt))
+                        }
+                        _ => format!("Loading the picture{}", name_after(alt)),
+                    }),
+            )
+            .into_any_element(),
+    }
+}
+
+fn name_after(alt: &str) -> String {
+    if alt.is_empty() {
+        String::new()
+    } else {
+        format!(": {alt}")
+    }
 }
 
 fn blocks_el(blocks: &[md::Block], ctx: &Ctx<'_>, depth: usize) -> AnyElement {
@@ -352,6 +472,20 @@ fn block_el(block: &md::Block, ctx: &Ctx<'_>, depth: usize) -> AnyElement {
         .line_height(theme.type_scale.line_height_body)
         .text_color(colors.text);
     match block {
+        // A paragraph that is only a picture of the page's own is drawn as the picture.
+        md::Block::Paragraph(inlines)
+            if matches!(
+                &inlines[..],
+                [md::Inline::Image { url, .. }] if lazy_domain::page::parse_file_link(url).is_some()
+            ) =>
+        {
+            let md::Inline::Image { url, alt, layout } = &inlines[0] else {
+                return div().into_any_element();
+            };
+            let id = lazy_domain::page::parse_file_link(url);
+            let shown = id.and_then(|id| ctx.props.images.get(&id).cloned());
+            picture(theme, alt, layout, shown)
+        }
         md::Block::Paragraph(inlines) => body
             .child(text_el(inlines, ctx, colors.text, false, "p"))
             .into_any_element(),
@@ -726,5 +860,22 @@ mod tests {
         // Nothing marked is one plain piece; nothing at all is no pieces.
         assert_eq!(code_segments("plain", &[]), [(0..5, None)]);
         assert_eq!(code_segments("", &[]), []);
+    }
+
+    #[test]
+    fn the_files_a_page_names_are_found_wherever_they_are() {
+        let a = lazy_domain::AttachmentId::generate();
+        let b = lazy_domain::AttachmentId::generate();
+        let doc = PageDocument::parse(&format!(
+            "![one]({})\n\n- item ![two]({})\n\n> ![again]({})\n\n| h |\n|---|\n| ![cell]({}) |\n\n![web](https://example.com/x.png) [file]({})",
+            lazy_domain::page::file_link(a),
+            lazy_domain::page::file_link(b),
+            lazy_domain::page::file_link(a),
+            lazy_domain::page::file_link(b),
+            lazy_domain::page::file_link(a),
+        ));
+        // Pictures only (a link to a file is not fetched to draw), each once, in order.
+        assert_eq!(file_images(&doc), [a, b]);
+        assert!(file_images(&PageDocument::parse("plain")).is_empty());
     }
 }

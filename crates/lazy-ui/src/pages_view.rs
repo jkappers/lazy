@@ -20,20 +20,24 @@ use gpui::{
 use jiff::Zoned;
 use jiff::tz::TimeZone;
 use lazy_client_core::{
-    Change, ClientCore, Input, MoveState, NotesLoad, OpenPage, PageLoad, RestoreState, SaveState,
-    VersionPreview, VersionsLoad, VersionsView,
+    Change, ClientCore, ImageState, Input, MoveState, NotesLoad, OpenPage, PageLoad,
+    PageUploadState, RestoreState, SaveState, VersionPreview, VersionsLoad, VersionsView,
 };
 use lazy_domain::page_markdown::PageDocument;
-use lazy_domain::{ConversationId, PageId, PageVersionId};
+use lazy_domain::{AttachmentId, ConversationId, PageId, PageVersionId};
 use lazy_protocol::PageSummary;
 
 use crate::app_model::{AppEvent, AppModel};
 use crate::form::{self, ButtonKind};
+use crate::image_store::{ImageKey, ImageStore, Slot, Source, THUMBNAIL_EDGE};
 use crate::inbox_view::note_block;
 use crate::page_commands::{self, AtTrigger, BlockCommand, SlashTrigger};
 use crate::page_history::{group_by_day, reason_label};
 use crate::page_notes_view::{NotesEvent, PageNotesPanel};
-use crate::page_preview::{CopyHandler, PageLinkHandler, PreviewProps, render_page};
+use crate::page_preview::{
+    CopyHandler, FileLinkHandler, PageLinkHandler, PreviewImage, PreviewProps, file_images,
+    render_page,
+};
 use crate::states;
 use crate::text_input::{
     FormatMarkers, SubmitChord, SuggestionKey, TextInput, TextInputEvent, TextInputOptions,
@@ -122,6 +126,8 @@ pub struct PagesView {
     /// The notes on the open page, as a panel beside it.
     notes_panel: Entity<PageNotesPanel>,
     notes_open: bool,
+    /// Files whose link or picture has been written into the page, so each is written once.
+    uploads_inserted: std::collections::HashSet<AttachmentId>,
     /// The slash menu, while a `/` at the start of a line is being typed.
     slash: Option<SlashMenu>,
     /// The `@` picker of pages, while an `@` that starts a word is being typed.
@@ -136,6 +142,8 @@ pub struct PagesView {
     link_cancel_focus: FocusHandle,
     /// The channel's trash is showing instead of its pages.
     showing_trash: bool,
+    /// The library of the workspace's files is showing instead of the pages.
+    showing_files: bool,
     /// A trashed page the person asked to remove for good and is being asked to confirm.
     confirming_purge: Option<PageId>,
     /// The words to search the workspace's pages for.
@@ -185,6 +193,8 @@ impl PagesView {
                     .accessible_label("Page body")
                     // Enter writes a new line (Cmd/Ctrl+Enter would submit, which a page does not need).
                     .submit_chord(SubmitChord::ModifierEnter)
+                    // Pasting files or a picture adds them to the page.
+                    .paste_attachments(true)
                     // Bold, italic, strikethrough, and code wrap the selection in the markers
                     // a page is written with (not the message syntax).
                     .formatting_shortcuts(true)
@@ -197,7 +207,7 @@ impl PagesView {
         let changes = cx.subscribe_in(
             &model,
             window,
-            |this, _model, event: &AppEvent, _window, cx| {
+            |this, _model, event: &AppEvent, window, cx| {
                 let AppEvent::Changed(changes) = event;
                 if changes.iter().any(|change| {
                     matches!(
@@ -214,6 +224,12 @@ impl PagesView {
                     this.autosave_if_wanted(cx);
                 }
                 this.follow_open_page_channel(cx);
+                if changes
+                    .iter()
+                    .any(|change| matches!(change, Change::PageUploadsChanged))
+                {
+                    this.insert_finished_uploads(window, cx);
+                }
                 if this.model.read(cx).core().open_page().is_none() && this.notes_open {
                     this.notes_open = false;
                     this.notes_panel.update(cx, |panel, cx| panel.reset(cx));
@@ -272,6 +288,7 @@ impl PagesView {
                     this.refresh_menus(cx);
                 }
                 TextInputEvent::Suggestion(key) => this.menu_key(*key, window, cx),
+                TextInputEvent::PasteAttachments => this.paste_files(cx),
                 _ => {}
             },
         );
@@ -331,6 +348,7 @@ impl PagesView {
             version_doc: None,
             notes_panel,
             notes_open: false,
+            uploads_inserted: std::collections::HashSet::new(),
             slash: None,
             at: None,
             at_epoch: 0,
@@ -340,6 +358,7 @@ impl PagesView {
             link_apply_focus: cx.focus_handle().tab_stop(true),
             link_cancel_focus: cx.focus_handle().tab_stop(true),
             showing_trash: false,
+            showing_files: false,
             confirming_purge: None,
             search_input,
             search_epoch: 0,
@@ -836,6 +855,9 @@ impl PagesView {
             input.set_selection(edit.caret, edit.caret, cx);
             input.focus(window, cx);
         });
+        if edit.attach {
+            self.attach_files(cx);
+        }
         cx.notify();
     }
 
@@ -910,6 +932,12 @@ impl PagesView {
                 Box::new(|v, w, cx| v.start_link(w, cx)),
             ),
             (
+                "pages-format-file",
+                "Add a file or picture",
+                "File",
+                Box::new(|v, _, cx| v.attach_files(cx)),
+            ),
+            (
                 "pages-format-note",
                 "Add a note about the selection",
                 "Note",
@@ -944,6 +972,251 @@ impl PagesView {
             .gap_1()
             .children(buttons)
             .into_any_element()
+    }
+
+    /// Asks for files with the system's chooser and adds each to the page.
+    fn attach_files(&mut self, cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Add".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = receiver.await {
+                this.update(cx, |view, cx| {
+                    for path in paths {
+                        let name = path
+                            .file_name()
+                            .map(|name| name.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| "file".to_owned());
+                        view.dispatch(
+                            Input::AttachFile {
+                                name,
+                                source: lazy_client_core::FileSource::Path(path),
+                            },
+                            cx,
+                        );
+                    }
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Ctrl/Cmd+V with files or a picture (and no text) on the clipboard.
+    fn paste_files(&mut self, cx: &mut Context<Self>) {
+        let Some(item) = cx.read_from_clipboard() else {
+            return;
+        };
+        match crate::attachments::classify_clipboard(&item) {
+            Some(crate::attachments::Pasted::Files(paths)) => {
+                for path in paths {
+                    let name = path
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "file".to_owned());
+                    self.dispatch(
+                        Input::AttachFile {
+                            name,
+                            source: lazy_client_core::FileSource::Path(path),
+                        },
+                        cx,
+                    );
+                }
+            }
+            Some(crate::attachments::Pasted::Image { bytes, format }) => {
+                if let Ok(png) = crate::attachments::to_png(bytes, format) {
+                    self.dispatch(
+                        Input::AttachFile {
+                            name: "pasted image.png".to_owned(),
+                            source: lazy_client_core::FileSource::Bytes(
+                                lazy_client_core::FileBytes::new(png),
+                            ),
+                        },
+                        cx,
+                    );
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// Writes the link or picture of each file the server now has into the body, at the caret, and
+    /// forgets the upload. A failed upload stays until it is dismissed.
+    fn insert_finished_uploads(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let done: Vec<lazy_protocol::Attachment> = self
+            .model
+            .read(cx)
+            .core()
+            .page_uploads()
+            .iter()
+            .filter_map(|upload| match &upload.state {
+                PageUploadState::Done(attachment)
+                    if !self.uploads_inserted.contains(&upload.attachment) =>
+                {
+                    Some(attachment.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        for attachment in done {
+            self.uploads_inserted.insert(attachment.id);
+            let address = lazy_domain::page::file_link(attachment.id);
+            let label = attachment.name.replace('[', "\\[").replace(']', "\\]");
+            let block = if attachment.media_type.starts_with("image/") {
+                format!("![{label}]({address})")
+            } else {
+                format!("[{label}]({address})")
+            };
+            let (caret, before) = {
+                let input = self.body_input.read(cx);
+                let caret = input.cursor().min(input.text().len());
+                (caret, input.text()[..caret].to_owned())
+            };
+            let text = page_commands::block_at_caret(&before, &block);
+            let after = caret + text.len();
+            self.body_input.update(cx, |input, cx| {
+                input.replace_range(caret..caret, &text, window, cx);
+                input.set_selection(after, after, cx);
+            });
+            self.dispatch(Input::DismissPageUpload(attachment.id), cx);
+        }
+    }
+
+    /// The pictures of a page as far as they are known; asks for what is not, and decodes what has
+    /// arrived, once the drawing is done.
+    fn page_images(
+        &mut self,
+        ids: Vec<AttachmentId>,
+        cx: &mut Context<Self>,
+    ) -> std::rc::Rc<std::collections::HashMap<AttachmentId, PreviewImage>> {
+        let mut known = std::collections::HashMap::new();
+        let mut fetch: Vec<AttachmentId> = Vec::new();
+        let mut decode: Vec<(ImageKey, Source)> = Vec::new();
+        {
+            let store = ImageStore::global(cx).read(cx);
+            let core = self.model.read(cx).core();
+            for id in ids {
+                let key = ImageKey::Thumbnail(id);
+                let shown = match store.get(&key) {
+                    Some(Slot::Ready(decoded)) => {
+                        PreviewImage::Ready(decoded.image.clone(), decoded.width, decoded.height)
+                    }
+                    Some(Slot::Failed(_)) => PreviewImage::Failed,
+                    Some(Slot::Decoding) => PreviewImage::Loading,
+                    None => match core.thumbnail(id) {
+                        Some(ImageState::Ready(data)) => {
+                            decode.push((key, Source::Data(data.clone())));
+                            PreviewImage::Loading
+                        }
+                        Some(ImageState::Failed) => PreviewImage::Failed,
+                        Some(ImageState::Loading) => PreviewImage::Loading,
+                        None => {
+                            fetch.push(id);
+                            PreviewImage::Loading
+                        }
+                    },
+                };
+                known.insert(id, shown);
+            }
+        }
+        if !fetch.is_empty() || !decode.is_empty() {
+            let model = self.model.clone();
+            cx.defer(move |cx| {
+                model.update(cx, |model, cx| {
+                    for id in fetch {
+                        model.dispatch(Input::LoadThumbnail(id), cx);
+                    }
+                });
+                ImageStore::global(cx).update(cx, |store, cx| {
+                    for (key, source) in decode {
+                        store.request(key, source, THUMBNAIL_EDGE, cx);
+                    }
+                });
+            });
+        }
+        std::rc::Rc::new(known)
+    }
+
+    /// The handler the preview calls for a click on a link to a file: the files of the pages.
+    fn file_link_handler(&self, cx: &mut Context<Self>) -> FileLinkHandler {
+        let this = cx.entity().downgrade();
+        std::rc::Rc::new(move |_file, _window, cx| {
+            this.update(cx, |view, cx| view.show_library(cx)).ok();
+        })
+    }
+
+    /// Leaves the open page (saving what is unsaved) for the library of the pages' files.
+    fn show_library(&mut self, cx: &mut Context<Self>) {
+        self.dispatch(Input::ClosePage, cx);
+        self.showing_trash = false;
+        self.showing_files = true;
+        self.dispatch(Input::OpenFiles, cx);
+        cx.notify();
+    }
+
+    /// What is being added to the page, and why one could not be.
+    fn uploads_bar(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let uploads = self.model.read(cx).core().page_uploads().to_vec();
+        if uploads.is_empty() {
+            return None;
+        }
+        let colors = theme.colors;
+        let this = cx.entity().downgrade();
+        let rows = uploads.into_iter().enumerate().map(|(index, upload)| {
+            let id = upload.attachment;
+            let to = this.clone();
+            let (text, failed) = match &upload.state {
+                PageUploadState::Uploading => (format!("Adding {}…", upload.name), false),
+                PageUploadState::Done(_) => (format!("Added {}", upload.name), false),
+                PageUploadState::Failed(reason) => (
+                    format!("{} wasn't added. {}", upload.name, states::sentence(reason)),
+                    true,
+                ),
+            };
+            div()
+                .debug_selector(move || format!("pages-upload-{index}"))
+                .flex()
+                .items_center()
+                .gap_2()
+                .text_size(theme.type_scale.small)
+                .text_color(if failed {
+                    colors.danger
+                } else {
+                    colors.text_muted
+                })
+                .child(div().flex_1().min_w_0().child(text))
+                .children(failed.then(|| {
+                    div()
+                        .id(("pages-upload-dismiss", index))
+                        .debug_selector(move || format!("pages-upload-dismiss-{index}"))
+                        .role(Role::Button)
+                        .aria_label("Dismiss")
+                        .px_2()
+                        .rounded(theme.radii.small)
+                        .border_1()
+                        .border_color(colors.border_strong)
+                        .cursor_pointer()
+                        .on_click(move |_, _, cx| {
+                            to.update(cx, |view, cx| {
+                                view.dispatch(Input::DismissPageUpload(id), cx)
+                            })
+                            .ok();
+                        })
+                        .child("Dismiss")
+                }))
+        });
+        Some(
+            div()
+                .debug_selector(|| "pages-uploads".into())
+                .flex()
+                .flex_col()
+                .gap_1()
+                .children(rows)
+                .into_any_element(),
+        )
     }
 
     fn toggle_trash(&mut self, cx: &mut Context<Self>) {
@@ -2029,6 +2302,8 @@ impl PagesView {
             self.preview_doc = PageDocument::parse(&open.body);
             self.preview_text = open.body.clone();
         }
+        let preview_ids = file_images(&self.preview_doc);
+        let preview_images = self.page_images(preview_ids, cx);
         let preview = render_page(
             &self.preview_doc,
             theme,
@@ -2036,6 +2311,8 @@ impl PagesView {
                 on_link: crate::rich_text::open_external_only(),
                 on_page: self.page_link_handler(cx),
                 on_copy: copy_handler(),
+                on_file: self.file_link_handler(cx),
+                images: preview_images,
                 id: format!("page-{id}").into(),
                 highlights: self
                     .model
@@ -2079,6 +2356,7 @@ impl PagesView {
                                 .child(self.title_input.clone()),
                         )
                         .child(self.format_bar(theme, cx))
+                        .children(self.uploads_bar(theme, cx))
                         .child(
                             div()
                                 .debug_selector(|| "pages-body-input".into())
@@ -2544,6 +2822,8 @@ impl PagesView {
                     .as_ref()
                     .map(|(_, doc)| doc.clone())
                     .unwrap_or_default();
+                let version_ids = file_images(&doc);
+                let version_images = self.page_images(version_ids, cx);
                 div()
                     .id("pages-version-text")
                     .debug_selector(|| "pages-version-text".into())
@@ -2568,6 +2848,8 @@ impl PagesView {
                                 on_link: crate::rich_text::open_external_only(),
                                 on_page: self.page_link_handler(cx),
                                 on_copy: copy_handler(),
+                                on_file: self.file_link_handler(cx),
+                                images: version_images,
                                 id: format!("version-{}", version.summary.id).into(),
                                 highlights: Vec::new(),
                             },
