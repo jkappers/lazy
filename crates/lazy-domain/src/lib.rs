@@ -35,15 +35,15 @@ pub use document::{Block, DocumentError, Inline, Marks, MessageDocument};
 pub use emoji::{MAX_CUSTOM_EMOJI, MAX_REACTION_KINDS, ReactionEmoji};
 pub use ids::{
     AppCommandId, AppId, AttachmentId, ConnectorSubscriptionId, ConversationId, EmojiId, EventSeq,
-    GithubSubscriptionId, GroupId, InvitationId, MessageId, OperationId, PageId, PageVersionId,
-    UserId, WebhookId, WorkspaceId,
+    GithubSubscriptionId, GroupId, InvitationId, MessageId, OperationId, PageId, PageNoteId,
+    PageNoteReplyId, PageVersionId, UserId, WebhookId, WorkspaceId,
 };
 pub use mention::{MapDirectory, MentionDirectory, MentionTarget, NoMentions};
 pub use message::{MAX_THREAD_REPLIERS_LISTED, MessageFacts, Permalink};
 pub use names::{
     ChannelName, DisplayName, EmojiName, GroupHandle, NameError, Username, WorkspaceName,
 };
-pub use page::{PageError, PageFacts};
+pub use page::{NoteFacts, PageError, PageFacts};
 pub use rich::{Button, ButtonStyle, RichBlock, RichContent, RichError};
 pub use search::{FileKind, SearchError, SearchQuery};
 pub use time_stamp::Timestamp;

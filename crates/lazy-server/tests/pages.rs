@@ -5,11 +5,13 @@ mod common;
 
 use common::*;
 use futures_util::future::join_all;
-use lazy_domain::{ConversationId, OperationId, PageId, PageVersionId};
+use lazy_domain::{
+    ConversationId, OperationId, PageId, PageNoteId, PageNoteReplyId, PageVersionId, UserId,
+};
 use lazy_protocol::api::paths;
 use lazy_protocol::{
-    ErrorCode, Page, PageList, PageResponse, PageVersion, PageVersionList, PageVersionReason,
-    PageVersionResponse,
+    ErrorCode, Page, PageList, PageNote, PageNoteInbox, PageNoteList, PageNoteResponse,
+    PageResponse, PageVersion, PageVersionList, PageVersionReason, PageVersionResponse,
 };
 use serde_json::json;
 use sqlx::PgPool;
@@ -974,5 +976,595 @@ async fn purging_a_page_removes_its_history(pool: PgPool) {
     app.trash_raw(&alice, page.id).await;
     assert_eq!(app.purge_raw(&alice, page.id).await.status(), 204);
     assert_eq!(app.version_rows(page.id).await, 0);
+    app.server.shutdown().await.unwrap();
+}
+
+// --- Notes -------------------------------------------------------------------------------------
+
+async fn note_of(response: reqwest::Response) -> PageNote {
+    let status = response.status();
+    assert!(status.is_success(), "expected success, got {status}");
+    response
+        .json::<PageNoteResponse>()
+        .await
+        .expect("json")
+        .note
+}
+
+impl App {
+    async fn pn_raw(
+        &self,
+        who: &Account,
+        page: PageId,
+        id: PageNoteId,
+        body: &str,
+        assignee: Option<UserId>,
+    ) -> reqwest::Response {
+        let mut request = json!({
+            "note_id": id, "quote": "Ship it", "from": 9, "to": 16, "body": body,
+        });
+        if let Some(assignee) = assignee {
+            request["assignee"] = json!(assignee);
+        }
+        self.call(
+            reqwest::Method::POST,
+            &paths::page_notes(page),
+            who,
+            Some(request),
+        )
+        .await
+    }
+
+    async fn pn(
+        &self,
+        who: &Account,
+        page: PageId,
+        body: &str,
+        assignee: Option<UserId>,
+    ) -> PageNote {
+        note_of(
+            self.pn_raw(who, page, PageNoteId::generate(), body, assignee)
+                .await,
+        )
+        .await
+    }
+
+    async fn pns(&self, who: &Account, page: PageId) -> Vec<PageNote> {
+        let response = self
+            .call(reqwest::Method::GET, &paths::page_notes(page), who, None)
+            .await;
+        assert!(
+            response.status().is_success(),
+            "notes: {}",
+            response.status()
+        );
+        response.json::<PageNoteList>().await.expect("json").notes
+    }
+
+    async fn pn_patch(
+        &self,
+        who: &Account,
+        id: PageNoteId,
+        body: serde_json::Value,
+    ) -> reqwest::Response {
+        self.call(reqwest::Method::PATCH, &paths::note(id), who, Some(body))
+            .await
+    }
+
+    async fn delete_pn_raw(&self, who: &Account, id: PageNoteId) -> reqwest::Response {
+        self.call(reqwest::Method::DELETE, &paths::note(id), who, None)
+            .await
+    }
+
+    async fn pn_reply(
+        &self,
+        who: &Account,
+        note: PageNoteId,
+        id: PageNoteReplyId,
+        body: &str,
+    ) -> reqwest::Response {
+        self.call(
+            reqwest::Method::POST,
+            &paths::note_replies(note),
+            who,
+            Some(json!({ "reply_id": id, "body": body })),
+        )
+        .await
+    }
+
+    async fn pn_complete(&self, who: &Account, id: PageNoteId, done: bool) -> reqwest::Response {
+        self.call(
+            if done {
+                reqwest::Method::PUT
+            } else {
+                reqwest::Method::DELETE
+            },
+            &paths::note_completion(id),
+            who,
+            None,
+        )
+        .await
+    }
+
+    async fn pn_inbox(&self, who: &Account, done: bool) -> PageNoteInbox {
+        let response = self
+            .call(
+                reqwest::Method::GET,
+                &format!("{}?done={done}", paths::workspace_notes(self.workspace_id)),
+                who,
+                None,
+            )
+            .await;
+        assert!(
+            response.status().is_success(),
+            "inbox: {}",
+            response.status()
+        );
+        response.json().await.expect("json")
+    }
+}
+
+#[sqlx::test]
+async fn a_note_is_made_on_a_quote_and_listed_with_its_replies(pool: PgPool) {
+    let app = App::start(pool).await;
+    let alice = app.register("alice").await;
+    let bob = app.register("bob").await;
+    let page = app
+        .create_page(&alice, app.general, "Plan", "# Plan\n\nShip it.")
+        .await;
+
+    let note = app
+        .pn(&alice, page.id, "  Is this the right date?  ", None)
+        .await;
+    assert_eq!(note.body, "Is this the right date?");
+    assert_eq!(
+        (note.quote.as_str(), note.from, note.to),
+        ("Ship it", 9, 16)
+    );
+    assert_eq!(
+        (note.author_id, note.assignee_id),
+        (alice.user.id, alice.user.id)
+    );
+    assert!(note.completed_at.is_none() && note.replies.is_empty());
+
+    let for_bob = app
+        .pn(&alice, page.id, "Bob, please check", Some(bob.user.id))
+        .await;
+    assert_eq!(for_bob.assignee_id, bob.user.id);
+    let answered = note_of(
+        app.pn_reply(&bob, note.id, PageNoteReplyId::generate(), "Yes")
+            .await,
+    )
+    .await;
+    assert_eq!(answered.replies.len(), 1);
+
+    // Oldest first, replies inside.
+    let listed = app.pns(&bob, page.id).await;
+    assert_eq!(
+        listed.iter().map(|n| n.id).collect::<Vec<_>>(),
+        [note.id, for_bob.id]
+    );
+    assert_eq!(listed[0].replies[0].body, "Yes");
+    assert_eq!(listed[0].replies[0].author_id, bob.user.id);
+    app.server.shutdown().await.unwrap();
+}
+
+#[sqlx::test]
+async fn a_retried_note_is_the_same_note_and_a_reused_id_is_a_conflict(pool: PgPool) {
+    let app = App::start(pool).await;
+    let alice = app.register("alice").await;
+    let bob = app.register("bob").await;
+    let page = app.create_page(&alice, app.general, "T", "Ship it").await;
+
+    let id = PageNoteId::generate();
+    let first = note_of(app.pn_raw(&alice, page.id, id, "words", None).await).await;
+    let again = note_of(app.pn_raw(&alice, page.id, id, "words", None).await).await;
+    assert_eq!(first, again);
+    assert_eq!(app.pns(&alice, page.id).await.len(), 1);
+    denied(
+        app.pn_raw(&alice, page.id, id, "other words", None).await,
+        ErrorCode::Conflict,
+    )
+    .await;
+    denied(
+        app.pn_raw(&bob, page.id, id, "words", None).await,
+        ErrorCode::Conflict,
+    )
+    .await;
+    // The same id on another page is not the same note either.
+    let other = app.create_page(&alice, app.general, "O", "x").await;
+    denied(
+        app.pn_raw(&alice, other.id, id, "words", None).await,
+        ErrorCode::Conflict,
+    )
+    .await;
+    app.server.shutdown().await.unwrap();
+}
+
+#[sqlx::test]
+async fn notes_are_checked_for_words_quote_and_range(pool: PgPool) {
+    let app = App::start(pool).await;
+    let alice = app.register("alice").await;
+    let page = app.create_page(&alice, app.general, "T", "Ship it").await;
+    let bad = |body: serde_json::Value| {
+        let app = &app;
+        let alice = &alice;
+        let page = page.id;
+        async move {
+            denied(
+                app.call(
+                    reqwest::Method::POST,
+                    &paths::page_notes(page),
+                    alice,
+                    Some(body),
+                )
+                .await,
+                ErrorCode::InvalidRequest,
+            )
+            .await
+        }
+    };
+    let id = || PageNoteId::generate();
+    bad(json!({ "note_id": id(), "quote": "q", "from": 0, "to": 1, "body": "   " })).await;
+    bad(json!({ "note_id": id(), "quote": " ", "from": 0, "to": 1, "body": "b" })).await;
+    bad(json!({ "note_id": id(), "quote": "q", "from": 5, "to": 1, "body": "b" })).await;
+    bad(json!({ "note_id": id(), "quote": "q".repeat(2001), "from": 0, "to": 1, "body": "b" }))
+        .await;
+    bad(json!({ "note_id": id(), "quote": "q", "from": 0, "to": 1, "body": "b".repeat(5001) }))
+        .await;
+    assert!(app.pns(&alice, page.id).await.is_empty());
+    app.server.shutdown().await.unwrap();
+}
+
+#[sqlx::test]
+async fn notes_follow_the_channel_and_assignees_must_be_able_to_read_it(pool: PgPool) {
+    let app = App::start(pool).await;
+    let owner = app.register("owner").await;
+    let alice = app.register("alice").await;
+    let bob = app.register("bob").await;
+
+    // A public channel alice has not joined: she reads notes but cannot add one.
+    let public = app.create_channel(&owner, "notes", "public").await;
+    let page = app.create_page(&owner, public.id, "N", "Ship it").await;
+    let note = app.pn(&owner, page.id, "hello", None).await;
+    assert_eq!(app.pns(&alice, page.id).await.len(), 1);
+    denied(
+        app.pn_raw(&alice, page.id, PageNoteId::generate(), "x", None)
+            .await,
+        ErrorCode::Forbidden,
+    )
+    .await;
+    denied(
+        app.pn_reply(&alice, note.id, PageNoteReplyId::generate(), "x")
+            .await,
+        ErrorCode::Forbidden,
+    )
+    .await;
+
+    // A private channel: outsiders cannot see the page's notes at all, and a note cannot be for them.
+    let private = app.create_channel(&owner, "secret", "private").await;
+    app.add_to_conversation(private.id, &alice).await;
+    let secret = app.create_page(&owner, private.id, "S", "Ship it").await;
+    let hidden = app.pn(&owner, secret.id, "shh", None).await;
+    denied(
+        app.call(
+            reqwest::Method::GET,
+            &paths::page_notes(secret.id),
+            &bob,
+            None,
+        )
+        .await,
+        ErrorCode::NotFound,
+    )
+    .await;
+    denied(
+        app.pn_patch(&bob, hidden.id, json!({ "body": "x" })).await,
+        ErrorCode::NotFound,
+    )
+    .await;
+    denied(
+        app.pn_raw(
+            &owner,
+            secret.id,
+            PageNoteId::generate(),
+            "for bob",
+            Some(bob.user.id),
+        )
+        .await,
+        ErrorCode::InvalidRequest,
+    )
+    .await;
+    // ...but it can be for a member.
+    let for_alice = app
+        .pn(&owner, secret.id, "for alice", Some(alice.user.id))
+        .await;
+    assert_eq!(for_alice.assignee_id, alice.user.id);
+    app.server.shutdown().await.unwrap();
+}
+
+#[sqlx::test]
+async fn the_author_and_the_assignee_change_a_note_and_nobody_else_does(pool: PgPool) {
+    let app = App::start(pool).await;
+    let alice = app.register("alice").await;
+    let bob = app.register("bob").await;
+    let carol = app.register("carol").await;
+    let page = app.create_page(&alice, app.general, "T", "Ship it").await;
+    let note = app.pn(&alice, page.id, "first", Some(bob.user.id)).await;
+
+    let edited = note_of(
+        app.pn_patch(&alice, note.id, json!({ "body": " second " }))
+            .await,
+    )
+    .await;
+    assert_eq!(edited.body, "second");
+    // The assignee may hand it on.
+    let moved = note_of(
+        app.pn_patch(&bob, note.id, json!({ "assignee": carol.user.id }))
+            .await,
+    )
+    .await;
+    assert_eq!(
+        (moved.assignee_id, moved.body.as_str()),
+        (carol.user.id, "second")
+    );
+    // Someone it was never for may not (bob no longer holds it).
+    denied(
+        app.pn_patch(&bob, note.id, json!({ "body": "x" })).await,
+        ErrorCode::Forbidden,
+    )
+    .await;
+    denied(
+        app.pn_patch(&alice, note.id, json!({ "body": "  " })).await,
+        ErrorCode::InvalidRequest,
+    )
+    .await;
+    // An empty change is allowed and changes nothing.
+    let same = note_of(app.pn_patch(&carol, note.id, json!({})).await).await;
+    assert_eq!(same.updated_at, moved.updated_at);
+    app.server.shutdown().await.unwrap();
+}
+
+#[sqlx::test]
+async fn completing_a_note_records_who_and_is_idempotent(pool: PgPool) {
+    let app = App::start(pool).await;
+    let alice = app.register("alice").await;
+    let bob = app.register("bob").await;
+    let carol = app.register("carol").await;
+    let page = app.create_page(&alice, app.general, "T", "Ship it").await;
+    let note = app.pn(&alice, page.id, "do it", Some(bob.user.id)).await;
+
+    denied(
+        app.pn_complete(&carol, note.id, true).await,
+        ErrorCode::Forbidden,
+    )
+    .await;
+    let done = note_of(app.pn_complete(&bob, note.id, true).await).await;
+    assert!(done.completed_at.is_some());
+    assert_eq!(done.resolved_by, Some(bob.user.id));
+    // The author finishing it again changes nothing: it keeps who finished it first.
+    let again = note_of(app.pn_complete(&alice, note.id, true).await).await;
+    assert_eq!(
+        (again.completed_at, again.resolved_by),
+        (done.completed_at, Some(bob.user.id))
+    );
+
+    let open = note_of(app.pn_complete(&alice, note.id, false).await).await;
+    assert!(open.completed_at.is_none() && open.resolved_by.is_none());
+    assert!(
+        note_of(app.pn_complete(&alice, note.id, false).await)
+            .await
+            .completed_at
+            .is_none()
+    );
+    app.server.shutdown().await.unwrap();
+}
+
+#[sqlx::test]
+async fn replies_are_retried_safely_and_stop_when_the_note_is_done(pool: PgPool) {
+    let app = App::start(pool).await;
+    let alice = app.register("alice").await;
+    let bob = app.register("bob").await;
+    let page = app.create_page(&alice, app.general, "T", "Ship it").await;
+    let note = app.pn(&alice, page.id, "q", None).await;
+
+    let id = PageNoteReplyId::generate();
+    let first = note_of(app.pn_reply(&bob, note.id, id, "answer").await).await;
+    let again = note_of(app.pn_reply(&bob, note.id, id, "answer").await).await;
+    assert_eq!(first.replies, again.replies);
+    assert_eq!(again.replies.len(), 1);
+    denied(
+        app.pn_reply(&bob, note.id, id, "different").await,
+        ErrorCode::Conflict,
+    )
+    .await;
+    denied(
+        app.pn_reply(&alice, note.id, id, "answer").await,
+        ErrorCode::Conflict,
+    )
+    .await;
+    denied(
+        app.pn_reply(&bob, note.id, PageNoteReplyId::generate(), "  ")
+            .await,
+        ErrorCode::InvalidRequest,
+    )
+    .await;
+
+    app.pn_complete(&alice, note.id, true).await;
+    denied(
+        app.pn_reply(&bob, note.id, PageNoteReplyId::generate(), "too late")
+            .await,
+        ErrorCode::Conflict,
+    )
+    .await;
+    // A retry of a reply that was already made still answers once the note is done.
+    assert_eq!(
+        note_of(app.pn_reply(&bob, note.id, id, "answer").await)
+            .await
+            .replies
+            .len(),
+        1
+    );
+    app.server.shutdown().await.unwrap();
+}
+
+#[sqlx::test]
+async fn removing_notes_and_replies_follows_who_wrote_them(pool: PgPool) {
+    let app = App::start(pool).await;
+    let owner = app.register("owner").await;
+    let alice = app.register("alice").await;
+    let bob = app.register("bob").await;
+    let boss = app.register("boss").await;
+    app.set_role(&boss, "admin").await;
+    let page = app.create_page(&alice, app.general, "T", "Ship it").await;
+    let note = app.pn(&alice, page.id, "q", Some(bob.user.id)).await;
+    let reply_id = PageNoteReplyId::generate();
+    app.pn_reply(&bob, note.id, reply_id, "a").await;
+
+    // A reply: its author or an admin, not the note's author.
+    denied(
+        app.call(
+            reqwest::Method::DELETE,
+            &paths::note_reply(reply_id),
+            &alice,
+            None,
+        )
+        .await,
+        ErrorCode::Forbidden,
+    )
+    .await;
+    assert_eq!(
+        app.call(
+            reqwest::Method::DELETE,
+            &paths::note_reply(reply_id),
+            &bob,
+            None
+        )
+        .await
+        .status(),
+        204
+    );
+    denied(
+        app.call(
+            reqwest::Method::DELETE,
+            &paths::note_reply(reply_id),
+            &bob,
+            None,
+        )
+        .await,
+        ErrorCode::NotFound,
+    )
+    .await;
+
+    // A note: its author or an admin, not its assignee.
+    denied(app.delete_pn_raw(&bob, note.id).await, ErrorCode::Forbidden).await;
+    app.pn_reply(&bob, note.id, PageNoteReplyId::generate(), "again")
+        .await;
+    assert_eq!(app.delete_pn_raw(&boss, note.id).await.status(), 204);
+    assert!(app.pns(&alice, page.id).await.is_empty());
+    let replies: i64 = sqlx::query_scalar("SELECT count(*) FROM page_note_replies")
+        .fetch_one(&app.pool)
+        .await
+        .unwrap();
+    assert_eq!(replies, 0, "the replies went with it");
+    denied(
+        app.delete_pn_raw(&alice, note.id).await,
+        ErrorCode::NotFound,
+    )
+    .await;
+
+    let mine = app.pn(&alice, page.id, "mine", None).await;
+    assert_eq!(app.delete_pn_raw(&alice, mine.id).await.status(), 204);
+    let _ = owner;
+    app.server.shutdown().await.unwrap();
+}
+
+#[sqlx::test]
+async fn the_inbox_lists_what_is_assigned_to_me_and_counts_the_open_ones(pool: PgPool) {
+    let app = App::start(pool).await;
+    let alice = app.register("alice").await;
+    let bob = app.register("bob").await;
+    let page = app
+        .create_page(&alice, app.general, "Launch", "Ship it")
+        .await;
+    let first = app.pn(&alice, page.id, "first", Some(bob.user.id)).await;
+    let second = app.pn(&alice, page.id, "second", Some(bob.user.id)).await;
+    app.pn(&alice, page.id, "for alice", None).await;
+
+    let open = app.pn_inbox(&bob, false).await;
+    assert_eq!(open.open_count, 2);
+    assert_eq!(
+        open.notes.iter().map(|n| n.note.id).collect::<Vec<_>>(),
+        [second.id, first.id],
+        "newest first"
+    );
+    assert_eq!(open.notes[0].page_title, "Launch");
+    assert_eq!(open.notes[0].conversation_id, app.general);
+    assert!(app.pn_inbox(&bob, true).await.notes.is_empty());
+
+    app.pn_complete(&bob, first.id, true).await;
+    let done = app.pn_inbox(&bob, true).await;
+    assert_eq!(
+        done.notes.iter().map(|n| n.note.id).collect::<Vec<_>>(),
+        [first.id]
+    );
+    assert_eq!(
+        done.open_count, 1,
+        "the count is of open notes whatever was asked for"
+    );
+    assert_eq!(app.pn_inbox(&alice, false).await.open_count, 1);
+
+    // A page in the trash leaves the inbox, and a workspace the person is not in is not found.
+    app.trash_raw(&alice, page.id).await;
+    assert_eq!(app.pn_inbox(&bob, false).await.open_count, 0);
+    denied(
+        app.call(
+            reqwest::Method::GET,
+            &paths::workspace_notes(lazy_domain::WorkspaceId::generate()),
+            &bob,
+            None,
+        )
+        .await,
+        ErrorCode::NotFound,
+    )
+    .await;
+    app.server.shutdown().await.unwrap();
+}
+
+#[sqlx::test]
+async fn the_inbox_skips_channels_the_person_can_no_longer_read(pool: PgPool) {
+    let app = App::start(pool).await;
+    let owner = app.register("owner").await;
+    let alice = app.register("alice").await;
+    let private = app.create_channel(&owner, "team", "private").await;
+    app.add_to_conversation(private.id, &alice).await;
+    let page = app.create_page(&owner, private.id, "P", "Ship it").await;
+    app.pn(&owner, page.id, "for alice", Some(alice.user.id))
+        .await;
+    assert_eq!(app.pn_inbox(&alice, false).await.notes.len(), 1);
+
+    app.remove_from_conversation(private.id, &alice).await;
+    let after = app.pn_inbox(&alice, false).await;
+    assert!(after.notes.is_empty());
+    assert_eq!(after.open_count, 0);
+    app.server.shutdown().await.unwrap();
+}
+
+#[sqlx::test]
+async fn removing_a_page_for_good_removes_its_notes(pool: PgPool) {
+    let app = App::start(pool).await;
+    let alice = app.register("alice").await;
+    let page = app.create_page(&alice, app.general, "T", "Ship it").await;
+    let note = app.pn(&alice, page.id, "q", None).await;
+    app.pn_reply(&alice, note.id, PageNoteReplyId::generate(), "a")
+        .await;
+    app.trash_raw(&alice, page.id).await;
+    assert_eq!(app.purge_raw(&alice, page.id).await.status(), 204);
+    let rows: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM page_notes) + (SELECT count(*) FROM page_note_replies)",
+    )
+    .fetch_one(&app.pool)
+    .await
+    .unwrap();
+    assert_eq!(rows, 0);
     app.server.shutdown().await.unwrap();
 }

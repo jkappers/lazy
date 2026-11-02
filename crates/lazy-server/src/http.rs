@@ -16,7 +16,8 @@ use axum::routing::{delete, get, patch, post, put};
 use futures_util::FutureExt;
 use lazy_domain::{
     AttachmentId, ConversationId, EmojiId, GroupId, InvitationId, MAX_WEBHOOK_BODY_BYTES,
-    MessageId, OperationId, PageId, PageVersionId, UserId, WebhookId, WorkspaceId,
+    MessageId, OperationId, PageId, PageNoteId, PageNoteReplyId, PageVersionId, UserId, WebhookId,
+    WorkspaceId,
 };
 use lazy_protocol::api::paths;
 use lazy_protocol::{
@@ -27,20 +28,22 @@ use lazy_protocol::{
     AddMembersRequest, AttachmentResponse, BootstrapResponse, BrowseChannelsQuery,
     BrowseChannelsResponse, ConversationMembersResponse, ConversationNotificationPrefsResponse,
     ConversationResponse, CreateChannelRequest, CreateGroupRequest, CreateInvitationRequest,
-    CreatePageRequest, CreateWebhookRequest, CreatedInvitation, CreatedWebhook,
-    CustomEmojiResponse, EditMessageRequest, ErrorCode, GroupResponse, GroupsResponse,
-    HealthResponse, HistoryPage, HistoryQuery, InboxPage, InboxQuery, InboxReadResponse,
-    IncomingWebhookResponse, InvitationList, InvitationResponse, LoginRequest, MarkReadRequest,
-    MarkThreadReadRequest, MessageResponse, NotificationSettingsResponse, OpenConversationRequest,
-    OperationStatus, PROTOCOL_VERSION, PageList, PageListQuery, PageResponse, PageVersionList,
-    PageVersionResponse, PeoplePage, PeopleQuery, PersonResponse, RegisterRequest,
-    RenameEmojiRequest, RestorePageVersionRequest, SavedPage, SavedQuery, SavedResponse,
-    SearchParams, SearchResponse, SendMessageRequest, SendMessageResponse, SessionResponse,
-    SetConversationNotificationPrefsRequest, SetDeactivatedRequest, SetFavoriteRequest,
-    SetReactionRequest, SetRoleRequest, SetSavedRequest, SetStatusRequest, SetThreadFollowRequest,
-    StatusResponse, ThreadStateResponse, UpdateConversationRequest, UpdateGroupRequest,
-    UpdatePageRequest, UpdateWorkspaceRequest, UserStateResponse, WebhookDeliveriesResponse,
-    WebhookDeliveryOutcome, WebhooksResponse, WorkspaceResponse, WorkspaceWebhooksResponse,
+    CreatePageNoteReplyRequest, CreatePageNoteRequest, CreatePageRequest, CreateWebhookRequest,
+    CreatedInvitation, CreatedWebhook, CustomEmojiResponse, EditMessageRequest, ErrorCode,
+    GroupResponse, GroupsResponse, HealthResponse, HistoryPage, HistoryQuery, InboxPage,
+    InboxQuery, InboxReadResponse, IncomingWebhookResponse, InvitationList, InvitationResponse,
+    LoginRequest, MarkReadRequest, MarkThreadReadRequest, MessageResponse,
+    NotificationSettingsResponse, OpenConversationRequest, OperationStatus, PROTOCOL_VERSION,
+    PageList, PageListQuery, PageNoteInbox, PageNoteInboxQuery, PageNoteList, PageNoteResponse,
+    PageResponse, PageVersionList, PageVersionResponse, PeoplePage, PeopleQuery, PersonResponse,
+    RegisterRequest, RenameEmojiRequest, RestorePageVersionRequest, SavedPage, SavedQuery,
+    SavedResponse, SearchParams, SearchResponse, SendMessageRequest, SendMessageResponse,
+    SessionResponse, SetConversationNotificationPrefsRequest, SetDeactivatedRequest,
+    SetFavoriteRequest, SetReactionRequest, SetRoleRequest, SetSavedRequest, SetStatusRequest,
+    SetThreadFollowRequest, StatusResponse, ThreadStateResponse, UpdateConversationRequest,
+    UpdateGroupRequest, UpdatePageNoteRequest, UpdatePageRequest, UpdateWorkspaceRequest,
+    UserStateResponse, WebhookDeliveriesResponse, WebhookDeliveryOutcome, WebhooksResponse,
+    WorkspaceResponse, WorkspaceWebhooksResponse,
 };
 use serde::de::DeserializeOwned;
 use tower_http::timeout::TimeoutLayer;
@@ -50,7 +53,8 @@ use crate::app::AppState;
 use crate::error::AppError;
 use crate::{
     admin, attachments, bootstrap, conversations, discovery, emoji, groups, logging, messages,
-    notifications, onboarding, pages, profile, realtime, search, threads, webhooks, workspaces,
+    notifications, onboarding, page_notes, pages, profile, realtime, search, threads, webhooks,
+    workspaces,
 };
 
 /// Largest accepted request body.
@@ -116,6 +120,21 @@ pub fn router(state: AppState) -> Router {
         )
         .route(paths::PAGE_RESTORE_ROUTE, post(restore_page))
         .route(paths::PAGE_PURGE_ROUTE, delete(purge_page))
+        .route(
+            paths::PAGE_NOTES_ROUTE,
+            get(list_page_notes).post(create_page_note),
+        )
+        .route(
+            paths::NOTE_ROUTE,
+            patch(update_page_note).delete(delete_page_note),
+        )
+        .route(paths::NOTE_REPLIES_ROUTE, post(create_page_note_reply))
+        .route(paths::NOTE_REPLY_ROUTE, delete(delete_page_note_reply))
+        .route(
+            paths::NOTE_COMPLETION_ROUTE,
+            put(complete_page_note).delete(reopen_page_note),
+        )
+        .route(paths::WORKSPACE_NOTES_ROUTE, get(page_note_inbox))
         .route(paths::PAGE_VERSIONS_ROUTE, get(list_page_versions))
         .route(paths::PAGE_VERSION_ROUTE, get(get_page_version))
         .route(
@@ -1475,6 +1494,93 @@ async fn restore_page(
 ) -> Result<Json<PageResponse>, AppError> {
     let page = pages::restore_page(&state.pool, principal.user_id, page_id).await?;
     Ok(Json(PageResponse { page }))
+}
+
+async fn list_page_notes(
+    State(state): State<AppState>,
+    Auth(principal): Auth,
+    ApiPath(page_id): ApiPath<PageId>,
+) -> Result<Json<PageNoteList>, AppError> {
+    page_notes::list_notes(&state.pool, principal.user_id, page_id)
+        .await
+        .map(Json)
+}
+
+async fn create_page_note(
+    State(state): State<AppState>,
+    Auth(principal): Auth,
+    ApiPath(page_id): ApiPath<PageId>,
+    ApiJson(request): ApiJson<CreatePageNoteRequest>,
+) -> Result<Json<PageNoteResponse>, AppError> {
+    let note = page_notes::create_note(&state.pool, principal.user_id, page_id, request).await?;
+    Ok(Json(PageNoteResponse { note }))
+}
+
+async fn update_page_note(
+    State(state): State<AppState>,
+    Auth(principal): Auth,
+    ApiPath(note_id): ApiPath<PageNoteId>,
+    ApiJson(request): ApiJson<UpdatePageNoteRequest>,
+) -> Result<Json<PageNoteResponse>, AppError> {
+    let note = page_notes::update_note(&state.pool, principal.user_id, note_id, request).await?;
+    Ok(Json(PageNoteResponse { note }))
+}
+
+async fn delete_page_note(
+    State(state): State<AppState>,
+    Auth(principal): Auth,
+    ApiPath(note_id): ApiPath<PageNoteId>,
+) -> Result<StatusCode, AppError> {
+    page_notes::delete_note(&state.pool, principal.user_id, note_id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn create_page_note_reply(
+    State(state): State<AppState>,
+    Auth(principal): Auth,
+    ApiPath(note_id): ApiPath<PageNoteId>,
+    ApiJson(request): ApiJson<CreatePageNoteReplyRequest>,
+) -> Result<Json<PageNoteResponse>, AppError> {
+    let note = page_notes::create_reply(&state.pool, principal.user_id, note_id, request).await?;
+    Ok(Json(PageNoteResponse { note }))
+}
+
+async fn delete_page_note_reply(
+    State(state): State<AppState>,
+    Auth(principal): Auth,
+    ApiPath(reply_id): ApiPath<PageNoteReplyId>,
+) -> Result<StatusCode, AppError> {
+    page_notes::delete_reply(&state.pool, principal.user_id, reply_id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn complete_page_note(
+    State(state): State<AppState>,
+    Auth(principal): Auth,
+    ApiPath(note_id): ApiPath<PageNoteId>,
+) -> Result<Json<PageNoteResponse>, AppError> {
+    let note = page_notes::set_completed(&state.pool, principal.user_id, note_id, true).await?;
+    Ok(Json(PageNoteResponse { note }))
+}
+
+async fn reopen_page_note(
+    State(state): State<AppState>,
+    Auth(principal): Auth,
+    ApiPath(note_id): ApiPath<PageNoteId>,
+) -> Result<Json<PageNoteResponse>, AppError> {
+    let note = page_notes::set_completed(&state.pool, principal.user_id, note_id, false).await?;
+    Ok(Json(PageNoteResponse { note }))
+}
+
+async fn page_note_inbox(
+    State(state): State<AppState>,
+    Auth(principal): Auth,
+    ApiPath(workspace_id): ApiPath<WorkspaceId>,
+    ApiQuery(query): ApiQuery<PageNoteInboxQuery>,
+) -> Result<Json<PageNoteInbox>, AppError> {
+    page_notes::inbox(&state.pool, principal.user_id, workspace_id, query.done)
+        .await
+        .map(Json)
 }
 
 async fn list_page_versions(

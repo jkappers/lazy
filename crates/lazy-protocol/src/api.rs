@@ -8,8 +8,8 @@ use lazy_domain::workspace::WorkspaceSettings;
 use lazy_domain::{
     AttachmentId, ChannelName, ChannelVisibility, ConversationId, ConversationKind, DisplayName,
     EmojiId, EmojiName, EventSeq, GroupHandle, GroupId, InvitationId, MessageDocument, MessageId,
-    OperationId, PageId, PageVersionId, ReactionEmoji, Timestamp, UserId, Username, WebhookId,
-    WorkspaceId, WorkspaceName, WorkspaceRole,
+    OperationId, PageId, PageNoteId, PageNoteReplyId, PageVersionId, ReactionEmoji, Timestamp,
+    UserId, Username, WebhookId, WorkspaceId, WorkspaceName, WorkspaceRole,
 };
 use serde::{Deserialize, Serialize};
 
@@ -20,7 +20,7 @@ pub mod paths {
     use lazy_domain::connector::ConnectorProvider;
     use lazy_domain::{
         AttachmentId, ConversationId, EmojiId, GroupId, InvitationId, MessageId, OperationId,
-        PageId, PageVersionId, UserId, WebhookId, WorkspaceId,
+        PageId, PageNoteId, PageNoteReplyId, PageVersionId, UserId, WebhookId, WorkspaceId,
     };
 
     pub const HEALTH: &str = "/healthz";
@@ -48,6 +48,18 @@ pub mod paths {
     pub const PAGE_RESTORE_ROUTE: &str = "/v1/pages/{page_id}/restore";
     /// `DELETE` removes a trashed page for good.
     pub const PAGE_PURGE_ROUTE: &str = "/v1/pages/{page_id}/purge";
+    /// `GET` lists a page's notes, `POST` makes one (D42).
+    pub const PAGE_NOTES_ROUTE: &str = "/v1/pages/{page_id}/notes";
+    /// `PATCH` changes a note's words or assignee, `DELETE` removes it.
+    pub const NOTE_ROUTE: &str = "/v1/notes/{note_id}";
+    /// `POST` answers a note.
+    pub const NOTE_REPLIES_ROUTE: &str = "/v1/notes/{note_id}/replies";
+    /// `DELETE` removes a reply.
+    pub const NOTE_REPLY_ROUTE: &str = "/v1/note-replies/{reply_id}";
+    /// `PUT` marks a note done, `DELETE` opens it again.
+    pub const NOTE_COMPLETION_ROUTE: &str = "/v1/notes/{note_id}/completion";
+    /// `GET` lists the notes assigned to the caller in a workspace.
+    pub const WORKSPACE_NOTES_ROUTE: &str = "/v1/workspaces/{workspace_id}/page-notes";
     /// `GET` lists a page's kept earlier states, newest first.
     pub const PAGE_VERSIONS_ROUTE: &str = "/v1/pages/{page_id}/versions";
     /// `GET` returns one kept state, with its text.
@@ -484,6 +496,30 @@ pub mod paths {
 
     pub fn page_restore(page_id: PageId) -> String {
         format!("/v1/pages/{page_id}/restore")
+    }
+
+    pub fn page_notes(page_id: PageId) -> String {
+        format!("/v1/pages/{page_id}/notes")
+    }
+
+    pub fn note(note_id: PageNoteId) -> String {
+        format!("/v1/notes/{note_id}")
+    }
+
+    pub fn note_replies(note_id: PageNoteId) -> String {
+        format!("/v1/notes/{note_id}/replies")
+    }
+
+    pub fn note_reply(reply_id: PageNoteReplyId) -> String {
+        format!("/v1/note-replies/{reply_id}")
+    }
+
+    pub fn note_completion(note_id: PageNoteId) -> String {
+        format!("/v1/notes/{note_id}/completion")
+    }
+
+    pub fn workspace_notes(workspace_id: WorkspaceId) -> String {
+        format!("/v1/workspaces/{workspace_id}/page-notes")
     }
 
     pub fn page_versions(page_id: PageId) -> String {
@@ -2336,6 +2372,116 @@ pub struct PageVersionResponse {
 pub struct RestorePageVersionRequest {
     pub operation_id: OperationId,
     pub base_revision: u32,
+}
+
+/// An answer to a note.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageNoteReply {
+    pub id: PageNoteReplyId,
+    pub note_id: PageNoteId,
+    pub author_id: UserId,
+    pub body: String,
+    pub created_at: Timestamp,
+}
+
+/// A note: a comment on some words of a page, for someone, with the answers to it.
+///
+/// `quote`, `from`, and `to` say what it is about: the words, and the byte range they had in the
+/// page's body when the note was made. The page can change afterwards, so a view finds the quote
+/// again and trusts the range only while the text there still equals the quote.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageNote {
+    pub id: PageNoteId,
+    pub page_id: PageId,
+    pub author_id: UserId,
+    pub assignee_id: UserId,
+    pub quote: String,
+    pub from: u32,
+    pub to: u32,
+    pub body: String,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+    /// When it was marked done, and by whom.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed_at: Option<Timestamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_by: Option<UserId>,
+    /// Oldest first.
+    #[serde(default)]
+    pub replies: Vec<PageNoteReply>,
+}
+
+/// `POST /v1/pages/{id}/notes`: make a note. The client chooses the id, so a retried create is
+/// the same create: the same id with the same content returns the note as it now stands, and
+/// anything else with that id is a `conflict`. Needs what editing the page needs. `assignee`
+/// defaults to the author; whoever it is must be able to read the page's channel, or the answer
+/// is `invalid_request`. `quote` is 1 to 2,000 characters and `body` 1 to 5,000, trimmed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreatePageNoteRequest {
+    pub note_id: PageNoteId,
+    pub quote: String,
+    pub from: u32,
+    pub to: u32,
+    pub body: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignee: Option<UserId>,
+}
+
+/// `PATCH /v1/notes/{id}`: change a note's words and/or assignee. The author or the assignee may,
+/// as long as they can read the page. It sets a state, so repeating it is harmless. The new
+/// assignee must be able to read the page's channel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdatePageNoteRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignee: Option<UserId>,
+}
+
+/// `POST /v1/notes/{id}/replies`: answer a note, with the same retried-create rule as
+/// [`CreatePageNoteRequest`]. Needs what editing the page needs, and the note must not be done.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreatePageNoteReplyRequest {
+    pub reply_id: PageNoteReplyId,
+    pub body: String,
+}
+
+/// A single note, with its replies.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageNoteResponse {
+    pub note: PageNote,
+}
+
+/// `GET /v1/pages/{id}/notes`: the page's notes, oldest first, with their replies. Anyone who can
+/// read the page's channel may read them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageNoteList {
+    pub notes: Vec<PageNote>,
+}
+
+/// A note in someone's inbox, with where it is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InboxNote {
+    pub note: PageNote,
+    pub page_title: String,
+    pub conversation_id: ConversationId,
+}
+
+/// Query string of `GET /v1/workspaces/{id}/page-notes`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageNoteInboxQuery {
+    /// `true` lists notes marked done; absent or `false` lists open ones.
+    #[serde(default)]
+    pub done: bool,
+}
+
+/// `GET /v1/workspaces/{id}/page-notes`: the notes assigned to the caller, newest first, on pages
+/// that are not in the trash and in channels the caller can read. `open_count` is how many open
+/// ones there are (whatever `done` asked for), for a badge.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageNoteInbox {
+    pub notes: Vec<InboxNote>,
+    pub open_count: u32,
 }
 
 /// Query string of `GET /v1/conversations/{id}/pages`.

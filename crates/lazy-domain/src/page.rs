@@ -17,6 +17,10 @@ pub const TRASH_RETENTION_DAYS: i64 = 30;
 pub const VERSION_INTERVAL_SECS: i64 = 300;
 /// Most versions kept per page; older ones are removed as new ones are kept.
 pub const MAX_VERSIONS: i64 = 100;
+/// Longest quote a note is anchored to, in characters.
+pub const NOTE_QUOTE_MAX: usize = 2_000;
+/// Longest note or reply, in characters.
+pub const NOTE_BODY_MAX: usize = 5_000;
 /// Length of the excerpt shown in lists, in characters.
 pub const EXCERPT_CHARS: usize = 160;
 
@@ -27,6 +31,14 @@ pub enum PageError {
     TitleTooLong,
     #[error("a page can hold at most {BODY_MAX} characters")]
     BodyTooLong,
+    #[error("a note needs some words")]
+    NoteEmpty,
+    #[error("a note can be at most {NOTE_BODY_MAX} characters")]
+    NoteTooLong,
+    #[error("a note needs some words of the page to be about")]
+    NoteQuoteEmpty,
+    #[error("a note can be about at most {NOTE_QUOTE_MAX} characters of the page")]
+    NoteQuoteTooLong,
 }
 
 /// Trims a title; a blank one becomes [`UNTITLED`].
@@ -39,6 +51,29 @@ pub fn normalize_title(raw: &str) -> Result<String, PageError> {
         return Err(PageError::TitleTooLong);
     }
     Ok(title.to_owned())
+}
+
+/// Trims a note's or reply's text. Empty, or longer than [`NOTE_BODY_MAX`], is refused.
+pub fn normalize_note_text(raw: &str) -> Result<String, PageError> {
+    let text = raw.trim();
+    if text.is_empty() {
+        return Err(PageError::NoteEmpty);
+    }
+    if text.chars().count() > NOTE_BODY_MAX {
+        return Err(PageError::NoteTooLong);
+    }
+    Ok(text.to_owned())
+}
+
+/// Checks a note's quote: not empty and at most [`NOTE_QUOTE_MAX`] characters.
+pub fn check_note_quote(quote: &str) -> Result<(), PageError> {
+    if quote.trim().is_empty() {
+        return Err(PageError::NoteQuoteEmpty);
+    }
+    if quote.chars().count() > NOTE_QUOTE_MAX {
+        return Err(PageError::NoteQuoteTooLong);
+    }
+    Ok(())
 }
 
 /// Checks a body's length.
@@ -90,12 +125,52 @@ impl PageFacts {
         self.can_restore()
     }
 
-    fn is_admin_reader(&self) -> bool {
+    pub(crate) fn is_admin_reader(&self) -> bool {
         self.access.can_read()
             && matches!(
                 self.access.workspace_role,
                 Some(WorkspaceRole::Admin | WorkspaceRole::Owner)
             )
+    }
+}
+
+/// One person's relationship to one note: who may change it, answer it, and remove it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NoteFacts {
+    /// The person's relationship to the page the note is on.
+    pub page: PageFacts,
+    pub is_author: bool,
+    pub is_assignee: bool,
+    /// The note is marked done.
+    pub completed: bool,
+}
+
+impl NoteFacts {
+    /// Making a note takes what editing the page takes.
+    pub fn can_create(page: PageFacts) -> bool {
+        page.can_edit()
+    }
+
+    /// The author or the assignee may change the note's words or assignee, and mark it done or
+    /// open again, while they can still read the page.
+    pub fn can_update(&self) -> bool {
+        self.page.can_view() && (self.is_author || self.is_assignee)
+    }
+
+    /// The author may remove a note, and so may an admin or owner (moderation), where they can
+    /// read the page.
+    pub fn can_delete(&self) -> bool {
+        self.page.can_view() && (self.is_author || self.page.is_admin_reader())
+    }
+
+    /// Anyone who can edit the page may answer a note, until it is marked done.
+    pub fn can_reply(&self) -> bool {
+        !self.completed && self.page.can_edit()
+    }
+
+    /// A reply's author may remove it, and so may an admin or owner.
+    pub fn can_delete_reply(&self, is_reply_author: bool) -> bool {
+        self.page.can_view() && (is_reply_author || self.page.is_admin_reader())
     }
 }
 
@@ -180,5 +255,86 @@ mod tests {
             trashed: true,
         };
         assert!(facts.can_view() && !facts.can_edit() && facts.can_restore());
+    }
+
+    #[test]
+    fn note_text_is_trimmed_and_bounded() {
+        assert_eq!(normalize_note_text("  hi \n").unwrap(), "hi");
+        assert_eq!(normalize_note_text("  "), Err(PageError::NoteEmpty));
+        assert!(normalize_note_text(&"é".repeat(NOTE_BODY_MAX)).is_ok());
+        assert_eq!(
+            normalize_note_text(&"é".repeat(NOTE_BODY_MAX + 1)),
+            Err(PageError::NoteTooLong)
+        );
+        assert!(check_note_quote("some words").is_ok());
+        assert_eq!(check_note_quote(" \n"), Err(PageError::NoteQuoteEmpty));
+        assert_eq!(
+            check_note_quote(&"a".repeat(NOTE_QUOTE_MAX + 1)),
+            Err(PageError::NoteQuoteTooLong)
+        );
+    }
+
+    #[test]
+    fn who_may_do_what_to_a_note() {
+        let member = PageFacts {
+            access: access(WorkspaceRole::Member, true, false),
+            trashed: false,
+        };
+        let note = |is_author, is_assignee, completed| NoteFacts {
+            page: member,
+            is_author,
+            is_assignee,
+            completed,
+        };
+        assert!(NoteFacts::can_create(member));
+        // The author and the assignee change it; someone else does not.
+        assert!(note(true, false, false).can_update());
+        assert!(note(false, true, false).can_update());
+        assert!(!note(false, false, false).can_update());
+        // Only the author removes it (a member is not an admin).
+        assert!(note(true, false, false).can_delete());
+        assert!(!note(false, true, false).can_delete());
+        // Anyone who can edit answers, until it is done.
+        assert!(note(false, false, false).can_reply());
+        assert!(!note(false, false, true).can_reply());
+        // A reply's author removes it.
+        assert!(note(false, false, false).can_delete_reply(true));
+        assert!(!note(false, false, false).can_delete_reply(false));
+    }
+
+    #[test]
+    fn a_reader_who_cannot_edit_cannot_make_or_answer_notes() {
+        let reader = PageFacts {
+            access: access(WorkspaceRole::Member, false, false),
+            trashed: false,
+        };
+        assert!(!NoteFacts::can_create(reader));
+        let facts = NoteFacts {
+            page: reader,
+            is_author: false,
+            is_assignee: true,
+            completed: false,
+        };
+        assert!(!facts.can_reply());
+        assert!(
+            facts.can_update(),
+            "but the one it is assigned to can mark it done"
+        );
+    }
+
+    #[test]
+    fn an_admin_moderates_notes_without_joining() {
+        let admin = PageFacts {
+            access: access(WorkspaceRole::Admin, false, false),
+            trashed: false,
+        };
+        let facts = NoteFacts {
+            page: admin,
+            is_author: false,
+            is_assignee: false,
+            completed: false,
+        };
+        assert!(facts.can_delete() && facts.can_delete_reply(false));
+        assert!(!facts.can_update() && !facts.can_reply());
     }
 }

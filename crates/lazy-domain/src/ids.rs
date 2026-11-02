@@ -69,6 +69,16 @@ uuid_id!(
     Uuid::now_v7()
 );
 uuid_id!(
+    /// A note on a page: a comment anchored to a quote. Chosen by the creating client.
+    PageNoteId,
+    Uuid::now_v7()
+);
+uuid_id!(
+    /// A reply to a note. Chosen by the creating client.
+    PageNoteReplyId,
+    Uuid::now_v7()
+);
+uuid_id!(
     /// One kept earlier state of a page.
     PageVersionId,
     Uuid::now_v7()

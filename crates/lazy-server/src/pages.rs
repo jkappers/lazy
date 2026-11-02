@@ -21,18 +21,18 @@ use crate::conversations::{self, Loaded, Lock};
 use crate::error::AppError;
 
 #[derive(sqlx::FromRow)]
-struct PageRow {
-    id: Uuid,
-    conversation_id: Uuid,
+pub(crate) struct PageRow {
+    pub(crate) id: Uuid,
+    pub(crate) conversation_id: Uuid,
     creator_id: Uuid,
-    title: String,
+    pub(crate) title: String,
     body: String,
     revision: i32,
     last_operation_id: Option<Uuid>,
     create_hash: Vec<u8>,
     created_at: OffsetDateTime,
     updated_at: OffsetDateTime,
-    trashed_at: Option<OffsetDateTime>,
+    pub(crate) trashed_at: Option<OffsetDateTime>,
 }
 
 /// The columns of [`PageRow`], as a literal so queries can be built with `concat!`.
@@ -59,7 +59,7 @@ impl PageRow {
         })
     }
 
-    fn facts(&self, loaded: &Loaded) -> PageFacts {
+    pub(crate) fn facts(&self, loaded: &Loaded) -> PageFacts {
         PageFacts {
             access: loaded.access(),
             trashed: self.trashed_at.is_some(),
@@ -358,7 +358,7 @@ pub async fn prune_trash(pool: &PgPool) -> Result<u64, AppError> {
     Ok(removed)
 }
 
-async fn fetch_row(
+pub(crate) async fn fetch_row(
     conn: &mut PgConnection,
     id: PageId,
     lock: bool,
@@ -381,7 +381,7 @@ async fn fetch_row(
 
 /// Starts a transaction holding the page's channel and returns it with the person's relationship
 /// to it. A page that does not exist, or whose channel the person cannot read, is `not_found`.
-async fn begin_page(
+pub(crate) async fn begin_page(
     pool: &PgPool,
     actor: UserId,
     id: PageId,

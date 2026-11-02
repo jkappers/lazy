@@ -579,7 +579,11 @@ Goal: long-form markdown documents that live in a channel, with a rich editor, a
   - [X] Server: migration 0027, a version kept before an update (at most one in 5 minutes, skipped when unchanged), 100 per page, list, get, and restore with a `pre_restore` version
   - [X] Client core, runtime, and an end-to-end test: list, preview, and restore versions
   - [X] UI: history panel grouped by day, preview, confirm restore, disabled while there are unsaved edits
-- [ ] 8.5 Notes: anchored notes, replies, completion, assignment, and the inbox
+- [ ] 8.5 Notes
+  - [X] Server: migration 0028, notes anchored to a quote and range, an assignee, replies, done and open again, and the inbox with its count
+  - [ ] Client core and runtime: a page's notes, add, answer, change, finish, remove, and the inbox
+  - [ ] UI: add a note from the selection (Cmd/Ctrl+Alt+M), highlights where a note's quote is found, a notes panel with a count, and the inbox view with a badge
+  - [ ] Tell an assignee they were given a note (the notification pipeline)
 - [ ] 8.6 Files: page uploads, inline images and files, and the files library
 - [ ] 8.7 Trash, move, and search: trash view, move between channels, title search and quick switcher
 - [ ] 8.8 Audit and API: audit log, bot scopes, and MCP
