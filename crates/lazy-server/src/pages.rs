@@ -340,6 +340,13 @@ pub async fn purge_page(pool: &PgPool, actor: UserId, id: PageId) -> Result<(), 
     if !row.facts(&loaded).can_purge() {
         return Err(AppError::forbidden("you cannot remove this page"));
     }
+    // Its files are no longer wanted: marked deleted, the cleanup removes their bytes.
+    sqlx::query(
+        "UPDATE attachments SET deleted_at = COALESCE(deleted_at, now()) WHERE page_id = $1",
+    )
+    .bind(id.as_uuid())
+    .execute(&mut *tx)
+    .await?;
     sqlx::query("DELETE FROM pages WHERE id = $1")
         .bind(id.as_uuid())
         .execute(&mut *tx)
@@ -350,6 +357,14 @@ pub async fn purge_page(pool: &PgPool, actor: UserId, id: PageId) -> Result<(), 
 
 /// Removes pages that have been in the trash longer than the retention period; returns how many.
 pub async fn prune_trash(pool: &PgPool) -> Result<u64, AppError> {
+    sqlx::query(
+        "UPDATE attachments SET deleted_at = COALESCE(deleted_at, now()) \
+         WHERE page_id IN (SELECT id FROM pages WHERE trashed_at IS NOT NULL \
+                           AND trashed_at < clock_timestamp() - make_interval(days => $1))",
+    )
+    .bind(i32::try_from(page::TRASH_RETENTION_DAYS).unwrap_or(30))
+    .execute(pool)
+    .await?;
     let removed = sqlx::query(
         "DELETE FROM pages WHERE trashed_at IS NOT NULL \
          AND trashed_at < clock_timestamp() - make_interval(days => $1)",
@@ -668,6 +683,14 @@ pub async fn move_page(
         if !target_loaded.access().can_post() {
             return Err(AppError::forbidden("you cannot add pages to that channel"));
         }
+    }
+    if moved {
+        // Its files follow it, so they are readable by the people who can read the new channel.
+        sqlx::query("UPDATE attachments SET conversation_id = $2 WHERE page_id = $1")
+            .bind(id.as_uuid())
+            .bind(target.as_uuid())
+            .execute(&mut *tx)
+            .await?;
     }
     let updated: PageRow = sqlx::query_as(concat!(
         "UPDATE pages SET conversation_id = $2, last_operation_id = $3, \

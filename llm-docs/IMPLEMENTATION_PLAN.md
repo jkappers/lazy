@@ -588,7 +588,10 @@ Goal: long-form markdown documents that live in a channel, with a rich editor, a
   - [X] Reassign an existing note from its card
   - [X] The sidebar badge catches up with notes others assign within 5 minutes (the open count is asked for again on the clock)
   - [ ] A desktop notification when a note is assigned (needs a pushed event, which is a protocol decision, or a notification shaped for notes; `DesktopNotification` is built around a message)
-- [ ] 8.6 Files: page uploads, inline images and files, and the files library
+- [ ] 8.6 Files
+  - [X] Server: a page's files (an attachment with a page instead of a message; migration 0030), upload checked like writing the page, read by whoever can read the channel, a workspace library with name and kind filters, removal, files following a moved page, and removal with the page
+  - [ ] Client core and runtime: upload to a page, the library, and removal
+  - [ ] UI: attach a file (button, slash command, paste), a link or picture written at the caret, the files library view, and pictures drawn in the preview
 - [X] 8.7 Trash, move, and search
   - [X] Server: move a page to another channel (checked like a save, needs both channels), and a workspace search over titles and bodies (migration 0029)
   - [X] Client core, runtime, and an end-to-end test: the trash list, restore and purge, move, and search

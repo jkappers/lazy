@@ -6,13 +6,14 @@ mod common;
 use common::*;
 use futures_util::future::join_all;
 use lazy_domain::{
-    ConversationId, OperationId, PageId, PageNoteId, PageNoteReplyId, PageVersionId, UserId,
+    AttachmentId, ConversationId, OperationId, PageId, PageNoteId, PageNoteReplyId, PageVersionId,
+    UserId,
 };
 use lazy_protocol::api::paths;
 use lazy_protocol::{
-    ErrorCode, Page, PageList, PageNote, PageNoteInbox, PageNoteList, PageNoteResponse,
-    PageResponse, PageSearchResponse, PageVersion, PageVersionList, PageVersionReason,
-    PageVersionResponse,
+    ErrorCode, Page, PageFileList, PageList, PageNote, PageNoteInbox, PageNoteList,
+    PageNoteResponse, PageResponse, PageSearchResponse, PageVersion, PageVersionList,
+    PageVersionReason, PageVersionResponse,
 };
 use serde_json::json;
 use sqlx::PgPool;
@@ -1851,5 +1852,474 @@ async fn the_search_returns_at_most_the_limit(pool: PgPool) {
             .len(),
         3
     );
+    app.server.shutdown().await.unwrap();
+}
+
+// --- Files on pages ----------------------------------------------------------------------------
+
+impl App {
+    async fn pf_upload_raw(
+        &self,
+        who: &Account,
+        page: PageId,
+        id: AttachmentId,
+        bytes: Vec<u8>,
+        name: &str,
+    ) -> reqwest::Response {
+        self.http
+            .put(self.url(&paths::page_file_upload(page, id)))
+            .bearer_auth(&who.token)
+            .header("content-type", "application/octet-stream")
+            .header(paths::ATTACHMENT_NAME_HEADER, name)
+            .body(bytes)
+            .send()
+            .await
+            .expect("request")
+    }
+
+    async fn pf_upload(
+        &self,
+        who: &Account,
+        page: PageId,
+        bytes: Vec<u8>,
+        name: &str,
+    ) -> lazy_protocol::Attachment {
+        let response = self
+            .pf_upload_raw(who, page, AttachmentId::generate(), bytes, name)
+            .await;
+        let status = response.status();
+        assert!(status.is_success(), "upload: {status}");
+        response
+            .json::<lazy_protocol::AttachmentResponse>()
+            .await
+            .expect("json")
+            .attachment
+    }
+
+    async fn pf_download(&self, who: &Account, id: AttachmentId) -> reqwest::Response {
+        self.download_raw(who, id, false, false, &[]).await
+    }
+
+    async fn pf_list(&self, who: &Account, query: &str) -> Vec<lazy_protocol::PageFile> {
+        let response = self
+            .call(
+                reqwest::Method::GET,
+                &format!("{}?{query}", paths::workspace_page_files(self.workspace_id)),
+                who,
+                None,
+            )
+            .await;
+        assert!(
+            response.status().is_success(),
+            "files: {}",
+            response.status()
+        );
+        response.json::<PageFileList>().await.expect("json").files
+    }
+
+    async fn pf_delete_raw(&self, who: &Account, id: AttachmentId) -> reqwest::Response {
+        self.call(reqwest::Method::DELETE, &paths::page_file(id), who, None)
+            .await
+    }
+}
+
+#[sqlx::test]
+async fn a_file_on_a_page_is_stored_and_read_by_anyone_who_can_read_the_channel(pool: PgPool) {
+    let app = App::start(pool).await;
+    let owner = app.register("owner").await;
+    let alice = app.register("alice").await;
+    let bob = app.register("bob").await;
+    let private = app.create_channel(&owner, "team", "private").await;
+    app.add_to_conversation(private.id, &alice).await;
+    let page = app.create_page(&owner, private.id, "Docs", "x").await;
+
+    let attachment = app
+        .pf_upload(&alice, page.id, b"the plan, in words".to_vec(), "plan.txt")
+        .await;
+    assert_eq!(
+        (attachment.name.as_str(), attachment.size),
+        ("plan.txt", 18)
+    );
+    let got = app.pf_download(&owner, attachment.id).await;
+    assert_eq!(got.status(), 200);
+    assert_eq!(got.bytes().await.unwrap().as_ref(), b"the plan, in words");
+    // Someone outside the private channel cannot read it, or tell it exists.
+    denied(
+        app.pf_download(&bob, attachment.id).await,
+        ErrorCode::NotFound,
+    )
+    .await;
+    // A picture gets its size and a thumbnail like any other upload.
+    let picture = app
+        .pf_upload(&owner, page.id, png_bytes(40, 30, 255), "chart.png")
+        .await;
+    assert_eq!(
+        (picture.width, picture.height, picture.has_thumbnail),
+        (Some(40), Some(30), true)
+    );
+    assert_eq!(
+        app.download_raw(&alice, picture.id, true, false, &[])
+            .await
+            .status(),
+        200
+    );
+    app.server.shutdown().await.unwrap();
+}
+
+#[sqlx::test]
+async fn page_files_are_not_waiting_to_be_sent(pool: PgPool) {
+    let app = App::start(pool).await;
+    let alice = app.register("alice").await;
+    let page = app.create_page(&alice, app.general, "Docs", "x").await;
+
+    // Far more than a person may have waiting to be sent: none of them is waiting.
+    let mut first = None;
+    for n in 0..60 {
+        let a = app
+            .pf_upload(
+                &alice,
+                page.id,
+                format!("file {n}").into_bytes(),
+                &format!("f{n}.txt"),
+            )
+            .await;
+        first.get_or_insert(a.id);
+    }
+    // A message cannot take one for its own.
+    let first = first.unwrap();
+    let response = app
+        .send_with_files_raw(
+            &alice,
+            app.general,
+            OperationId::generate(),
+            "with a stranger",
+            &[first],
+            None,
+            false,
+        )
+        .await;
+    denied(response, ErrorCode::NotFound).await;
+    // And the sweep that removes unsent files leaves them alone.
+    sqlx::query("UPDATE attachments SET created_at = created_at - interval '3 days'")
+        .execute(&app.pool)
+        .await
+        .unwrap();
+    let store =
+        lazy_server::attachments::store::FileStore::open_dir(app.server.attachments_dir()).unwrap();
+    lazy_server::attachments::cleanup(&app.pool, &store, std::time::Duration::from_secs(60))
+        .await
+        .unwrap();
+    assert_eq!(app.pf_download(&alice, first).await.status(), 200);
+    app.server.shutdown().await.unwrap();
+}
+
+#[sqlx::test]
+async fn an_upload_to_a_page_is_checked_like_writing_the_page(pool: PgPool) {
+    let app = App::start(pool).await;
+    let owner = app.register("owner").await;
+    let alice = app.register("alice").await;
+    let bob = app.register("bob").await;
+    let public = app.create_channel(&owner, "open", "public").await; // alice has not joined
+    let private = app.create_channel(&owner, "secret", "private").await;
+    let page = app.create_page(&owner, public.id, "Docs", "x").await;
+    let secret = app.create_page(&owner, private.id, "S", "x").await;
+    let id = AttachmentId::generate;
+
+    // Reading a public channel is not writing in it.
+    denied(
+        app.pf_upload_raw(&alice, page.id, id(), b"x".to_vec(), "a")
+            .await,
+        ErrorCode::Forbidden,
+    )
+    .await;
+    // A private channel is not there for an outsider; neither is a page that does not exist.
+    denied(
+        app.pf_upload_raw(&bob, secret.id, id(), b"x".to_vec(), "a")
+            .await,
+        ErrorCode::NotFound,
+    )
+    .await;
+    denied(
+        app.pf_upload_raw(&owner, PageId::generate(), id(), b"x".to_vec(), "a")
+            .await,
+        ErrorCode::NotFound,
+    )
+    .await;
+    // A page in the trash takes no more files.
+    let trashed = app.create_page(&owner, public.id, "Old", "x").await;
+    app.trash_raw(&owner, trashed.id).await;
+    denied(
+        app.pf_upload_raw(&owner, trashed.id, id(), b"x".to_vec(), "a")
+            .await,
+        ErrorCode::Forbidden,
+    )
+    .await;
+    // Once in the channel, alice can.
+    app.add_to_conversation(public.id, &alice).await;
+    assert_eq!(
+        app.pf_upload_raw(&alice, page.id, id(), b"x".to_vec(), "a")
+            .await
+            .status(),
+        200
+    );
+    app.server.shutdown().await.unwrap();
+}
+
+#[sqlx::test]
+async fn a_retried_page_upload_is_the_same_upload_and_an_id_is_not_shared(pool: PgPool) {
+    let app = App::start(pool).await;
+    let alice = app.register("alice").await;
+    let bob = app.register("bob").await;
+    let page = app.create_page(&alice, app.general, "A", "x").await;
+    let other = app.create_page(&alice, app.general, "B", "x").await;
+    let id = AttachmentId::generate();
+
+    let first = app
+        .pf_upload_raw(&alice, page.id, id, b"same".to_vec(), "a.txt")
+        .await;
+    assert_eq!(first.status(), 200);
+    assert_eq!(
+        app.pf_upload_raw(&alice, page.id, id, b"same".to_vec(), "a.txt")
+            .await
+            .status(),
+        200
+    );
+    assert_eq!(app.pf_list(&alice, "").await.len(), 1, "one file, not two");
+    // The same id with other bytes, from another person, or for another page is something else.
+    denied(
+        app.pf_upload_raw(&alice, page.id, id, b"other".to_vec(), "a.txt")
+            .await,
+        ErrorCode::Conflict,
+    )
+    .await;
+    denied(
+        app.pf_upload_raw(&bob, page.id, id, b"same".to_vec(), "a.txt")
+            .await,
+        ErrorCode::Conflict,
+    )
+    .await;
+    denied(
+        app.pf_upload_raw(&alice, other.id, id, b"same".to_vec(), "a.txt")
+            .await,
+        ErrorCode::Conflict,
+    )
+    .await;
+    // A message's upload of that id is something else too.
+    let response = app
+        .upload_raw(
+            &alice,
+            app.general,
+            id,
+            b"same".to_vec(),
+            "text/plain",
+            "a.txt",
+        )
+        .await;
+    denied(response, ErrorCode::Conflict).await;
+    app.server.shutdown().await.unwrap();
+}
+
+#[sqlx::test]
+async fn the_library_lists_files_by_name_and_kind_newest_first(pool: PgPool) {
+    let app = App::start(pool).await;
+    let alice = app.register("alice").await;
+    let page = app.create_page(&alice, app.general, "Launch", "x").await;
+    let doc = app
+        .pf_upload(&alice, page.id, b"report".to_vec(), "Quarterly report.pdf")
+        .await;
+    let notes = app
+        .pf_upload(&alice, page.id, b"notes".to_vec(), "meeting notes.txt")
+        .await;
+    let picture = app
+        .pf_upload(&alice, page.id, png_bytes(8, 8, 255), "logo.png")
+        .await;
+
+    let all = app.pf_list(&alice, "").await;
+    assert_eq!(
+        all.iter().map(|f| f.attachment.id).collect::<Vec<_>>(),
+        [picture.id, notes.id, doc.id],
+        "newest first"
+    );
+    assert_eq!(
+        (
+            all[0].page_id,
+            all[0].page_title.as_str(),
+            all[0].conversation_id
+        ),
+        (page.id, "Launch", app.general)
+    );
+    assert_eq!(app.pf_list(&alice, "kind=image").await.len(), 1);
+    assert_eq!(app.pf_list(&alice, "kind=document").await.len(), 2);
+    assert_eq!(
+        app.pf_list(&alice, "q=REPORT")
+            .await
+            .iter()
+            .map(|f| f.attachment.id)
+            .collect::<Vec<_>>(),
+        [doc.id],
+        "by part of the name, in any case"
+    );
+    assert_eq!(
+        app.pf_list(&alice, "q=%25").await.len(),
+        0,
+        "a percent sign is only a character"
+    );
+    assert!(app.pf_list(&alice, "q=zebra").await.is_empty());
+    app.server.shutdown().await.unwrap();
+}
+
+#[sqlx::test]
+async fn the_library_leaves_out_the_trash_and_what_cannot_be_read(pool: PgPool) {
+    let app = App::start(pool).await;
+    let owner = app.register("owner").await;
+    let alice = app.register("alice").await;
+    let private = app.create_channel(&owner, "secret", "private").await;
+    let hidden = app.create_page(&owner, private.id, "S", "x").await;
+    let shown = app.create_page(&owner, app.general, "G", "x").await;
+    let gone = app.create_page(&owner, app.general, "Old", "x").await;
+    app.pf_upload(&owner, hidden.id, b"h".to_vec(), "hidden.txt")
+        .await;
+    let visible = app
+        .pf_upload(&owner, shown.id, b"v".to_vec(), "visible.txt")
+        .await;
+    app.pf_upload(&owner, gone.id, b"g".to_vec(), "gone.txt")
+        .await;
+    app.trash_raw(&owner, gone.id).await;
+
+    let for_alice = app.pf_list(&alice, "").await;
+    assert_eq!(
+        for_alice
+            .iter()
+            .map(|f| f.attachment.id)
+            .collect::<Vec<_>>(),
+        [visible.id]
+    );
+    assert_eq!(
+        app.pf_list(&owner, "").await.len(),
+        2,
+        "the owner is in the private channel too"
+    );
+    // Not a member of the workspace: not found.
+    let response = app
+        .call(
+            reqwest::Method::GET,
+            &paths::workspace_page_files(lazy_domain::WorkspaceId::generate()),
+            &alice,
+            None,
+        )
+        .await;
+    denied(response, ErrorCode::NotFound).await;
+    app.server.shutdown().await.unwrap();
+}
+
+#[sqlx::test]
+async fn a_file_is_removed_by_whoever_can_edit_the_page(pool: PgPool) {
+    let app = App::start(pool).await;
+    let owner = app.register("owner").await;
+    let alice = app.register("alice").await;
+    let bob = app.register("bob").await;
+    let public = app.create_channel(&owner, "open", "public").await;
+    app.add_to_conversation(public.id, &alice).await;
+    let page = app.create_page(&owner, public.id, "Docs", "x").await;
+    let file = app
+        .pf_upload(&owner, page.id, b"data".to_vec(), "a.txt")
+        .await;
+
+    // bob reads the channel without being in it: he can see the file but not remove it.
+    assert_eq!(app.pf_download(&bob, file.id).await.status(), 200);
+    denied(app.pf_delete_raw(&bob, file.id).await, ErrorCode::Forbidden).await;
+    // alice is in the channel, so she may.
+    assert_eq!(app.pf_delete_raw(&alice, file.id).await.status(), 204);
+    denied(app.pf_download(&owner, file.id).await, ErrorCode::NotFound).await;
+    denied(
+        app.pf_delete_raw(&alice, file.id).await,
+        ErrorCode::NotFound,
+    )
+    .await;
+    assert!(app.pf_list(&owner, "").await.is_empty());
+    // Its bytes are removed by the cleanup, not kept.
+    let store =
+        lazy_server::attachments::store::FileStore::open_dir(app.server.attachments_dir()).unwrap();
+    lazy_server::attachments::cleanup(&app.pool, &store, std::time::Duration::from_secs(3600))
+        .await
+        .unwrap();
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM attachments WHERE id = $1")
+        .bind(file.id.as_uuid())
+        .fetch_one(&app.pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, 0);
+
+    // A file on a message is not a page file.
+    let message_file = app
+        .upload(
+            &owner,
+            app.general,
+            b"m".to_vec(),
+            "application/octet-stream",
+            "m.bin",
+        )
+        .await;
+    denied(
+        app.pf_delete_raw(&owner, message_file.id).await,
+        ErrorCode::NotFound,
+    )
+    .await;
+    app.server.shutdown().await.unwrap();
+}
+
+#[sqlx::test]
+async fn files_follow_their_page_when_it_moves(pool: PgPool) {
+    let app = App::start(pool).await;
+    let owner = app.register("owner").await;
+    let alice = app.register("alice").await;
+    let bob = app.register("bob").await;
+    let team = app.create_channel(&owner, "team", "private").await;
+    app.add_to_conversation(team.id, &alice).await;
+    let page = app.create_page(&alice, app.general, "Docs", "x").await;
+    let file = app
+        .pf_upload(&alice, page.id, b"data".to_vec(), "a.txt")
+        .await;
+    assert_eq!(
+        app.pf_download(&bob, file.id).await.status(),
+        200,
+        "#general is open to bob"
+    );
+
+    let op = OperationId::generate();
+    page_of(app.pg_move_raw(&alice, page.id, team.id, op, 1).await).await;
+    denied(app.pf_download(&bob, file.id).await, ErrorCode::NotFound).await;
+    assert_eq!(app.pf_download(&owner, file.id).await.status(), 200);
+    assert!(app.pf_list(&bob, "").await.is_empty());
+    assert_eq!(app.pf_list(&alice, "").await[0].conversation_id, team.id);
+    app.server.shutdown().await.unwrap();
+}
+
+#[sqlx::test]
+async fn removing_a_page_for_good_removes_its_files(pool: PgPool) {
+    let app = App::start(pool).await;
+    let alice = app.register("alice").await;
+    let a = app.create_page(&alice, app.general, "A", "x").await;
+    let b = app.create_page(&alice, app.general, "B", "x").await;
+    let on_a = app.pf_upload(&alice, a.id, b"a".to_vec(), "a.txt").await;
+    let on_b = app.pf_upload(&alice, b.id, b"b".to_vec(), "b.txt").await;
+    app.trash_raw(&alice, a.id).await;
+    assert_eq!(app.purge_raw(&alice, a.id).await.status(), 204);
+    denied(app.pf_download(&alice, on_a.id).await, ErrorCode::NotFound).await;
+    assert_eq!(
+        app.pf_download(&alice, on_b.id).await.status(),
+        200,
+        "the other page keeps its file"
+    );
+
+    // The same when the trash is emptied by age.
+    app.trash_raw(&alice, b.id).await;
+    sqlx::query("UPDATE pages SET trashed_at = trashed_at - interval '31 days' WHERE id = $1")
+        .bind(b.id.as_uuid())
+        .execute(&app.pool)
+        .await
+        .unwrap();
+    assert_eq!(lazy_server::pages::prune_trash(&app.pool).await.unwrap(), 1);
+    denied(app.pf_download(&alice, on_b.id).await, ErrorCode::NotFound).await;
     app.server.shutdown().await.unwrap();
 }

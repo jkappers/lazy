@@ -48,6 +48,12 @@ pub mod paths {
     pub const PAGE_RESTORE_ROUTE: &str = "/v1/pages/{page_id}/restore";
     /// `DELETE` removes a trashed page for good.
     pub const PAGE_PURGE_ROUTE: &str = "/v1/pages/{page_id}/purge";
+    /// `PUT` uploads a file to a page (D42, task 8.6); the body is the file, as for a message's file.
+    pub const PAGE_FILE_UPLOAD_ROUTE: &str = "/v1/pages/{page_id}/files/{attachment_id}";
+    /// `GET` lists the files on the workspace's pages.
+    pub const WORKSPACE_PAGE_FILES_ROUTE: &str = "/v1/workspaces/{workspace_id}/page-files";
+    /// `DELETE` removes a file from its page.
+    pub const PAGE_FILE_ROUTE: &str = "/v1/page-files/{attachment_id}";
     /// `POST` moves a page to another channel (D42).
     pub const PAGE_MOVE_ROUTE: &str = "/v1/pages/{page_id}/move";
     /// `GET` searches the pages of a workspace.
@@ -500,6 +506,18 @@ pub mod paths {
 
     pub fn page_restore(page_id: PageId) -> String {
         format!("/v1/pages/{page_id}/restore")
+    }
+
+    pub fn page_file_upload(page_id: PageId, attachment_id: AttachmentId) -> String {
+        format!("/v1/pages/{page_id}/files/{attachment_id}")
+    }
+
+    pub fn workspace_page_files(workspace_id: WorkspaceId) -> String {
+        format!("/v1/workspaces/{workspace_id}/page-files")
+    }
+
+    pub fn page_file(attachment_id: AttachmentId) -> String {
+        format!("/v1/page-files/{attachment_id}")
     }
 
     pub fn page_move(page_id: PageId) -> String {
@@ -2384,6 +2402,46 @@ pub struct PageVersionResponse {
 pub struct RestorePageVersionRequest {
     pub operation_id: OperationId,
     pub base_revision: u32,
+}
+
+/// Which files the library lists.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PageFileKind {
+    #[default]
+    Any,
+    /// Pictures: files whose type is `image/...`.
+    Image,
+    /// Everything that is not a picture.
+    Document,
+}
+
+/// A file on a page, with where it is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageFile {
+    pub attachment: Attachment,
+    pub page_id: PageId,
+    pub page_title: String,
+    pub conversation_id: ConversationId,
+    pub uploader_id: UserId,
+    pub created_at: Timestamp,
+}
+
+/// Query string of `GET /v1/workspaces/{id}/page-files`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageFilesQuery {
+    /// Part of a file's name; blank lists all.
+    #[serde(default)]
+    pub q: String,
+    #[serde(default)]
+    pub kind: PageFileKind,
+}
+
+/// `GET /v1/workspaces/{id}/page-files`: the files on the pages of a workspace, newest first, at most
+/// 50: only files on pages outside the trash, in channels the caller can read, and not deleted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageFileList {
+    pub files: Vec<PageFile>,
 }
 
 /// `POST /v1/pages/{id}/move`: put a page in another channel of the workspace.

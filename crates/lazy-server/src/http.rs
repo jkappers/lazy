@@ -34,11 +34,11 @@ use lazy_protocol::{
     InboxQuery, InboxReadResponse, IncomingWebhookResponse, InvitationList, InvitationResponse,
     LoginRequest, MarkReadRequest, MarkThreadReadRequest, MessageResponse, MovePageRequest,
     NotificationSettingsResponse, OpenConversationRequest, OperationStatus, PROTOCOL_VERSION,
-    PageList, PageListQuery, PageNoteInbox, PageNoteInboxQuery, PageNoteList, PageNoteResponse,
-    PageResponse, PageSearchQuery, PageSearchResponse, PageVersionList, PageVersionResponse,
-    PeoplePage, PeopleQuery, PersonResponse, RegisterRequest, RenameEmojiRequest,
-    RestorePageVersionRequest, SavedPage, SavedQuery, SavedResponse, SearchParams, SearchResponse,
-    SendMessageRequest, SendMessageResponse, SessionResponse,
+    PageFileList, PageFilesQuery, PageList, PageListQuery, PageNoteInbox, PageNoteInboxQuery,
+    PageNoteList, PageNoteResponse, PageResponse, PageSearchQuery, PageSearchResponse,
+    PageVersionList, PageVersionResponse, PeoplePage, PeopleQuery, PersonResponse, RegisterRequest,
+    RenameEmojiRequest, RestorePageVersionRequest, SavedPage, SavedQuery, SavedResponse,
+    SearchParams, SearchResponse, SendMessageRequest, SendMessageResponse, SessionResponse,
     SetConversationNotificationPrefsRequest, SetDeactivatedRequest, SetFavoriteRequest,
     SetReactionRequest, SetRoleRequest, SetSavedRequest, SetStatusRequest, SetThreadFollowRequest,
     StatusResponse, ThreadStateResponse, UpdateConversationRequest, UpdateGroupRequest,
@@ -54,8 +54,8 @@ use crate::app::AppState;
 use crate::error::AppError;
 use crate::{
     admin, attachments, bootstrap, conversations, discovery, emoji, groups, logging, messages,
-    notifications, onboarding, page_notes, pages, profile, realtime, search, threads, webhooks,
-    workspaces,
+    notifications, onboarding, page_files, page_notes, pages, profile, realtime, search, threads,
+    webhooks, workspaces,
 };
 
 /// Largest accepted request body.
@@ -75,6 +75,7 @@ pub fn router(state: AppState) -> Router {
     // Files get their own, much longer, timeout; everything else has `REQUEST_TIMEOUT`.
     let files = Router::new()
         .route(paths::ATTACHMENT_UPLOAD_ROUTE, put(upload_attachment))
+        .route(paths::PAGE_FILE_UPLOAD_ROUTE, put(upload_page_file))
         .route(paths::EMOJI_UPLOAD_ROUTE, put(upload_emoji))
         .route(
             paths::ME_AVATAR_ROUTE,
@@ -122,6 +123,8 @@ pub fn router(state: AppState) -> Router {
         .route(paths::PAGE_RESTORE_ROUTE, post(restore_page))
         .route(paths::PAGE_PURGE_ROUTE, delete(purge_page))
         .route(paths::PAGE_MOVE_ROUTE, post(move_page))
+        .route(paths::WORKSPACE_PAGE_FILES_ROUTE, get(list_page_files))
+        .route(paths::PAGE_FILE_ROUTE, delete(delete_page_file))
         .route(paths::WORKSPACE_PAGE_SEARCH_ROUTE, get(search_pages))
         .route(
             paths::PAGE_NOTES_ROUTE,
@@ -1112,6 +1115,45 @@ async fn upload_attachment(
     )
     .await?;
     Ok(Json(AttachmentResponse { attachment }))
+}
+
+async fn upload_page_file(
+    State(state): State<AppState>,
+    Auth(principal): Auth,
+    ApiPath((page_id, attachment_id)): ApiPath<(PageId, AttachmentId)>,
+    headers: HeaderMap,
+    body: axum::body::Body,
+) -> Result<Json<AttachmentResponse>, AppError> {
+    let attachment = page_files::upload(
+        &state,
+        principal.user_id,
+        page_id,
+        attachment_id,
+        &headers,
+        body,
+    )
+    .await?;
+    Ok(Json(AttachmentResponse { attachment }))
+}
+
+async fn list_page_files(
+    State(state): State<AppState>,
+    Auth(principal): Auth,
+    ApiPath(workspace_id): ApiPath<WorkspaceId>,
+    ApiQuery(query): ApiQuery<PageFilesQuery>,
+) -> Result<Json<PageFileList>, AppError> {
+    page_files::list(&state.pool, principal.user_id, workspace_id, &query)
+        .await
+        .map(Json)
+}
+
+async fn delete_page_file(
+    State(state): State<AppState>,
+    Auth(principal): Auth,
+    ApiPath(attachment_id): ApiPath<AttachmentId>,
+) -> Result<StatusCode, AppError> {
+    page_files::delete(&state.pool, principal.user_id, attachment_id).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn upload_emoji(
