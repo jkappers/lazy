@@ -240,6 +240,54 @@ impl PageDocument {
         }
     }
 
+    /// All the words of the page without the markup, one block's text after another, separated
+    /// by newlines. What a person sees, so a quote taken from the markdown can be found in it.
+    pub fn plain_text(&self) -> String {
+        fn inlines(items: &[Inline], out: &mut String) {
+            for item in items {
+                match item {
+                    Inline::Text { text, .. } => out.push_str(text),
+                    Inline::Image { alt, .. } => out.push_str(alt),
+                    Inline::LineBreak => out.push('\n'),
+                }
+            }
+        }
+        fn blocks(items: &[Block], out: &mut Vec<String>) {
+            for block in items {
+                match block {
+                    Block::Paragraph(i) | Block::Heading { inlines: i, .. } => {
+                        let mut line = String::new();
+                        inlines(i, &mut line);
+                        out.push(line);
+                    }
+                    Block::Quote(inner) | Block::Alert { blocks: inner, .. } => blocks(inner, out),
+                    Block::List { items, .. } => {
+                        for item in items {
+                            blocks(&item.blocks, out);
+                        }
+                    }
+                    Block::Code { text, .. } => out.push(text.clone()),
+                    Block::Table { head, rows, .. } => {
+                        for row in std::iter::once(head).chain(rows.iter()) {
+                            let mut line = String::new();
+                            for (n, cell) in row.iter().enumerate() {
+                                if n > 0 {
+                                    line.push('\t');
+                                }
+                                inlines(cell, &mut line);
+                            }
+                            out.push(line);
+                        }
+                    }
+                    Block::Rule => {}
+                }
+            }
+        }
+        let mut lines = Vec::new();
+        blocks(&self.blocks, &mut lines);
+        lines.join("\n")
+    }
+
     /// The text of the first heading or, failing that, the first paragraph, for a title when
     /// the page has none. Empty when there is neither.
     pub fn first_line(&self) -> String {
@@ -826,6 +874,18 @@ mod tests {
             parse("<script>alert(1)</script>"),
             [Block::Paragraph(vec![text("<script>alert(1)</script>")])]
         );
+    }
+
+    #[test]
+    fn plain_text_is_the_words_without_the_markup() {
+        let doc = PageDocument::parse(
+            "# Plan\n\nShip **it** [now](https://x.example).\n\n- one\n- [x] two\n\n| a | b |\n|--|--|\n| 1 | 2 |\n\n```\ncode\n```\n\n---",
+        );
+        assert_eq!(
+            doc.plain_text(),
+            "Plan\nShip it now.\none\ntwo\na\tb\n1\t2\ncode"
+        );
+        assert_eq!(PageDocument::parse("").plain_text(), "");
     }
 
     #[test]

@@ -582,7 +582,8 @@ Goal: long-form markdown documents that live in a channel, with a rich editor, a
 - [ ] 8.5 Notes
   - [X] Server: migration 0028, notes anchored to a quote and range, an assignee, replies, done and open again, and the inbox with its count
   - [X] Client core, runtime, and an end-to-end test: a page's notes (asked for when it opens, kept on screen while refreshed), add, answer, change, finish, remove, and the inbox with its open count
-  - [ ] UI: add a note from the selection (Cmd/Ctrl+Alt+M), highlights where a note's quote is found, a notes panel with a count, and the inbox view with a badge
+  - [X] UI: add a note from the selection (Cmd/Ctrl+Alt+M or the Add note button), highlights where a note's quote is found in the preview, a notes panel (answer, edit, finish, delete) with an open count on its button, and the inbox view with a sidebar badge, an Open/Done switch, and Go to page
+  - [ ] Reassign an existing note from its card (the form can already assign a new one)
   - [ ] Tell an assignee they were given a note (the notification pipeline)
 - [ ] 8.6 Files: page uploads, inline images and files, and the files library
 - [ ] 8.7 Trash, move, and search

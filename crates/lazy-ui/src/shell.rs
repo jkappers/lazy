@@ -37,6 +37,7 @@ use crate::inbox_view::{InboxEvent, ThreadInboxView};
 use crate::keyboard::{self, FocusNextControl, FocusPrevControl};
 use crate::menu::{Menu, MenuEvent, MenuItem};
 use crate::modal::{DialogDismiss, DialogEvent};
+use crate::note_inbox_view::{NoteInboxEvent, NoteInboxView};
 use crate::pages_view::{PagesEvent, PagesView};
 use crate::people_view::{PeopleDirectoryView, PeopleEvent};
 use crate::rail::{self, RailEvent, RailView};
@@ -173,6 +174,10 @@ pub struct ShellView {
     pages: Entity<PagesView>,
     pages_return_focus: Option<FocusHandle>,
     pages_selected_at_open: Option<ConversationId>,
+    /// The notes assigned to the person, shown in place of the conversation while they are open.
+    note_inbox: Entity<NoteInboxView>,
+    note_inbox_return_focus: Option<FocusHandle>,
+    note_inbox_selected_at_open: Option<ConversationId>,
     /// The people directory, shown in place of the conversation while it is open.
     people: Entity<PeopleDirectoryView>,
     people_return_focus: Option<FocusHandle>,
@@ -222,6 +227,7 @@ impl ShellView {
         let inbox = cx.new(|cx| ThreadInboxView::new(model.clone(), window, cx));
         let saved = cx.new(|cx| SavedMessagesView::new(model.clone(), window, cx));
         let pages = cx.new(|cx| PagesView::new(model.clone(), window, cx));
+        let note_inbox = cx.new(|cx| NoteInboxView::new(model.clone(), window, cx));
         let people = cx.new(|cx| PeopleDirectoryView::new(model.clone(), window, cx));
         let thread_timeline = thread_pane.read(cx).timeline().clone();
         let thread_composer = thread_pane.read(cx).composer().clone();
@@ -269,6 +275,12 @@ impl ShellView {
                 {
                     this.close_pages(false, window, cx);
                 }
+                if this.model.read(cx).core().note_inbox().is_some()
+                    && this.model.read(cx).core().selected_conversation()
+                        != this.note_inbox_selected_at_open
+                {
+                    this.close_note_inbox(false, window, cx);
+                }
             }
             cx.notify();
         }));
@@ -299,6 +311,16 @@ impl ShellView {
                     conversation,
                     message,
                 } => this.open_saved_message(*conversation, *message, window, cx),
+            },
+        ));
+        subscriptions.push(cx.subscribe_in(
+            &note_inbox,
+            window,
+            |this, _inbox, event: &NoteInboxEvent, window, cx| match event {
+                NoteInboxEvent::Close => this.close_note_inbox(true, window, cx),
+                NoteInboxEvent::OpenPage { conversation, page } => {
+                    this.open_page_from_notes(*conversation, *page, window, cx)
+                }
             },
         ));
         subscriptions.push(cx.subscribe_in(
@@ -361,6 +383,7 @@ impl ShellView {
                     SidebarEvent::Inbox => CommandId::Threads,
                     SidebarEvent::Saved => CommandId::Saved,
                     SidebarEvent::Pages => return this.open_pages(window, cx),
+                    SidebarEvent::NoteInbox => return this.open_note_inbox(window, cx),
                     SidebarEvent::People => CommandId::People,
                     SidebarEvent::QuickSwitcher => CommandId::QuickSwitcher,
                     SidebarEvent::Preferences => CommandId::Preferences,
@@ -518,6 +541,9 @@ impl ShellView {
             pages,
             pages_return_focus: None,
             pages_selected_at_open: None,
+            note_inbox,
+            note_inbox_return_focus: None,
+            note_inbox_selected_at_open: None,
             people,
             people_return_focus: None,
             people_selected_at_open: None,
@@ -659,6 +685,7 @@ impl ShellView {
         self.close_saved(false, window, cx);
         self.close_people(false, window, cx);
         self.close_pages(false, window, cx);
+        self.close_note_inbox(false, window, cx);
         self.search_return_focus = window.focused(cx);
         self.search_selected_at_open = self.model.read(cx).core().selected_conversation();
         self.picker = None;
@@ -780,6 +807,7 @@ impl ShellView {
         self.close_saved(false, window, cx);
         self.close_people(false, window, cx);
         self.close_pages(false, window, cx);
+        self.close_note_inbox(false, window, cx);
         self.inbox_return_focus = window.focused(cx);
         self.inbox_selected_at_open = self.model.read(cx).core().selected_conversation();
         self.picker = None;
@@ -808,6 +836,75 @@ impl ShellView {
         cx.notify();
     }
 
+    // ----- Notes assigned to the person -----
+
+    /// The inbox of notes, for tests.
+    pub fn note_inbox_view(&self) -> &Entity<NoteInboxView> {
+        &self.note_inbox
+    }
+
+    /// Opens the notes assigned to the person in place of the conversation.
+    pub fn open_note_inbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.overlay.is_some() {
+            return;
+        }
+        if self.model.read(cx).core().note_inbox().is_some() {
+            self.note_inbox
+                .update(cx, |inbox, cx| inbox.reset(window, cx));
+            return;
+        }
+        self.close_search(false, window, cx);
+        self.close_inbox(false, window, cx);
+        self.close_saved(false, window, cx);
+        self.close_people(false, window, cx);
+        self.close_pages(false, window, cx);
+        self.close_note_inbox(false, window, cx);
+        self.note_inbox_return_focus = window.focused(cx);
+        self.note_inbox_selected_at_open = self.model.read(cx).core().selected_conversation();
+        self.picker = None;
+        self.model
+            .update(cx, |model, cx| model.dispatch(Input::OpenNoteInbox, cx));
+        self.note_inbox
+            .update(cx, |inbox, cx| inbox.reset(window, cx));
+        cx.notify();
+    }
+
+    /// Closes the notes. With `restore`, the keyboard goes back to where it was.
+    fn close_note_inbox(&mut self, restore: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.model.read(cx).core().note_inbox().is_none() {
+            return;
+        }
+        self.model
+            .update(cx, |model, cx| model.dispatch(Input::CloseNoteInbox, cx));
+        let previous = self.note_inbox_return_focus.take();
+        if restore {
+            match previous {
+                Some(previous) => window.focus(&previous, cx),
+                None => self
+                    .composer
+                    .update(cx, |composer, cx| composer.focus_input(window, cx)),
+            }
+        }
+        cx.notify();
+    }
+
+    /// Goes to a page from a note: its channel, its pages, and the page itself.
+    fn open_page_from_notes(
+        &mut self,
+        conversation: ConversationId,
+        page: lazy_domain::PageId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_note_inbox(false, window, cx);
+        self.model.update(cx, |model, cx| {
+            model.dispatch(Input::SelectConversation(conversation), cx)
+        });
+        self.open_pages(window, cx);
+        self.model
+            .update(cx, |model, cx| model.dispatch(Input::OpenPage { page }, cx));
+    }
+
     // ----- Pages -----
 
     /// The selected channel's pages, for tests.
@@ -832,6 +929,7 @@ impl ShellView {
         self.close_inbox(false, window, cx);
         self.close_saved(false, window, cx);
         self.close_people(false, window, cx);
+        self.close_note_inbox(false, window, cx);
         self.pages_return_focus = window.focused(cx);
         self.pages_selected_at_open = Some(conversation);
         self.picker = None;
@@ -883,6 +981,7 @@ impl ShellView {
         self.close_inbox(false, window, cx);
         self.close_people(false, window, cx);
         self.close_pages(false, window, cx);
+        self.close_note_inbox(false, window, cx);
         self.saved_return_focus = window.focused(cx);
         self.saved_selected_at_open = self.model.read(cx).core().selected_conversation();
         self.picker = None;
@@ -1003,6 +1102,7 @@ impl ShellView {
         self.close_inbox(false, window, cx);
         self.close_saved(false, window, cx);
         self.close_pages(false, window, cx);
+        self.close_note_inbox(false, window, cx);
         self.people_return_focus = window.focused(cx);
         self.people_selected_at_open = self.model.read(cx).core().selected_conversation();
         self.picker = None;
@@ -1489,6 +1589,7 @@ impl ShellView {
         self.close_saved(false, window, cx);
         self.close_people(false, window, cx);
         self.close_pages(false, window, cx);
+        self.close_note_inbox(false, window, cx);
     }
 
     /// Goes where a quick switcher result says.
@@ -2496,8 +2597,15 @@ impl Render for ShellView {
         let inbox_open = self.model.read(cx).core().inbox().is_some();
         let saved_open = self.model.read(cx).core().saved().open;
         let pages_open = self.model.read(cx).pages_open();
+        let note_inbox_open = self.model.read(cx).core().note_inbox().is_some();
         let people_open = self.model.read(cx).core().people().open;
         match selected {
+            _ if note_inbox_open => {
+                if let Some(banner) = self.banner(&theme, cx) {
+                    main = main.child(banner);
+                }
+                main = main.child(div().flex_1().min_h_0().child(self.note_inbox.clone()));
+            }
             _ if pages_open => {
                 if let Some(banner) = self.banner(&theme, cx) {
                     main = main.child(banner);

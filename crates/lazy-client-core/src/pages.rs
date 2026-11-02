@@ -221,4 +221,6 @@ pub struct NoteInboxView {
     pub load: NotesLoad,
     /// Newest first.
     pub items: Vec<InboxNote>,
+    /// Why the last change to a note was refused or failed.
+    pub error: Option<String>,
 }

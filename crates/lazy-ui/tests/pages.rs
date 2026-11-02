@@ -12,17 +12,21 @@ use std::rc::Rc;
 use gpui::{
     AppContext as _, Entity, Modifiers, TestAppContext, VisualTestContext, WindowAppearance,
 };
-use lazy_client_core::{Effect, Input, PageLoad, RequestError, SaveState, StartupState};
+use lazy_client_core::{
+    Effect, Input, NoteRequest, PageLoad, RequestError, SaveState, StartupState,
+};
 use lazy_domain::notification::NotificationSettings;
 use lazy_domain::{
     ChannelName, ChannelVisibility, ConversationId, ConversationKind, DisplayName, EventSeq,
     PageId, PageVersionId, Timestamp, UserId, Username, WorkspaceId, WorkspaceRole,
 };
+use lazy_domain::{PageNoteId, PageNoteReplyId};
 use lazy_protocol::{
     ApiError, BootstrapResponse, Conversation, ConversationUserState, ErrorCode, HistoryPage,
     PROTOCOL_VERSION, Page, PageList, PageSummary, PageVersion, PageVersionList, PageVersionReason,
     PageVersionSummary, User, Workspace, WorkspaceBootstrap,
 };
+use lazy_protocol::{InboxNote, PageNote, PageNoteInbox, PageNoteList, PageNoteReply};
 use lazy_ui::app_model::{AppModel, EffectSink};
 use lazy_ui::root_view::RootView;
 
@@ -969,4 +973,395 @@ fn a_failed_history_says_so(cx: &mut TestAppContext) {
         },
     );
     assert!(world.on_screen(cx, "pages-history-empty"));
+}
+
+// --- Notes -------------------------------------------------------------------------------------
+
+impl World {
+    fn note_on(&self, page: &Page, body: &str, minutes_ago: i64) -> PageNote {
+        let at = Timestamp::from_offset_date_time(
+            time::OffsetDateTime::now_utc() - time::Duration::minutes(minutes_ago),
+        );
+        PageNote {
+            id: PageNoteId::generate(),
+            page_id: page.id,
+            author_id: self.me.id,
+            assignee_id: self.me.id,
+            quote: "Ship it".into(),
+            from: 8,
+            to: 15,
+            body: body.into(),
+            created_at: at,
+            updated_at: at,
+            completed_at: None,
+            resolved_by: None,
+            replies: Vec::new(),
+        }
+    }
+
+    /// Answers the page's request for its notes.
+    fn answer_notes(&self, cx: &mut VisualTestContext, page: &Page, notes: Vec<PageNote>) {
+        self.dispatch(
+            cx,
+            Input::NotesLoaded {
+                page: page.id,
+                result: Ok(PageNoteList { notes }),
+            },
+        );
+        draw(cx);
+    }
+
+    fn note_requests(&self) -> Vec<NoteRequest> {
+        self.take_effects()
+            .into_iter()
+            .filter_map(|effect| match effect {
+                Effect::NoteRequest { request, .. } => Some(request),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+#[gpui::test]
+fn the_notes_panel_lists_notes_and_acts_on_them(cx: &mut TestAppContext) {
+    let (world, cx) = start(cx, false);
+    world.reach(cx);
+    let page = world.open_page(cx);
+    let first = world.note_on(&page, "Is this the date?", 30);
+    let mut second = world.note_on(&page, "Old question", 90);
+    second.replies.push(PageNoteReply {
+        id: PageNoteReplyId::generate(),
+        note_id: second.id,
+        author_id: world.me.id,
+        body: "Friday".into(),
+        created_at: second.created_at,
+    });
+    world.answer_notes(cx, &page, vec![second.clone(), first.clone()]);
+    assert!(!world.on_screen(cx, "pages-notes-panel"));
+
+    world.click(cx, "pages-notes");
+    assert!(world.on_screen(cx, "pages-notes-panel"));
+    assert!(world.on_screen(cx, "pages-note-0") && world.on_screen(cx, "pages-note-1"));
+    assert!(!world.on_screen(cx, "pages-note-2"));
+    // The page stays editable beside it.
+    assert!(world.on_screen(cx, "pages-body-input"));
+    world.take_effects();
+
+    // Done, then Delete, ask the core for exactly those changes to that note.
+    world.click(cx, "pages-note-done-0");
+    assert_eq!(
+        world.note_requests(),
+        [NoteRequest::Done {
+            note: second.id,
+            done: true
+        }]
+    );
+    world.click(cx, "pages-note-delete-1");
+    assert_eq!(
+        world.note_requests(),
+        [NoteRequest::DeleteNote { note: first.id }]
+    );
+    // A reply of the person's own can be removed.
+    world.click(cx, "pages-note-0-reply-remove-0");
+    let removed = world.note_requests();
+    assert!(matches!(
+        removed[..],
+        [NoteRequest::DeleteReply { note, .. }] if note == second.id
+    ));
+    // The panel closes with its button and with Escape.
+    world.click(cx, "pages-notes");
+    assert!(!world.on_screen(cx, "pages-notes-panel"));
+    world.click(cx, "pages-notes");
+    cx.simulate_keystrokes("escape");
+    assert!(!world.on_screen(cx, "pages-notes-panel"));
+    assert!(
+        world.on_screen(cx, "pages-body-input"),
+        "the page itself stays open"
+    );
+}
+
+#[gpui::test]
+fn a_note_is_made_from_the_selected_words(cx: &mut TestAppContext) {
+    let (world, cx) = start(cx, false);
+    world.reach(cx);
+    let page = world.open_page(cx);
+    world.answer_notes(cx, &page, vec![]);
+    let m = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    };
+
+    // Nothing selected: it says what to do instead of making an empty note.
+    world.click(cx, "pages-notes");
+    world.click(cx, "pages-note-add");
+    assert!(world.on_screen(cx, "pages-notes-hint"));
+    assert!(!world.on_screen(cx, "pages-note-draft"));
+
+    // With the whole text selected, the add key starts a note about it.
+    world.click(cx, "pages-body-input");
+    cx.simulate_keystrokes(&format!("{m}-a {m}-alt-m"));
+    assert!(world.on_screen(cx, "pages-note-draft"));
+    cx.simulate_input("Is this the date?");
+    world.take_effects();
+    world.click(cx, "pages-note-save");
+    let requests = world.note_requests();
+    let [NoteRequest::Create { page: on, request }] = &requests[..] else {
+        panic!("expected one create, got {requests:?}");
+    };
+    assert_eq!(*on, page.id);
+    assert_eq!(request.body, "Is this the date?");
+    assert_eq!(request.quote, "# Plan\n\nShip it.");
+    assert_eq!((request.from, request.to), (0, 16));
+    assert_eq!(
+        request.assignee, None,
+        "for the person themself unless chosen"
+    );
+    assert!(!world.on_screen(cx, "pages-note-draft"), "the form is done");
+}
+
+#[gpui::test]
+fn a_note_can_be_for_someone_else_and_cancel_makes_nothing(cx: &mut TestAppContext) {
+    let (world, cx) = start(cx, false);
+    world.reach(cx);
+    let page = world.open_page(cx);
+    world.answer_notes(cx, &page, vec![]);
+    let m = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    };
+    world.click(cx, "pages-notes");
+    world.click(cx, "pages-body-input");
+    cx.simulate_keystrokes(&format!("{m}-a {m}-alt-m"));
+    cx.simulate_input("for you");
+    // The workspace has only the person themself, so there is nobody else to choose.
+    assert!(world.on_screen(cx, "pages-note-assignee-me"));
+    assert!(!world.on_screen(cx, "pages-note-assignee-0"));
+    world.take_effects();
+    world.click(cx, "pages-note-cancel");
+    assert!(!world.on_screen(cx, "pages-note-draft"));
+    assert!(world.note_requests().is_empty(), "cancelling sends nothing");
+}
+
+#[gpui::test]
+fn replying_sends_the_words_and_escape_abandons_them(cx: &mut TestAppContext) {
+    let (world, cx) = start(cx, false);
+    world.reach(cx);
+    let page = world.open_page(cx);
+    let note = world.note_on(&page, "q", 10);
+    world.answer_notes(cx, &page, vec![note.clone()]);
+    world.click(cx, "pages-notes");
+    world.take_effects();
+
+    world.click(cx, "pages-note-reply-0");
+    assert!(world.on_screen(cx, "pages-note-compose-0"));
+    cx.simulate_input("Friday");
+    cx.simulate_keystrokes("enter");
+    let requests = world.note_requests();
+    let [NoteRequest::Reply { note: to, request }] = &requests[..] else {
+        panic!("expected one reply, got {requests:?}");
+    };
+    assert_eq!((*to, request.body.as_str()), (note.id, "Friday"));
+    assert!(!world.on_screen(cx, "pages-note-compose-0"));
+
+    world.click(cx, "pages-note-reply-0");
+    cx.simulate_input("never mind");
+    cx.simulate_keystrokes("escape");
+    assert!(!world.on_screen(cx, "pages-note-compose-0"));
+    assert!(world.note_requests().is_empty());
+}
+
+#[gpui::test]
+fn a_refused_change_and_a_failed_load_are_said(cx: &mut TestAppContext) {
+    let (world, cx) = start(cx, false);
+    world.reach(cx);
+    let page = world.open_page(cx);
+    world.click(cx, "pages-notes");
+    assert!(world.on_screen(cx, "pages-notes-loading"));
+    world.dispatch(
+        cx,
+        Input::NotesLoaded {
+            page: page.id,
+            result: Err(RequestError::Unknown("timed out".into())),
+        },
+    );
+    assert!(world.on_screen(cx, "pages-notes-failed"));
+    world.take_effects();
+    world.click(cx, "pages-notes-retry");
+    assert!(
+        world
+            .take_effects()
+            .contains(&Effect::LoadNotes { page: page.id })
+    );
+
+    let note = world.note_on(&page, "q", 5);
+    world.answer_notes(cx, &page, vec![note.clone()]);
+    world.take_effects();
+    world.click(cx, "pages-note-done-0");
+    let op = world
+        .take_effects()
+        .into_iter()
+        .find_map(|e| match e {
+            Effect::NoteRequest { op, .. } => Some(op),
+            _ => None,
+        })
+        .unwrap();
+    world.dispatch(
+        cx,
+        Input::NoteRequestDone {
+            op,
+            result: Err(RequestError::Rejected(ApiError {
+                code: ErrorCode::Forbidden,
+                message: "you cannot change this note".into(),
+            })),
+        },
+    );
+    assert!(world.on_screen(cx, "pages-notes-error"));
+    assert!(world.on_screen(cx, "pages-note-0"), "the note is as it was");
+}
+
+#[gpui::test]
+fn history_and_notes_do_not_share_the_aside(cx: &mut TestAppContext) {
+    let (world, cx) = start(cx, false);
+    world.reach(cx);
+    let page = world.open_page(cx);
+    world.answer_notes(cx, &page, vec![]);
+    world.click(cx, "pages-notes");
+    assert!(world.on_screen(cx, "pages-notes-panel"));
+    world.click(cx, "pages-history");
+    assert!(world.on_screen(cx, "pages-history-panel"));
+    assert!(
+        !world.on_screen(cx, "pages-notes-panel"),
+        "one panel at a time"
+    );
+    world.click(cx, "pages-notes");
+    assert!(world.on_screen(cx, "pages-notes-panel"));
+    assert!(!world.on_screen(cx, "pages-history-panel"));
+}
+
+// --- The inbox ---------------------------------------------------------------------------------
+
+#[gpui::test]
+fn the_notes_inbox_lists_what_is_assigned_and_goes_to_the_page(cx: &mut TestAppContext) {
+    let (world, cx) = start(cx, false);
+    world.reach(cx);
+    let page = world.page("Launch", "Ship it", 1);
+    let note = world.note_on(&page, "Check the date", 20);
+    let item = InboxNote {
+        note: note.clone(),
+        page_title: "Launch".into(),
+        conversation_id: world.general,
+    };
+    // The count the bootstrap asked for shows as a badge on the sidebar entry.
+    world.dispatch(
+        cx,
+        Input::NoteInboxLoaded {
+            workspace: world.workspace,
+            done: false,
+            result: Ok(PageNoteInbox {
+                notes: vec![item.clone()],
+                open_count: 2,
+            }),
+        },
+    );
+    assert!(world.on_screen(cx, "badge-notes"));
+
+    world.take_effects();
+    world.click(cx, "sidebar-notes");
+    assert!(world.on_screen(cx, "note-inbox"));
+    assert!(world.take_effects().contains(&Effect::LoadNoteInbox {
+        workspace: world.workspace,
+        done: false
+    }));
+    world.dispatch(
+        cx,
+        Input::NoteInboxLoaded {
+            workspace: world.workspace,
+            done: false,
+            result: Ok(PageNoteInbox {
+                notes: vec![item],
+                open_count: 1,
+            }),
+        },
+    );
+    assert!(world.on_screen(cx, "note-inbox-row-0"));
+    assert!(!world.on_screen(cx, "note-inbox-row-1"));
+
+    // Done is asked for from where it stands.
+    world.take_effects();
+    world.click(cx, "note-inbox-finish-0");
+    assert_eq!(
+        world.note_requests(),
+        [NoteRequest::Done {
+            note: note.id,
+            done: true
+        }]
+    );
+
+    // The finished list is a request of its own, and an empty list says so.
+    world.take_effects();
+    world.click(cx, "note-inbox-done");
+    assert!(world.take_effects().contains(&Effect::LoadNoteInbox {
+        workspace: world.workspace,
+        done: true
+    }));
+    world.dispatch(
+        cx,
+        Input::NoteInboxLoaded {
+            workspace: world.workspace,
+            done: true,
+            result: Ok(PageNoteInbox {
+                notes: vec![],
+                open_count: 1,
+            }),
+        },
+    );
+    assert!(world.on_screen(cx, "note-inbox-empty"));
+    world.click(cx, "note-inbox-open");
+
+    // Go to the page: its pages open and the page itself is asked for.
+    world.dispatch(
+        cx,
+        Input::NoteInboxLoaded {
+            workspace: world.workspace,
+            done: false,
+            result: Ok(PageNoteInbox {
+                notes: vec![InboxNote {
+                    note,
+                    page_title: "Launch".into(),
+                    conversation_id: world.general,
+                }],
+                open_count: 1,
+            }),
+        },
+    );
+    world.take_effects();
+    world.click(cx, "note-inbox-go-0");
+    assert!(!world.on_screen(cx, "note-inbox"));
+    assert!(world.on_screen(cx, "pages-view"));
+    assert!(
+        world
+            .take_effects()
+            .contains(&Effect::LoadPage { page: page.id })
+    );
+}
+
+#[gpui::test]
+fn escape_closes_the_inbox_and_it_gives_way_to_other_views(cx: &mut TestAppContext) {
+    let (world, cx) = start(cx, false);
+    world.reach(cx);
+    world.click(cx, "sidebar-notes");
+    assert!(world.on_screen(cx, "note-inbox"));
+    cx.simulate_keystrokes("escape");
+    assert!(!world.on_screen(cx, "note-inbox"));
+
+    // Opening the pages closes it, so two views never share the conversation's place.
+    world.click(cx, "sidebar-notes");
+    world.click(cx, "sidebar-pages");
+    assert!(world.on_screen(cx, "pages-view"));
+    assert!(!world.on_screen(cx, "note-inbox"));
+    world.click(cx, "sidebar-notes");
+    assert!(world.on_screen(cx, "note-inbox"));
+    assert!(!world.on_screen(cx, "pages-view"));
 }

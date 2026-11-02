@@ -31,6 +31,7 @@ use crate::app_model::{AppEvent, AppModel};
 use crate::form::{self, ButtonKind};
 use crate::inbox_view::note_block;
 use crate::page_history::{group_by_day, reason_label};
+use crate::page_notes_view::{NotesEvent, PageNotesPanel};
 use crate::page_preview::{PreviewProps, render_page};
 use crate::states;
 use crate::text_input::{FormatMarkers, TextInput, TextInputEvent, TextInputOptions};
@@ -74,6 +75,9 @@ pub struct PagesView {
     /// The chosen version's text, read into blocks, so a render that changes nothing does not
     /// read it again.
     version_doc: Option<(PageVersionId, PageDocument)>,
+    /// The notes on the open page, as a panel beside it.
+    notes_panel: Entity<PageNotesPanel>,
+    notes_open: bool,
     /// The person pressed Restore and is being asked to confirm.
     confirming_restore: bool,
     zone: TimeZone,
@@ -85,6 +89,7 @@ pub struct PagesView {
     trash_focus: FocusHandle,
     retry_focus: FocusHandle,
     history_focus: FocusHandle,
+    notes_focus: FocusHandle,
     restore_focus: FocusHandle,
     cancel_focus: FocusHandle,
     version_back_focus: FocusHandle,
@@ -135,6 +140,10 @@ impl PagesView {
                     .any(|change| matches!(change, Change::OpenPageChanged))
                 {
                     this.autosave_if_wanted(cx);
+                }
+                if this.model.read(cx).core().open_page().is_none() && this.notes_open {
+                    this.notes_open = false;
+                    this.notes_panel.update(cx, |panel, cx| panel.reset(cx));
                 }
                 if changes
                     .iter()
@@ -190,6 +199,14 @@ impl PagesView {
                 }
             },
         );
+        let notes_panel = cx.new(|cx| PageNotesPanel::new(model.clone(), window, cx));
+        let notes_events = cx.subscribe_in(
+            &notes_panel,
+            window,
+            |this, _panel, event: &NotesEvent, window, cx| match event {
+                NotesEvent::AddFromSelection => this.add_note_from_selection(window, cx),
+            },
+        );
         Self {
             model,
             conversation: None,
@@ -199,6 +216,8 @@ impl PagesView {
             preview_doc: PageDocument::default(),
             autosave_epoch: 0,
             version_doc: None,
+            notes_panel,
+            notes_open: false,
             confirming_restore: false,
             zone: TimeZone::system(),
             new_focus: cx.focus_handle().tab_stop(true),
@@ -209,10 +228,11 @@ impl PagesView {
             trash_focus: cx.focus_handle().tab_stop(true),
             retry_focus: cx.focus_handle().tab_stop(true),
             history_focus: cx.focus_handle().tab_stop(true),
+            notes_focus: cx.focus_handle().tab_stop(true),
             restore_focus: cx.focus_handle().tab_stop(true),
             cancel_focus: cx.focus_handle().tab_stop(true),
             version_back_focus: cx.focus_handle().tab_stop(true),
-            _subscriptions: vec![changes, title_events, body_events],
+            _subscriptions: vec![changes, title_events, body_events, notes_events],
         }
     }
 
@@ -369,6 +389,10 @@ impl PagesView {
     fn toggle_history(&mut self, cx: &mut Context<Self>) {
         let open = self.model.read(cx).core().page_versions().is_some();
         self.confirming_restore = false;
+        if !open {
+            // One panel beside the page at a time.
+            self.notes_open = false;
+        }
         self.dispatch(
             if open {
                 Input::CloseVersions
@@ -377,6 +401,42 @@ impl PagesView {
             },
             cx,
         );
+    }
+
+    fn toggle_notes(&mut self, cx: &mut Context<Self>) {
+        self.notes_open = !self.notes_open;
+        if self.notes_open && self.model.read(cx).core().page_versions().is_some() {
+            self.dispatch(Input::CloseVersions, cx);
+        }
+        if !self.notes_open {
+            self.notes_panel.update(cx, |panel, cx| panel.reset(cx));
+        }
+        cx.notify();
+    }
+
+    /// Starts a note about the words selected in the page's text.
+    fn add_note_from_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.model.read(cx).core().page_versions().is_some() {
+            self.dispatch(Input::CloseVersions, cx);
+        }
+        self.notes_open = true;
+        let (anchor, head, text) = {
+            let input = self.body_input.read(cx);
+            let (anchor, head) = input.selection();
+            (anchor, head, input.text().to_owned())
+        };
+        let (from, to) = (anchor.min(head), anchor.max(head));
+        let quote = text.get(from..to).unwrap_or_default().to_owned();
+        if quote.trim().is_empty() {
+            self.notes_panel
+                .update(cx, |panel, cx| panel.nothing_selected(cx));
+        } else {
+            let (from, to) = (from as u32, to as u32);
+            self.notes_panel.update(cx, |panel, cx| {
+                panel.start_note(quote, from, to, window, cx)
+            });
+        }
+        cx.notify();
     }
 
     fn choose_version(&mut self, version: PageVersionId, cx: &mut Context<Self>) {
@@ -420,6 +480,15 @@ impl PagesView {
             }
             return;
         }
+        if (modifiers.platform || modifiers.control)
+            && modifiers.alt
+            && key == "m"
+            && self.model.read(cx).core().open_page().is_some()
+        {
+            self.add_note_from_selection(window, cx);
+            cx.stop_propagation();
+            return;
+        }
         if modifiers.modified() || key != "escape" {
             return;
         }
@@ -434,6 +503,8 @@ impl PagesView {
             self.leave_version(cx);
         } else if history {
             self.toggle_history(cx);
+        } else if self.notes_open {
+            self.toggle_notes(cx);
         } else if self.model.read(cx).core().open_page().is_some() {
             self.back(window, cx);
         } else {
@@ -654,6 +725,13 @@ impl PagesView {
             this.clone(),
         );
         let history_open = self.model.read(cx).core().page_versions().is_some();
+        let notes_to = this.clone();
+        let open_notes = self.model.read(cx).core().page_notes().map_or(0, |view| {
+            view.notes
+                .iter()
+                .filter(|note| note.completed_at.is_none())
+                .count()
+        });
         let mut right = vec![
             div()
                 .debug_selector(|| "pages-status".into())
@@ -684,6 +762,24 @@ impl PagesView {
             );
         }
         if ready && !trashed {
+            right.push(
+                form::button(
+                    theme,
+                    "pages-notes",
+                    if open_notes > 0 {
+                        format!("Notes ({open_notes})")
+                    } else {
+                        "Notes".to_owned()
+                    },
+                    ButtonKind::Secondary,
+                    true,
+                    &self.notes_focus,
+                    move |_, cx| {
+                        notes_to.update(cx, |view, cx| view.toggle_notes(cx)).ok();
+                    },
+                )
+                .into_any_element(),
+            );
             right.push(
                 form::button(
                     theme,
@@ -775,6 +871,20 @@ impl PagesView {
             &PreviewProps {
                 on_link: crate::rich_text::open_external_only(),
                 id: format!("page-{id}").into(),
+                highlights: self
+                    .model
+                    .read(cx)
+                    .core()
+                    .page_notes()
+                    .map(|view| {
+                        view.notes
+                            .iter()
+                            .filter(|note| note.completed_at.is_none())
+                            .map(|note| PageDocument::parse(&note.quote).plain_text())
+                            .filter(|words| !words.is_empty() && !words.contains('\n'))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
             },
         );
         let content = if editing && writable {
@@ -878,6 +988,12 @@ impl PagesView {
                     .child(self.history_aside(theme, &view, cx))
                     .into_any_element()
             }
+            _ if self.notes_open && ready => div()
+                .size_full()
+                .flex()
+                .child(div().flex_1().min_w_0().h_full().child(content))
+                .child(self.notes_panel.clone())
+                .into_any_element(),
             _ => content,
         };
         div()
@@ -1205,6 +1321,7 @@ impl PagesView {
                             &PreviewProps {
                                 on_link: crate::rich_text::open_external_only(),
                                 id: format!("version-{}", version.summary.id).into(),
+                                highlights: Vec::new(),
                             },
                         ),
                     ))

@@ -547,3 +547,88 @@ fn a_change_to_a_note_refreshes_the_count() {
         done: false
     }));
 }
+
+#[test]
+fn a_note_is_finished_from_the_inbox_with_no_page_open() {
+    let world = World::new();
+    let mut driver = Driver::ready(&world);
+    let workspace = world.workspace.id;
+    driver.send(Input::OpenNoteInbox);
+    let page = PageId::generate();
+    let mut item = InboxNote {
+        note: note(page, world.me.id, "q", 6_000),
+        page_title: "Plan".into(),
+        conversation_id: world.channel.id,
+    };
+    driver.send(Input::NoteInboxLoaded {
+        workspace,
+        done: false,
+        result: Ok(PageNoteInbox {
+            notes: vec![item.clone()],
+            open_count: 1,
+        }),
+    });
+
+    let out = driver.send(Input::FinishNote {
+        note: item.note.id,
+        done: true,
+    });
+    let [
+        (
+            op,
+            NoteRequest::Done {
+                note: id,
+                done: true,
+            },
+        ),
+    ] = &requests(&out.effects)[..]
+    else {
+        panic!("expected one request, got {:?}", out.effects);
+    };
+    assert_eq!(*id, item.note.id);
+    item.note.completed_at = Some(at(7_000));
+    let out = driver.send(Input::NoteRequestDone {
+        op: *op,
+        result: Ok(NoteOutcome::Note(Box::new(item.note.clone()))),
+    });
+    // The count is asked for again; no page's notes were showing, so none changed.
+    assert!(out.effects.contains(&Effect::LoadNoteInbox {
+        workspace,
+        done: false
+    }));
+    assert!(driver.core.page_notes().is_none());
+
+    // A refusal is shown in the inbox.
+    let out = driver.send(Input::FinishNote {
+        note: item.note.id,
+        done: false,
+    });
+    let (op, _) = requests(&out.effects)[0].clone();
+    driver.send(Input::NoteRequestDone {
+        op,
+        result: Err(rejected(ErrorCode::Forbidden)),
+    });
+    assert!(driver.core.note_inbox().unwrap().error.is_some());
+    // And the next change clears it.
+    driver.send(Input::FinishNote {
+        note: item.note.id,
+        done: true,
+    });
+    assert!(driver.core.note_inbox().unwrap().error.is_none());
+
+    // With the finished list showing, a change asks for that list again.
+    driver.send(Input::ShowDoneNotes(true));
+    let out = driver.send(Input::FinishNote {
+        note: item.note.id,
+        done: false,
+    });
+    let (op, _) = requests(&out.effects)[0].clone();
+    let out = driver.send(Input::NoteRequestDone {
+        op,
+        result: Ok(NoteOutcome::Note(Box::new(item.note))),
+    });
+    assert!(out.effects.contains(&Effect::LoadNoteInbox {
+        workspace,
+        done: true
+    }));
+}

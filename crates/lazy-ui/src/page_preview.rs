@@ -29,6 +29,8 @@ pub(crate) struct RunSpec {
     pub style: md::Style,
     /// A picture's description, drawn muted in place of the picture.
     pub picture: bool,
+    /// The words a note is about, drawn marked.
+    pub highlight: bool,
 }
 
 /// The text of inline items, with the runs that style it and the places that link.
@@ -61,6 +63,7 @@ pub(crate) fn flatten(inlines: &[md::Inline]) -> Flat {
             len: text.len(),
             style,
             picture,
+            highlight: false,
         });
     };
     for inline in inlines {
@@ -78,6 +81,66 @@ pub(crate) fn flatten(inlines: &[md::Inline]) -> Flat {
         }
     }
     flat
+}
+
+impl Flat {
+    /// Marks the first place each of `needles` is found. Overlapping places are joined, and a
+    /// run that a place starts or ends inside is split there. A needle that is not found marks
+    /// nothing.
+    pub(crate) fn highlight(&mut self, needles: &[String]) {
+        let mut places: Vec<Range<usize>> = needles
+            .iter()
+            .filter(|needle| !needle.is_empty())
+            .filter_map(|needle| {
+                self.text
+                    .find(needle.as_str())
+                    .map(|start| start..start + needle.len())
+            })
+            .collect();
+        if places.is_empty() {
+            return;
+        }
+        places.sort_by_key(|place| place.start);
+        let mut merged: Vec<Range<usize>> = Vec::new();
+        for place in places {
+            match merged.last_mut() {
+                Some(last) if place.start <= last.end => last.end = last.end.max(place.end),
+                _ => merged.push(place),
+            }
+        }
+        let mut runs = Vec::with_capacity(self.runs.len() + merged.len() * 2);
+        let mut at = 0;
+        for run in std::mem::take(&mut self.runs) {
+            let (start, end) = (at, at + run.len);
+            at = end;
+            let mut cursor = start;
+            for place in &merged {
+                if place.end <= cursor || place.start >= end {
+                    continue;
+                }
+                let (from, to) = (place.start.max(cursor), place.end.min(end));
+                if from > cursor {
+                    runs.push(RunSpec {
+                        len: from - cursor,
+                        ..run.clone()
+                    });
+                }
+                runs.push(RunSpec {
+                    len: to - from,
+                    highlight: true,
+                    ..run.clone()
+                });
+                cursor = to;
+            }
+            if cursor < end {
+                runs.push(RunSpec {
+                    len: end - cursor,
+                    ..run.clone()
+                });
+            }
+        }
+        self.runs = runs;
+    }
 }
 
 fn text_runs(flat: &Flat, theme: &Theme, color: Hsla, bold_all: bool) -> Vec<TextRun> {
@@ -114,7 +177,11 @@ fn text_runs(flat: &Flat, theme: &Theme, color: Hsla, bold_all: bool) -> Vec<Tex
                 len: run.len,
                 font: face,
                 color,
-                background_color: (style.code || run.picture).then_some(theme.colors.code_surface),
+                background_color: if run.highlight {
+                    Some(theme.colors.highlight)
+                } else {
+                    (style.code || run.picture).then_some(theme.colors.code_surface)
+                },
                 underline: style.link.is_some().then_some(UnderlineStyle {
                     thickness: px(1.),
                     color: Some(color.opacity(LINK_UNDERLINE_OPACITY)),
@@ -135,6 +202,8 @@ fn text_runs(flat: &Flat, theme: &Theme, color: Hsla, bold_all: bool) -> Vec<Tex
 pub struct PreviewProps {
     pub on_link: LinkHandler,
     pub id: SharedString,
+    /// Words to mark where they are found: what the page's notes are about.
+    pub highlights: Vec<String>,
 }
 
 struct Ctx<'a> {
@@ -180,7 +249,8 @@ fn text_el(
     bold_all: bool,
     what: &str,
 ) -> AnyElement {
-    let flat = flatten(inlines);
+    let mut flat = flatten(inlines);
+    flat.highlight(&ctx.props.highlights);
     let styled =
         StyledText::new(flat.text.clone()).with_runs(text_runs(&flat, ctx.theme, color, bold_all));
     if flat.links.is_empty() {
@@ -409,12 +479,14 @@ mod tests {
                 RunSpec {
                     len: 2,
                     style: Style::default(),
-                    picture: false
+                    picture: false,
+                    highlight: false
                 },
                 RunSpec {
                     len: 3,
                     style: bold,
-                    picture: false
+                    picture: false,
+                    highlight: false
                 },
             ],
             "lengths are bytes: é is two"
@@ -476,5 +548,61 @@ mod tests {
         ]);
         assert_eq!(flat.text, "a\nImage: a chartImage");
         assert!(flat.runs[2].picture && flat.runs[3].picture && !flat.runs[0].picture);
+    }
+
+    #[test]
+    fn highlights_split_runs_where_the_words_are_found() {
+        let bold = Style {
+            bold: true,
+            ..Style::default()
+        };
+        let mut flat = flatten(&[
+            text("Ship ", Style::default()),
+            text("it now", bold),
+            text(" please", Style::default()),
+        ]);
+        // "p it n" starts in the first run and ends in the second.
+        flat.highlight(&["p it n".to_owned()]);
+        assert_eq!(flat.text, "Ship it now please");
+        let marked: Vec<(usize, bool, bool)> = flat
+            .runs
+            .iter()
+            .map(|r| (r.len, r.highlight, r.style.bold))
+            .collect();
+        assert_eq!(
+            marked,
+            // "Shi", then "p " marked (the end of the first run), "it n" marked (the start of the
+            // bold run), "ow" bold, and " please".
+            [
+                (3, false, false),
+                (2, true, false),
+                (4, true, true),
+                (2, false, true),
+                (7, false, false)
+            ]
+        );
+        assert_eq!(
+            flat.runs.iter().map(|r| r.len).sum::<usize>(),
+            flat.text.len()
+        );
+    }
+
+    #[test]
+    fn highlights_join_overlaps_skip_misses_and_respect_characters() {
+        let mut flat = flatten(&[text("Ship it, é now", Style::default())]);
+        flat.highlight(&[
+            "Ship it".to_owned(),
+            "it, é".to_owned(),
+            "nowhere".to_owned(),
+            String::new(),
+        ]);
+        let marked: Vec<(usize, bool)> = flat.runs.iter().map(|r| (r.len, r.highlight)).collect();
+        // "Ship it, é" is one marked place (the two overlap); " now" is not.
+        assert_eq!(marked, [(11, true), (4, false)]);
+
+        let mut none = flatten(&[text("nothing here", Style::default())]);
+        let before = none.clone();
+        none.highlight(&["absent".to_owned()]);
+        assert_eq!(none, before);
     }
 }

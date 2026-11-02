@@ -54,6 +54,8 @@ pub enum SidebarEvent {
     Saved,
     /// Open the selected channel's pages.
     Pages,
+    /// Open the notes assigned to the person.
+    NoteInbox,
     /// Open the people directory.
     People,
     /// Open the quick switcher (the same as Ctrl+K).
@@ -80,6 +82,7 @@ enum NavKind {
     Threads,
     Saved,
     Pages,
+    NoteInbox,
     People,
 }
 
@@ -116,6 +119,7 @@ pub struct SidebarView {
     threads_focus: FocusHandle,
     saved_focus: FocusHandle,
     pages_focus: FocusHandle,
+    notes_focus: FocusHandle,
     people_focus: FocusHandle,
     /// The person's own row at the bottom, which opens Preferences.
     prefs_focus: FocusHandle,
@@ -147,6 +151,7 @@ impl SidebarView {
             threads_focus: cx.focus_handle().tab_stop(true),
             saved_focus: cx.focus_handle().tab_stop(true),
             pages_focus: cx.focus_handle().tab_stop(true),
+            notes_focus: cx.focus_handle().tab_stop(true),
             people_focus: cx.focus_handle().tab_stop(true),
             prefs_focus: cx.focus_handle().tab_stop(true),
             menu: None,
@@ -162,6 +167,11 @@ impl SidebarView {
     /// The focus handle of the Saved entry, for a view to return to.
     pub fn saved_focus(&self) -> FocusHandle {
         self.saved_focus.clone()
+    }
+
+    /// The focus handle of the Notes entry, for a view to return to.
+    pub fn notes_focus(&self) -> FocusHandle {
+        self.notes_focus.clone()
     }
 
     /// The focus handle of the Pages entry, for a view to return to.
@@ -440,6 +450,13 @@ impl SidebarView {
                 SidebarEvent::Pages,
                 "badge-pages",
             ),
+            NavKind::NoteInbox => (
+                "sidebar-notes",
+                "Notes",
+                "✎",
+                SidebarEvent::NoteInbox,
+                "badge-notes",
+            ),
             NavKind::People => (
                 "sidebar-people",
                 "People",
@@ -452,6 +469,7 @@ impl SidebarView {
             NavKind::Threads => self.threads_focus.clone(),
             NavKind::Saved => self.saved_focus.clone(),
             NavKind::Pages => self.pages_focus.clone(),
+            NavKind::NoteInbox => self.notes_focus.clone(),
             NavKind::People => self.people_focus.clone(),
         };
         div()
@@ -706,6 +724,14 @@ impl Render for SidebarView {
             )
         };
         let pages_open = self.model.read(cx).pages_open();
+        let (notes_open, notes_count) = {
+            let core = self.model.read(cx).core();
+            (
+                core.note_inbox().is_some(),
+                core.active_workspace()
+                    .map_or(0, |workspace| core.open_note_count(workspace)),
+            )
+        };
         let (inbox_open, inbox_unread, saved_open, people_open, my_status, paused) = {
             let core = self.model.read(cx).core();
             let me = core.me().map(|user| user.id);
@@ -737,6 +763,7 @@ impl Render for SidebarView {
         list = list.child(self.nav_row(&theme, NavKind::Threads, inbox_open, inbox_unread, cx));
         list = list.child(self.nav_row(&theme, NavKind::Saved, saved_open, 0, cx));
         list = list.child(self.nav_row(&theme, NavKind::Pages, pages_open, 0, cx));
+        list = list.child(self.nav_row(&theme, NavKind::NoteInbox, notes_open, notes_count, cx));
         list = list.child(self.nav_row(&theme, NavKind::People, people_open, 0, cx));
 
         if !sections.favorites.is_empty() {

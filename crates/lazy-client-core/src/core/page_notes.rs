@@ -19,9 +19,9 @@ use crate::pages::{NoteInboxView, NoteOutcome, NoteRequest, NotesLoad, NotesView
 pub(super) struct NotesState {
     /// The open page's notes.
     view: Option<NotesView>,
-    /// Requests on their way: the page they are about, what was asked, and how many times it was
-    /// sent again.
-    pending: HashMap<u64, (PageId, NoteRequest, u32)>,
+    /// Requests on their way: the page whose notes were showing when they were sent (none from the
+    /// inbox), what was asked, and how many times it was sent again.
+    pending: HashMap<u64, (Option<PageId>, NoteRequest, u32)>,
     next_op: u64,
     /// The inbox, while it is showing.
     inbox: Option<NoteInboxView>,
@@ -129,20 +129,22 @@ impl ClientCore {
         out.changes.push(Change::NotesChanged);
     }
 
-    /// Sends a change to a note and tracks it.
+    /// Sends a change to a note and tracks it. It may come from the open page's notes or from the
+    /// inbox, so nothing needs to be showing.
     fn note_request(&mut self, request: NoteRequest, out: &mut Output) {
         if !self.ready() {
             return;
         }
-        let Some(view) = self.notes.view.as_mut() else {
-            return;
-        };
-        view.error = None;
+        let page = self.notes.view.as_mut().map(|view| {
+            view.error = None;
+            view.page
+        });
+        if let Some(inbox) = self.notes.inbox.as_mut() {
+            inbox.error = None;
+        }
         let op = self.notes.next_op;
         self.notes.next_op += 1;
-        self.notes
-            .pending
-            .insert(op, (view.page, request.clone(), 0));
+        self.notes.pending.insert(op, (page, request.clone(), 0));
         out.effects.push(Effect::NoteRequest { op, request });
         out.changes.push(Change::NotesChanged);
     }
@@ -244,21 +246,41 @@ impl ClientCore {
                 );
                 if gone {
                     self.apply_removal(page, &request);
-                } else if let Some(view) = self.notes.view.as_mut().filter(|v| v.page == page) {
+                } else if let Some(view) = self
+                    .notes
+                    .view
+                    .as_mut()
+                    .filter(|view| Some(view.page) == page)
+                {
                     view.error = Some(error.message());
+                } else if let Some(inbox) = self.notes.inbox.as_mut() {
+                    inbox.error = Some(error.message());
                 }
             }
-            Ok(NoteOutcome::Note(note)) => self.apply_note(page, *note),
+            Ok(NoteOutcome::Note(note)) => self.apply_note(*note),
             Ok(NoteOutcome::Removed) => self.apply_removal(page, &request),
         }
         out.changes.push(Change::NotesChanged);
-        // What is assigned to the person may have changed.
+        // What is assigned to the person may have changed: the count, and a finished list that
+        // is showing.
         self.refresh_active_note_count(out);
+        if let Some(inbox) = self.notes.inbox.as_ref().filter(|inbox| inbox.done) {
+            out.effects.push(Effect::LoadNoteInbox {
+                workspace: inbox.workspace,
+                done: true,
+            });
+        }
     }
 
-    /// Puts a note, as the server returned it, into the open page's list (oldest first).
-    fn apply_note(&mut self, page: PageId, note: PageNote) {
-        let Some(view) = self.notes.view.as_mut().filter(|v| v.page == page) else {
+    /// Puts a note, as the server returned it, into the open page's list (oldest first) if it is
+    /// on that page.
+    fn apply_note(&mut self, note: PageNote) {
+        let Some(view) = self
+            .notes
+            .view
+            .as_mut()
+            .filter(|view| view.page == note.page_id)
+        else {
             return;
         };
         match view.notes.iter_mut().find(|known| known.id == note.id) {
@@ -270,8 +292,13 @@ impl ClientCore {
         }
     }
 
-    fn apply_removal(&mut self, page: PageId, request: &NoteRequest) {
-        let Some(view) = self.notes.view.as_mut().filter(|v| v.page == page) else {
+    fn apply_removal(&mut self, page: Option<PageId>, request: &NoteRequest) {
+        let Some(view) = self
+            .notes
+            .view
+            .as_mut()
+            .filter(|view| Some(view.page) == page)
+        else {
             return;
         };
         match request {
@@ -311,6 +338,7 @@ impl ClientCore {
             done: false,
             load: NotesLoad::Loading,
             items: Vec::new(),
+            error: None,
         });
         out.effects.push(Effect::LoadNoteInbox {
             workspace,
