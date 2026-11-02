@@ -1688,6 +1688,82 @@ impl Inner {
                     inner.emit(Input::ActionResult { kind, result }).await;
                 });
             }
+            Effect::LoadPages { conversation } => {
+                let inner = self.clone();
+                self.spawn(async move {
+                    let path = paths::pages(conversation);
+                    let result = inner
+                        .retry_read(|| inner.api.get::<lazy_protocol::PageList>(&path))
+                        .await;
+                    inner
+                        .emit(Input::PagesLoaded {
+                            conversation,
+                            result,
+                        })
+                        .await;
+                });
+            }
+            Effect::CreatePage {
+                conversation,
+                request,
+            } => {
+                let inner = self.clone();
+                self.spawn(async move {
+                    // One attempt: the core repeats an unknown outcome with the same page id.
+                    let page = request.page_id;
+                    let result = inner
+                        .api
+                        .post::<lazy_protocol::PageResponse, _>(
+                            &paths::pages(conversation),
+                            &request,
+                        )
+                        .await
+                        .map(|response| response.page);
+                    inner.emit(Input::PageCreated { page, result }).await;
+                });
+            }
+            Effect::LoadPage { page } => {
+                let inner = self.clone();
+                self.spawn(async move {
+                    let path = paths::page(page);
+                    let result = inner
+                        .retry_read(|| inner.api.get::<lazy_protocol::PageResponse>(&path))
+                        .await
+                        .map(|response| response.page);
+                    inner.emit(Input::PageLoaded { page, result }).await;
+                });
+            }
+            Effect::SavePage { page, request } => {
+                let inner = self.clone();
+                self.spawn(async move {
+                    // One attempt: the core repeats an unknown outcome with the same operation id.
+                    let operation = request.operation_id;
+                    let result = inner
+                        .api
+                        .patch::<lazy_protocol::PageResponse, _>(&paths::page(page), &request)
+                        .await
+                        .map(|response| response.page);
+                    inner
+                        .emit(Input::PageSaved {
+                            page,
+                            operation,
+                            result,
+                        })
+                        .await;
+                });
+            }
+            Effect::TrashPage { page } => {
+                let inner = self.clone();
+                self.spawn(async move {
+                    let path = paths::page(page);
+                    // Trashing a trashed page changes nothing, so a read-style retry is safe.
+                    let result = inner
+                        .retry_read(|| inner.api.delete::<lazy_protocol::PageResponse>(&path))
+                        .await
+                        .map(|response| response.page);
+                    inner.emit(Input::PageTrashed { page, result }).await;
+                });
+            }
             Effect::LoadPreviews { message, revision } => {
                 let inner = self.clone();
                 self.spawn(async move {

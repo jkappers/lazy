@@ -499,3 +499,7 @@ Built and checked on the Coolify host with a user-local Rust 1.99.0 toolchain an
   - trashing, signing out, and a late answer for a closed page.
 - *Unverified:* unsaved edits do not survive a crash or quit yet (open subtask in 8.1).
 
+## Pages, end to end (D42, 2026-11-02)
+
+- *Measured:* `lazy-e2e/tests/pages.rs` passes 3 tests with real clients, a real server and Postgres: create, edit, save and see it from a second person; a stale save becoming a conflict that keeps the edits and `ReloadPage` recovering; and trashing removing a page from the list and closing it.
+
