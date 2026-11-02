@@ -11,6 +11,8 @@
 //! then), or the view when no page is open. Cmd/Ctrl+S saves. Tab order: New page, the rows,
 //! Close; in a page, Back, Save, Reload, Move to trash, the title, the body.
 
+use std::time::Duration;
+
 use gpui::{
     AnyElement, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, IntoElement,
     KeyDownEvent, ParentElement, Render, Role, Styled, Subscription, Window, div, prelude::*, px,
@@ -30,6 +32,9 @@ use crate::states;
 use crate::text_input::{TextInput, TextInputEvent, TextInputOptions};
 use crate::theme::Theme;
 use crate::time_fmt::{ago_label, to_zoned};
+
+/// How long after the last edit the page is saved by itself.
+pub const AUTOSAVE_DELAY: Duration = Duration::from_millis(800);
 
 /// What the pages view asks the shell to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,6 +68,8 @@ pub struct PagesView {
     /// in the text does not read it again.
     preview_text: String,
     preview_doc: PageDocument,
+    /// Counts edits that want saving; a timer saves only if no later edit has come.
+    autosave_epoch: u64,
     zone: TimeZone,
     new_focus: FocusHandle,
     close_focus: FocusHandle,
@@ -108,6 +115,12 @@ impl PagesView {
                     )
                 }) {
                     this.sync_inputs(cx);
+                }
+                if changes
+                    .iter()
+                    .any(|change| matches!(change, Change::OpenPageChanged))
+                {
+                    this.autosave_if_wanted(cx);
                 }
                 cx.notify();
             },
@@ -157,6 +170,7 @@ impl PagesView {
             synced: None,
             preview_text: String::new(),
             preview_doc: PageDocument::default(),
+            autosave_epoch: 0,
             zone: TimeZone::system(),
             new_focus: cx.focus_handle().tab_stop(true),
             close_focus: cx.focus_handle().tab_stop(true),
@@ -232,6 +246,31 @@ impl PagesView {
             Some(_) => {}
             None => self.synced = None,
         }
+    }
+
+    /// Saves the open page by itself shortly after the last edit. Called whenever the page
+    /// changes: an edit starts the wait over, and edits made while a save was on its way get
+    /// their own save when it settles. A save that failed waits for the next edit, so a refusal
+    /// is not asked again and again.
+    fn autosave_if_wanted(&mut self, cx: &mut Context<Self>) {
+        let wanted = self.model.read(cx).core().open_page().is_some_and(|open| {
+            open.load == PageLoad::Ready && open.save == SaveState::Idle && open.has_unsaved()
+        });
+        if !wanted {
+            return;
+        }
+        self.autosave_epoch += 1;
+        let epoch = self.autosave_epoch;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(AUTOSAVE_DELAY).await;
+            this.update(cx, |view, cx| {
+                if view.autosave_epoch == epoch {
+                    view.dispatch(Input::SavePage, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn can_write(&self, cx: &gpui::App) -> bool {

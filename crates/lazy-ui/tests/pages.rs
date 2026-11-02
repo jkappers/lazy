@@ -523,3 +523,125 @@ fn back_closes_the_page_and_trash_asks_the_core(cx: &mut TestAppContext) {
     );
     assert!(world.on_screen(cx, "pages-list"));
 }
+
+#[gpui::test]
+fn the_page_saves_itself_shortly_after_the_last_edit(cx: &mut TestAppContext) {
+    use std::time::Duration;
+
+    let (world, cx) = start(cx, false);
+    world.reach(cx);
+    let page = world.open_page(cx);
+    let saves = |world: &World| {
+        world
+            .effects
+            .0
+            .borrow()
+            .iter()
+            .filter(|e| matches!(e, Effect::SavePage { .. }))
+            .count()
+    };
+    world.take_effects();
+
+    world.click(cx, "pages-body-input");
+    cx.simulate_input("a");
+    cx.executor().advance_clock(Duration::from_millis(500));
+    cx.run_until_parked();
+    assert_eq!(saves(&world), 0, "not yet");
+
+    // Another edit starts the wait over.
+    cx.simulate_input("b");
+    cx.executor().advance_clock(Duration::from_millis(500));
+    cx.run_until_parked();
+    assert_eq!(saves(&world), 0, "500 ms since the last edit");
+    cx.executor().advance_clock(Duration::from_millis(400));
+    cx.run_until_parked();
+    assert_eq!(saves(&world), 1, "800 ms since the last edit");
+    let operation = world
+        .take_effects()
+        .into_iter()
+        .find_map(|effect| match effect {
+            Effect::SavePage { request, .. } => Some((request.operation_id, request.body)),
+            _ => None,
+        })
+        .unwrap();
+    assert!(operation.1.as_deref().unwrap().contains("ab"));
+
+    // Typing while the save is on its way is saved when the answer comes.
+    cx.simulate_input("c");
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+    assert_eq!(saves(&world), 0, "one save at a time");
+    let saved = Page {
+        body: operation.1.clone().unwrap(),
+        revision: 2,
+        ..page
+    };
+    world.dispatch(
+        cx,
+        Input::PageSaved {
+            page: saved.id,
+            operation: operation.0,
+            result: Ok(saved),
+        },
+    );
+    cx.executor().advance_clock(Duration::from_millis(900));
+    cx.run_until_parked();
+    assert_eq!(saves(&world), 1, "the typing during the save is saved next");
+}
+
+#[gpui::test]
+fn a_failed_autosave_waits_for_the_next_edit(cx: &mut TestAppContext) {
+    use std::time::Duration;
+
+    let (world, cx) = start(cx, false);
+    world.reach(cx);
+    let page = world.open_page(cx);
+    world.take_effects();
+    world.click(cx, "pages-body-input");
+    cx.simulate_input("x");
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    let operation = world
+        .take_effects()
+        .into_iter()
+        .find_map(|effect| match effect {
+            Effect::SavePage { request, .. } => Some(request.operation_id),
+            _ => None,
+        })
+        .expect("autosaved");
+    world.dispatch(
+        cx,
+        Input::PageSaved {
+            page: page.id,
+            operation,
+            result: Err(RequestError::Rejected(ApiError {
+                code: ErrorCode::Forbidden,
+                message: "no".into(),
+            })),
+        },
+    );
+    cx.executor().advance_clock(Duration::from_secs(10));
+    cx.run_until_parked();
+    assert!(
+        world
+            .take_effects()
+            .iter()
+            .all(|e| !matches!(e, Effect::SavePage { .. })),
+        "a refusal is not asked again on a timer"
+    );
+    assert!(matches!(
+        world.open_state(cx, |open| open.save.clone()),
+        SaveState::Failed(_)
+    ));
+
+    cx.simulate_input("y");
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(
+        world
+            .take_effects()
+            .iter()
+            .any(|e| matches!(e, Effect::SavePage { .. })),
+        "the next edit tries again"
+    );
+}

@@ -191,12 +191,31 @@ impl ClientCore {
         }
     }
 
-    /// Closes the open page. Edits that were not saved are dropped.
+    /// Closes the open page. Edits that were not saved are sent first, once: the page is gone by
+    /// the time the answer comes, so a refusal or an unknown outcome is not shown or repeated.
+    /// Nothing is sent when a save is already on its way (its edits are the ones it carries), or
+    /// when the page is in conflict (those edits would be refused again).
     pub(super) fn close_page(&mut self, out: &mut Output) {
-        if self.pages.open.take().is_some() {
-            self.pages.in_flight = None;
-            out.changes.push(Change::OpenPageChanged);
+        let Some(open) = self.pages.open.take() else {
+            return;
+        };
+        let sendable = self.pages.in_flight.is_none()
+            && open.load == PageLoad::Ready
+            && open.save != SaveState::Conflict
+            && open.has_unsaved()
+            && self.ready();
+        if sendable && let Some(page) = &open.page {
+            let flush = SaveInFlight {
+                operation: OperationId::generate(),
+                base_revision: page.revision,
+                title: open.title.clone(),
+                body: open.body.clone(),
+                resends: 0,
+            };
+            out.effects.push(save_effect(open.id, &flush));
         }
+        self.pages.in_flight = None;
+        out.changes.push(Change::OpenPageChanged);
     }
 
     /// The person changed the title and/or body of the open page.
@@ -347,7 +366,10 @@ impl ClientCore {
                     view.pages.retain(|summary| summary.id != id);
                 }
                 if self.pages.open.as_ref().is_some_and(|open| open.id == id) {
-                    self.close_page(out);
+                    // Gone, not closed: edits to a page in the trash are not sent.
+                    self.pages.open = None;
+                    self.pages.in_flight = None;
+                    out.changes.push(Change::OpenPageChanged);
                 }
                 out.changes.push(Change::PagesChanged { conversation });
             }

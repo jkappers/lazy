@@ -436,3 +436,84 @@ fn signing_out_forgets_pages() {
     assert!(driver.core.open_page().is_none());
     assert!(driver.core.page_list(world.channel.id).is_none());
 }
+
+#[test]
+fn closing_a_page_sends_edits_that_were_not_saved() {
+    let (mut driver, _, page) = with_open_page();
+    driver.send(Input::EditPage {
+        title: Some("Renamed".into()),
+        body: Some("two".into()),
+    });
+    let out = driver.send(Input::ClosePage);
+    let [(id, request)] = &saves(&out.effects)[..] else {
+        panic!("expected one save, got {:?}", out.effects);
+    };
+    assert_eq!(*id, page.id);
+    assert_eq!(request.base_revision, 1);
+    assert_eq!(request.title.as_deref(), Some("Renamed"));
+    assert_eq!(request.body.as_deref(), Some("two"));
+    assert!(driver.core.open_page().is_none());
+    // The answer comes after the page is gone and changes nothing.
+    let answered = driver.send(Input::PageSaved {
+        page: page.id,
+        operation: request.operation_id,
+        result: Err(RequestError::Unknown("timed out".into())),
+    });
+    assert!(
+        answered.effects.is_empty(),
+        "a closed page's save is not repeated"
+    );
+}
+
+#[test]
+fn closing_sends_nothing_when_there_is_nothing_to_send_or_it_would_be_refused() {
+    // Nothing changed.
+    let (mut driver, _, _) = with_open_page();
+    assert!(driver.send(Input::ClosePage).effects.is_empty());
+
+    // A save is already on its way: it carries what it carries.
+    let (mut driver, _, _) = with_open_page();
+    driver.send(Input::EditPage {
+        title: None,
+        body: Some("two".into()),
+    });
+    driver.send(Input::SavePage);
+    driver.send(Input::EditPage {
+        title: None,
+        body: Some("three".into()),
+    });
+    assert!(saves(&driver.send(Input::ClosePage).effects).is_empty());
+
+    // In conflict, the edits would be refused again.
+    let (mut driver, _, page) = with_open_page();
+    driver.send(Input::EditPage {
+        title: None,
+        body: Some("mine".into()),
+    });
+    let request = saves(&driver.send(Input::SavePage).effects)[0].1.clone();
+    driver.send(Input::PageSaved {
+        page: page.id,
+        operation: request.operation_id,
+        result: Err(rejected(ErrorCode::StaleRevision)),
+    });
+    assert!(saves(&driver.send(Input::ClosePage).effects).is_empty());
+}
+
+#[test]
+fn trashing_a_page_with_unsaved_edits_does_not_send_them() {
+    let (mut driver, _, page) = with_open_page();
+    driver.send(Input::EditPage {
+        title: None,
+        body: Some("unsaved".into()),
+    });
+    driver.send(Input::TrashPage { page: page.id });
+    let out = driver.send(Input::PageTrashed {
+        page: page.id,
+        result: Ok(Page {
+            trashed_at: Some(at(9_000)),
+            ..page
+        }),
+    });
+    assert!(saves(&out.effects).is_empty());
+    assert!(driver.core.open_page().is_none());
+}

@@ -570,7 +570,8 @@ Goal: long-form markdown documents that live in a channel, with a rich editor, a
   - [X] Read-only view for people who cannot write (the page, without its source)
   - [ ] IME, selection, and scaling checked by hand and recorded in `VERIFICATION.md`
 - [ ] 8.3 Autosave and conflicts
-  - [ ] 800 ms autosave, save now, the status line, the quit guard, and flush on close
+  - [X] 800 ms autosave, save now (Ctrl/Cmd+S), the status line, and edits sent when a page is closed
+  - [ ] A guard against quitting the app or closing its window with unsaved edits
   - [ ] Unknown outcomes reconciled without a fresh operation
 - [ ] 8.4 Versions: snapshots, history list, preview, restore
 - [ ] 8.5 Notes: anchored notes, replies, completion, assignment, and the inbox
