@@ -232,6 +232,76 @@ pub fn apply(trigger: &SlashTrigger, caret: usize, command: &BlockCommand) -> Ed
     }
 }
 
+/// The `@` of a link to another page being typed at the caret.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AtTrigger {
+    /// Byte offset of the `@`.
+    pub start: usize,
+    /// What was typed after it, up to the caret.
+    pub query: String,
+}
+
+/// Whether the caret is in an `@` that asks for a page: an `@` that starts a word (the start of the
+/// text, or after a space or a line break), then up to 40 characters without a space or another
+/// `@`. An address such as `me@example.com` is not one, and nor is anything in a fenced code block.
+pub fn at_trigger(text: &str, caret: usize) -> Option<AtTrigger> {
+    let caret = caret.min(text.len());
+    if !text.is_char_boundary(caret) {
+        return None;
+    }
+    let before = &text[..caret];
+    let start = before.rfind('@')?;
+    let query = &before[start + 1..];
+    if query.chars().count() > 40 || query.chars().any(|c| c.is_whitespace() || c == '@') {
+        return None;
+    }
+    let starts_word = before[..start]
+        .chars()
+        .next_back()
+        .is_none_or(char::is_whitespace);
+    if !starts_word || in_fence(&before[..start]) {
+        return None;
+    }
+    Some(AtTrigger {
+        start,
+        query: query.to_owned(),
+    })
+}
+
+/// A markdown link for `text` to `address`, or why the address cannot be used. An address may be
+/// `http`, `https`, `mailto`, a page link, or start with `/`. One with spaces or brackets is
+/// written in angle brackets so it stays one address.
+pub fn link_markdown(text: &str, address: &str) -> Result<String, &'static str> {
+    let address = address.trim();
+    if address.is_empty() {
+        return Err("Type an address.");
+    }
+    let lower = address.to_ascii_lowercase();
+    let allowed = lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("mailto:")
+        || lower.starts_with("lazy-page:")
+        || address.starts_with('/');
+    if !allowed {
+        return Err("Use an address that starts with http:// or https://.");
+    }
+    if address.contains('\n') || address.contains('<') || address.contains('>') {
+        return Err("That address has characters a link cannot hold.");
+    }
+    let label = if text.trim().is_empty() {
+        address
+    } else {
+        text
+    };
+    let label = label.replace('[', "\\[").replace(']', "\\]");
+    let needs_brackets = address.contains([' ', '(', ')']);
+    Ok(if needs_brackets {
+        format!("[{label}](<{address}>)")
+    } else {
+        format!("[{label}]({address})")
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -357,5 +427,87 @@ mod tests {
                 command.label
             );
         }
+    }
+
+    #[test]
+    fn an_at_that_starts_a_word_asks_for_a_page() {
+        assert_eq!(
+            at_trigger("@", 1),
+            Some(AtTrigger {
+                start: 0,
+                query: String::new()
+            })
+        );
+        assert_eq!(at_trigger("see @launch", 11).unwrap().query, "launch");
+        assert_eq!(at_trigger("see\n@la", 8).unwrap().start, 4);
+        // The caret decides what has been typed.
+        assert_eq!(at_trigger("@launch plan", 3).unwrap().query, "la");
+    }
+
+    #[test]
+    fn an_address_a_second_word_or_code_is_not_a_page_request() {
+        assert_eq!(at_trigger("me@example.com", 14), None, "an email address");
+        assert_eq!(at_trigger("@launch plan", 12), None, "a space ends it");
+        assert_eq!(at_trigger("@@x", 3), None);
+        assert_eq!(at_trigger("```\n@x", 7), None, "inside a code block");
+        assert_eq!(at_trigger("no at", 5), None);
+        assert_eq!(at_trigger(&format!("@{}", "a".repeat(41)), 42), None);
+        assert_eq!(at_trigger("é@", 1), None);
+    }
+
+    #[test]
+    fn a_link_is_written_for_the_words_and_the_address() {
+        assert_eq!(
+            link_markdown("the docs", " https://example.com/a "),
+            Ok("[the docs](https://example.com/a)".to_owned())
+        );
+        // Nothing selected: the address is its own words.
+        assert_eq!(
+            link_markdown("", "https://example.com"),
+            Ok("[https://example.com](https://example.com)".to_owned())
+        );
+        assert_eq!(
+            link_markdown("mail", "mailto:a@example.com"),
+            Ok("[mail](mailto:a@example.com)".to_owned())
+        );
+        assert_eq!(
+            link_markdown("x", "/attachments/y"),
+            Ok("[x](/attachments/y)".to_owned())
+        );
+        assert_eq!(
+            link_markdown("a [b]", "https://e.com/a b"),
+            Ok("[a \\[b\\]](<https://e.com/a b>)".to_owned()),
+            "brackets in the words are escaped and an address with a space is bracketed"
+        );
+        assert_eq!(
+            link_markdown("w", "https://e.com/a_(b)"),
+            Ok("[w](<https://e.com/a_(b)>)".to_owned())
+        );
+    }
+
+    #[test]
+    fn an_unusable_address_says_why() {
+        for bad in [
+            "",
+            "   ",
+            "javascript:alert(1)",
+            "ftp://x",
+            "example.com",
+            "data:text/html,x",
+        ] {
+            assert!(link_markdown("x", bad).is_err(), "{bad:?}");
+        }
+        assert!(link_markdown("x", "https://e.com/<b>").is_err());
+        assert!(link_markdown("x", "https://e.com/a\nb").is_err());
+        // What is written reads back as a link with that address.
+        use lazy_domain::page_markdown::{Inline, PageDocument};
+        let doc = PageDocument::parse(&link_markdown("words", "https://e.com/a b").unwrap());
+        let lazy_domain::page_markdown::Block::Paragraph(inlines) = &doc.blocks[0] else {
+            panic!("{doc:?}");
+        };
+        assert!(matches!(
+            &inlines[0],
+            Inline::Text { style, .. } if style.link.as_deref() == Some("https://e.com/a b")
+        ));
     }
 }

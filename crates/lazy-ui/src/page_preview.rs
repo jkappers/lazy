@@ -196,11 +196,16 @@ fn text_runs(flat: &Flat, theme: &Theme, color: Hsla, bold_all: bool) -> Vec<Tex
         .collect()
 }
 
+/// Called when a link to a page is clicked.
+pub type PageLinkHandler = Rc<dyn Fn(lazy_domain::PageId, &mut gpui::Window, &mut gpui::App)>;
+
 /// What a view hands the drawing: where to send a link that was clicked, and ids that keep one
 /// page's elements apart from another's.
 #[derive(Clone)]
 pub struct PreviewProps {
     pub on_link: LinkHandler,
+    /// Called when a link to another page (`lazy-page:`) is clicked.
+    pub on_page: PageLinkHandler,
     pub id: SharedString,
     /// Words to mark where they are found: what the page's notes are about.
     pub highlights: Vec<String>,
@@ -258,9 +263,12 @@ fn text_el(
     }
     let (ranges, urls): (Vec<_>, Vec<_>) = flat.links.into_iter().unzip();
     let on_link = Rc::clone(&ctx.props.on_link);
+    let on_page = Rc::clone(&ctx.props.on_page);
     InteractiveText::new(ctx.id(what), styled)
         .on_click(ranges, move |index, window, cx| {
-            if let Some(target) = LinkTarget::classify(&urls[index]) {
+            if let Some(page) = lazy_domain::page::parse_page_link(&urls[index]) {
+                on_page(page, window, cx);
+            } else if let Some(target) = LinkTarget::classify(&urls[index]) {
                 on_link(target, window, cx);
             }
         })

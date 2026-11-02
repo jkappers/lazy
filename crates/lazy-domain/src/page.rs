@@ -3,6 +3,7 @@
 //! A page's body is markdown text (D42). Who may do what follows the channel the page is in, so
 //! a page needs no access rules of its own.
 
+use crate::PageId;
 use crate::authz::{ChannelAccess, WorkspaceRole};
 
 /// Longest title, in characters.
@@ -51,6 +52,17 @@ pub fn normalize_title(raw: &str) -> Result<String, PageError> {
         return Err(PageError::TitleTooLong);
     }
     Ok(title.to_owned())
+}
+
+/// The address a link to a page carries in markdown: `lazy-page:` and the page's id. The page's
+/// channel is not part of it, because a page can move; opening it finds the page first.
+pub fn page_link(id: PageId) -> String {
+    format!("lazy-page:{id}")
+}
+
+/// The page a link address names, if it is a [`page_link`].
+pub fn parse_page_link(address: &str) -> Option<PageId> {
+    address.strip_prefix("lazy-page:")?.parse().ok()
 }
 
 /// Trims a note's or reply's text. Empty, or longer than [`NOTE_BODY_MAX`], is refused.
@@ -336,5 +348,16 @@ mod tests {
         };
         assert!(facts.can_delete() && facts.can_delete_reply(false));
         assert!(!facts.can_update() && !facts.can_reply());
+    }
+
+    #[test]
+    fn a_page_link_round_trips_and_nothing_else_is_one() {
+        let id = PageId::generate();
+        assert_eq!(parse_page_link(&page_link(id)), Some(id));
+        assert_eq!(parse_page_link("lazy-page:not-an-id"), None);
+        assert_eq!(parse_page_link("https://example.com"), None);
+        assert_eq!(parse_page_link(&format!("lazy-page: {id}")), None);
+        assert_eq!(parse_page_link(&format!("lazy-page:{id}/extra")), None);
+        assert_eq!(parse_page_link(""), None);
     }
 }

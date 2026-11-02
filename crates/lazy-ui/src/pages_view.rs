@@ -30,10 +30,10 @@ use lazy_protocol::PageSummary;
 use crate::app_model::{AppEvent, AppModel};
 use crate::form::{self, ButtonKind};
 use crate::inbox_view::note_block;
-use crate::page_commands::{self, BlockCommand, SlashTrigger};
+use crate::page_commands::{self, AtTrigger, BlockCommand, SlashTrigger};
 use crate::page_history::{group_by_day, reason_label};
 use crate::page_notes_view::{NotesEvent, PageNotesPanel};
-use crate::page_preview::{PreviewProps, render_page};
+use crate::page_preview::{PageLinkHandler, PreviewProps, render_page};
 use crate::states;
 use crate::text_input::{
     FormatMarkers, SubmitChord, SuggestionKey, TextInput, TextInputEvent, TextInputOptions,
@@ -54,6 +54,24 @@ struct SlashMenu {
     items: Vec<&'static BlockCommand>,
     selected: usize,
 }
+
+/// The `@` picker while it is showing.
+#[derive(Debug, Clone)]
+struct AtMenu {
+    trigger: AtTrigger,
+    selected: usize,
+}
+
+/// The words a link is being made for, and where they are in the body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LinkDraft {
+    from: usize,
+    to: usize,
+    text: String,
+}
+
+/// How long after the last change to the picker's text the pages are asked for.
+const AT_DELAY: Duration = Duration::from_millis(250);
 
 /// What the pages view asks the shell to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,6 +117,16 @@ pub struct PagesView {
     notes_open: bool,
     /// The slash menu, while a `/` at the start of a line is being typed.
     slash: Option<SlashMenu>,
+    /// The `@` picker of pages, while an `@` that starts a word is being typed.
+    at: Option<AtMenu>,
+    /// Counts changes to the picker's text; a timer asks only if no later change has come.
+    at_epoch: u64,
+    /// The link bar, while a link is being made.
+    link: Option<LinkDraft>,
+    link_input: Entity<TextInput>,
+    link_error: Option<&'static str>,
+    link_apply_focus: FocusHandle,
+    link_cancel_focus: FocusHandle,
     /// The channel's trash is showing instead of its pages.
     showing_trash: bool,
     /// A trashed page the person asked to remove for good and is being asked to confirm.
@@ -178,6 +206,7 @@ impl PagesView {
                 {
                     this.autosave_if_wanted(cx);
                 }
+                this.follow_open_page_channel(cx);
                 if this.model.read(cx).core().open_page().is_none() && this.notes_open {
                     this.notes_open = false;
                     this.notes_panel.update(cx, |panel, cx| panel.reset(cx));
@@ -233,9 +262,9 @@ impl PagesView {
                         },
                         cx,
                     );
-                    this.refresh_slash(cx);
+                    this.refresh_menus(cx);
                 }
-                TextInputEvent::Suggestion(key) => this.slash_key(*key, window, cx),
+                TextInputEvent::Suggestion(key) => this.menu_key(*key, window, cx),
                 _ => {}
             },
         );
@@ -254,6 +283,26 @@ impl PagesView {
                 if matches!(event, TextInputEvent::Changed) {
                     this.search_changed(cx);
                 }
+            },
+        );
+        let link_input = cx.new(|cx| {
+            TextInput::new(
+                TextInputOptions::new("https://")
+                    .accessible_label("Link address")
+                    .single_line(true),
+                cx,
+            )
+        });
+        let link_events = cx.subscribe_in(
+            &link_input,
+            window,
+            |this, _input, event: &TextInputEvent, window, cx| match event {
+                TextInputEvent::Submit => this.apply_link(window, cx),
+                TextInputEvent::Changed => {
+                    this.link_error = None;
+                    cx.notify();
+                }
+                _ => {}
             },
         );
         let notes_panel = cx.new(|cx| PageNotesPanel::new(model.clone(), window, cx));
@@ -276,6 +325,13 @@ impl PagesView {
             notes_panel,
             notes_open: false,
             slash: None,
+            at: None,
+            at_epoch: 0,
+            link: None,
+            link_input,
+            link_error: None,
+            link_apply_focus: cx.focus_handle().tab_stop(true),
+            link_cancel_focus: cx.focus_handle().tab_stop(true),
             showing_trash: false,
             confirming_purge: None,
             search_input,
@@ -304,6 +360,7 @@ impl PagesView {
                 body_events,
                 notes_events,
                 search_events,
+                link_events,
             ],
         }
     }
@@ -497,8 +554,8 @@ impl PagesView {
         .detach();
     }
 
-    /// Shows or hides the slash menu from what the body says at the caret.
-    fn refresh_slash(&mut self, cx: &mut Context<Self>) {
+    /// Shows or hides the slash menu and the `@` picker from what the body says at the caret.
+    fn refresh_menus(&mut self, cx: &mut Context<Self>) {
         let (text, caret) = {
             let input = self.body_input.read(cx);
             (input.text().to_owned(), input.cursor())
@@ -515,11 +572,195 @@ impl PagesView {
                 items,
             })
         });
-        let showing = menu.is_some();
         self.slash = menu;
+        // An `@` asks for a page, unless a slash command is showing.
+        let at = if self.slash.is_some() {
+            None
+        } else {
+            page_commands::at_trigger(&text, caret).map(|trigger| AtMenu {
+                selected: self.at.as_ref().map_or(0, |old| old.selected),
+                trigger,
+            })
+        };
+        let query_changed = at.as_ref().map(|menu| menu.trigger.query.clone())
+            != self.at.as_ref().map(|menu| menu.trigger.query.clone());
+        self.at = at;
+        if self.at.is_some() && query_changed {
+            self.ask_for_pages(cx);
+        } else if self.at.is_none() {
+            self.at_epoch += 1;
+        }
+        let showing = self.slash.is_some() || self.at.is_some();
         self.body_input
             .update(cx, |input, _| input.set_suggestions_open(showing));
         cx.notify();
+    }
+
+    /// Asks the workspace for pages matching what follows the `@`, a moment after the last
+    /// change. With nothing after it the channel's own pages are offered, which are already here.
+    fn ask_for_pages(&mut self, cx: &mut Context<Self>) {
+        self.at_epoch += 1;
+        let epoch = self.at_epoch;
+        let query = self
+            .at
+            .as_ref()
+            .map(|menu| menu.trigger.query.trim().to_owned())
+            .unwrap_or_default();
+        if query.is_empty() {
+            self.dispatch(Input::ClearPageSearch, cx);
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(AT_DELAY).await;
+            this.update(cx, |view, cx| {
+                if view.at_epoch == epoch && view.at.is_some() {
+                    view.dispatch(Input::SearchPages(query), cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The pages the `@` picker offers: this channel's pages when nothing follows the `@`, else
+    /// what the search found. Never the page being written.
+    fn at_items(&self, cx: &gpui::App) -> Vec<(PageId, String)> {
+        let core = self.model.read(cx).core();
+        let current = core.open_page().map(|open| open.id);
+        let query = self
+            .at
+            .as_ref()
+            .map(|menu| menu.trigger.query.trim().to_owned())
+            .unwrap_or_default();
+        let summaries: Vec<&PageSummary> = if query.is_empty() {
+            self.conversation
+                .and_then(|id| core.page_list(id))
+                .map(|view| view.pages.iter().collect())
+                .unwrap_or_default()
+        } else {
+            core.page_search()
+                .map(|view| view.results.iter().collect())
+                .unwrap_or_default()
+        };
+        summaries
+            .into_iter()
+            .filter(|page| Some(page.id) != current)
+            .take(8)
+            .map(|page| (page.id, page.title.clone()))
+            .collect()
+    }
+
+    fn dismiss_at(&mut self, cx: &mut Context<Self>) {
+        if self.at.take().is_some() {
+            self.at_epoch += 1;
+            self.dispatch(Input::ClearPageSearch, cx);
+            self.body_input
+                .update(cx, |input, _| input.set_suggestions_open(false));
+            cx.notify();
+        }
+    }
+
+    /// Writes a link to the chosen page in place of the `@` and what followed it.
+    fn choose_page(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(menu) = self.at.clone() else {
+            return;
+        };
+        let Some((page, title)) = self.at_items(cx).into_iter().nth(index) else {
+            return;
+        };
+        let caret = self.body_input.read(cx).cursor();
+        let address = lazy_domain::page::page_link(page);
+        let Ok(link) = page_commands::link_markdown(&title, &address) else {
+            return;
+        };
+        self.at = None;
+        self.at_epoch += 1;
+        self.dispatch(Input::ClearPageSearch, cx);
+        let (start, after) = (menu.trigger.start, menu.trigger.start + link.len());
+        self.body_input.update(cx, |input, cx| {
+            input.set_suggestions_open(false);
+            input.replace_range(start..caret, &link, window, cx);
+            input.set_selection(after, after, cx);
+            input.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    // ----- Links -----
+
+    /// Opens the link bar for the words selected in the body (or, with none, for a new link).
+    fn start_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.model.read(cx).core().open_page().is_none() {
+            return;
+        }
+        let (from, to, text) = {
+            let input = self.body_input.read(cx);
+            let (anchor, head) = input.selection();
+            let (from, to) = (anchor.min(head), anchor.max(head));
+            (
+                from,
+                to,
+                input.text().get(from..to).unwrap_or_default().to_owned(),
+            )
+        };
+        self.link = Some(LinkDraft { from, to, text });
+        self.link_error = None;
+        self.link_input.update(cx, |input, cx| input.clear(cx));
+        self.link_input
+            .update(cx, |input, cx| input.focus(window, cx));
+        cx.notify();
+    }
+
+    fn apply_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(draft) = self.link.clone() else {
+            return;
+        };
+        let address = self.link_input.read(cx).text().to_owned();
+        match page_commands::link_markdown(&draft.text, &address) {
+            Err(reason) => {
+                self.link_error = Some(reason);
+                // Back to the address, so it can be corrected without reaching for the mouse.
+                self.link_input
+                    .update(cx, |input, cx| input.focus(window, cx));
+                cx.notify();
+            }
+            Ok(markdown) => {
+                self.link = None;
+                self.link_error = None;
+                let after = draft.from + markdown.len();
+                self.body_input.update(cx, |input, cx| {
+                    input.replace_range(draft.from..draft.to, &markdown, window, cx);
+                    input.set_selection(after, after, cx);
+                    input.focus(window, cx);
+                });
+                cx.notify();
+            }
+        }
+    }
+
+    fn cancel_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.link.take().is_some() {
+            self.link_error = None;
+            self.body_input
+                .update(cx, |input, cx| input.focus(window, cx));
+            cx.notify();
+        }
+    }
+
+    /// A link to a page was clicked: save what is being written, then go to the page.
+    fn follow_page_link(&mut self, page: PageId, cx: &mut Context<Self>) {
+        // Closing sends edits that were not saved; opening the page replaces this one.
+        self.dispatch(Input::ClosePage, cx);
+        self.dispatch(Input::OpenPage { page }, cx);
+    }
+
+    /// The handler the preview calls for a click on a link to a page.
+    fn page_link_handler(&self, cx: &mut Context<Self>) -> PageLinkHandler {
+        let this = cx.entity().downgrade();
+        std::rc::Rc::new(move |page, _window, cx| {
+            this.update(cx, |view, cx| view.follow_page_link(page, cx))
+                .ok();
+        })
     }
 
     fn dismiss_slash(&mut self, cx: &mut Context<Self>) {
@@ -530,7 +771,29 @@ impl PagesView {
         }
     }
 
-    fn slash_key(&mut self, key: SuggestionKey, window: &mut Window, cx: &mut Context<Self>) {
+    fn menu_key(&mut self, key: SuggestionKey, window: &mut Window, cx: &mut Context<Self>) {
+        if self.at.is_some() {
+            let count = self.at_items(cx).len();
+            let Some(menu) = self.at.as_mut() else {
+                return;
+            };
+            match key {
+                SuggestionKey::Up if count > 0 => {
+                    menu.selected = menu.selected.checked_sub(1).unwrap_or(count - 1);
+                    cx.notify();
+                }
+                SuggestionKey::Down if count > 0 => {
+                    menu.selected = (menu.selected + 1) % count;
+                    cx.notify();
+                }
+                SuggestionKey::Accept if count > 0 => {
+                    let chosen = menu.selected.min(count - 1);
+                    self.choose_page(chosen, window, cx);
+                }
+                _ => {}
+            }
+            return;
+        }
         let Some(menu) = self.slash.as_mut() else {
             return;
         };
@@ -567,6 +830,21 @@ impl PagesView {
             input.focus(window, cx);
         });
         cx.notify();
+    }
+
+    /// A page that arrived in another channel than the one showing (opened by a link) takes the
+    /// view there.
+    fn follow_open_page_channel(&mut self, cx: &mut Context<Self>) {
+        let found = self.model.read(cx).core().open_page().and_then(|open| {
+            open.page
+                .as_ref()
+                .map(|page| (page.conversation_id, page.id))
+        });
+        if let Some((conversation, page)) = found
+            && Some(conversation) != self.conversation
+        {
+            cx.emit(PagesEvent::OpenElsewhere { conversation, page });
+        }
     }
 
     fn toggle_trash(&mut self, cx: &mut Context<Self>) {
@@ -694,6 +972,15 @@ impl PagesView {
             cx.stop_propagation();
             return;
         }
+        if (modifiers.platform || modifiers.control)
+            && modifiers.alt
+            && key == "k"
+            && self.model.read(cx).core().open_page().is_some()
+        {
+            self.start_link(window, cx);
+            cx.stop_propagation();
+            return;
+        }
         if modifiers.modified() || key != "escape" {
             return;
         }
@@ -701,6 +988,16 @@ impl PagesView {
         // page, then the list.
         if self.slash.is_some() {
             self.dismiss_slash(cx);
+            cx.stop_propagation();
+            return;
+        }
+        if self.at.is_some() {
+            self.dismiss_at(cx);
+            cx.stop_propagation();
+            return;
+        }
+        if self.link.is_some() {
+            self.cancel_link(window, cx);
             cx.stop_propagation();
             return;
         }
@@ -998,6 +1295,146 @@ impl PagesView {
                 .border_color(colors.border_strong)
                 .bg(colors.surface_raised)
                 .children(rows)
+                .into_any_element(),
+        )
+    }
+
+    /// The `@` picker's list, under the body.
+    fn at_menu(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let menu = self.at.clone()?;
+        let colors = theme.colors;
+        let this = cx.entity().downgrade();
+        let items = self.at_items(cx);
+        let waiting = !menu.trigger.query.trim().is_empty()
+            && self
+                .model
+                .read(cx)
+                .core()
+                .page_search()
+                .is_none_or(|view| view.load != NotesLoad::Ready);
+        let rows: Vec<AnyElement> = items
+            .iter()
+            .enumerate()
+            .map(|(index, (_, title))| {
+                let to = this.clone();
+                let chosen = index == menu.selected.min(items.len().saturating_sub(1));
+                div()
+                    .id(("pages-at", index))
+                    .debug_selector(move || format!("pages-at-{index}"))
+                    .role(Role::ListItem)
+                    .aria_label(format!("Link to {title}"))
+                    .px_2()
+                    .py_1()
+                    .rounded(theme.radii.small)
+                    .cursor_pointer()
+                    .truncate()
+                    .text_color(colors.text)
+                    .when(chosen, |d| d.bg(colors.selection))
+                    .when(!chosen, |d| d.hover(move |s| s.bg(colors.surface_hover)))
+                    .on_click(move |_, window, cx| {
+                        to.update(cx, |view, cx| view.choose_page(index, window, cx))
+                            .ok();
+                    })
+                    .child(title.clone())
+                    .into_any_element()
+            })
+            .collect();
+        let empty = rows.is_empty();
+        Some(
+            div()
+                .id("pages-at-menu")
+                .debug_selector(|| "pages-at-menu".into())
+                .role(Role::List)
+                .aria_label("Link to a page")
+                .max_h(px(260.))
+                .overflow_y_scroll()
+                .p_1()
+                .rounded(theme.radii.medium)
+                .border_1()
+                .border_color(colors.border_strong)
+                .bg(colors.surface_raised)
+                .children(rows)
+                .children(empty.then(|| {
+                    div()
+                        .debug_selector(|| "pages-at-empty".into())
+                        .px_2()
+                        .py_1()
+                        .text_color(colors.text_muted)
+                        .child(if waiting {
+                            "Searching…"
+                        } else {
+                            "No pages found."
+                        })
+                }))
+                .into_any_element(),
+        )
+    }
+
+    /// The bar where the address of a link is typed.
+    fn link_bar(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let draft = self.link.clone()?;
+        let colors = theme.colors;
+        let this = cx.entity().downgrade();
+        let (apply_to, cancel_to) = (this.clone(), this);
+        Some(
+            div()
+                .debug_selector(|| "pages-link-bar".into())
+                .flex_none()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .px_4()
+                .py_2()
+                .border_b_1()
+                .border_color(colors.border)
+                .child(div().flex_none().text_color(colors.text_muted).child(
+                    if draft.text.trim().is_empty() {
+                        "Link address".to_owned()
+                    } else {
+                        "Link the selected words to".to_owned()
+                    },
+                ))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(220.))
+                        .child(self.link_input.clone()),
+                )
+                .child(form::button(
+                    theme,
+                    "pages-link-apply",
+                    "Add link",
+                    ButtonKind::Primary,
+                    true,
+                    &self.link_apply_focus,
+                    move |window, cx| {
+                        apply_to
+                            .update(cx, |view, cx| view.apply_link(window, cx))
+                            .ok();
+                    },
+                ))
+                .child(form::button(
+                    theme,
+                    "pages-link-cancel",
+                    "Cancel",
+                    ButtonKind::Secondary,
+                    true,
+                    &self.link_cancel_focus,
+                    move |window, cx| {
+                        cancel_to
+                            .update(cx, |view, cx| view.cancel_link(window, cx))
+                            .ok();
+                    },
+                ))
+                .children(self.link_error.map(|reason| {
+                    div()
+                        .debug_selector(|| "pages-link-error".into())
+                        .w_full()
+                        .text_size(theme.type_scale.small)
+                        .text_color(colors.danger)
+                        .child(reason)
+                }))
                 .into_any_element(),
         )
     }
@@ -1498,6 +1935,7 @@ impl PagesView {
             theme,
             &PreviewProps {
                 on_link: crate::rich_text::open_external_only(),
+                on_page: self.page_link_handler(cx),
                 id: format!("page-{id}").into(),
                 highlights: self
                     .model
@@ -1545,7 +1983,8 @@ impl PagesView {
                                 .debug_selector(|| "pages-body-input".into())
                                 .child(self.body_input.clone()),
                         )
-                        .children(self.slash_menu(theme, cx)),
+                        .children(self.slash_menu(theme, cx))
+                        .children(self.at_menu(theme, cx)),
                 )
                 .child(
                     div()
@@ -1668,6 +2107,16 @@ impl PagesView {
                 .into_any_element()
         } else {
             content
+        };
+        let content = match self.link_bar(theme, cx) {
+            Some(bar) if writable => div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(bar)
+                .child(div().flex_1().min_h_0().child(content))
+                .into_any_element(),
+            _ => content,
         };
         let versions = self.model.read(cx).core().page_versions().cloned();
         let content = match versions {
@@ -2016,6 +2465,7 @@ impl PagesView {
                             theme,
                             &PreviewProps {
                                 on_link: crate::rich_text::open_external_only(),
+                                on_page: self.page_link_handler(cx),
                                 id: format!("version-{}", version.summary.id).into(),
                                 highlights: Vec::new(),
                             },

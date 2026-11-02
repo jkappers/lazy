@@ -1867,3 +1867,211 @@ fn enter_in_the_body_writes_a_new_line(cx: &mut TestAppContext) {
             == "one\ntwo"
     );
 }
+
+// --- Links -------------------------------------------------------------------------------------
+
+#[gpui::test]
+fn the_link_key_wraps_the_selected_words_in_a_link(cx: &mut TestAppContext) {
+    let (world, cx) = start(cx, false);
+    world.reach(cx);
+    let page = world.page("Notes", "the docs", 1);
+    world.click(cx, "sidebar-pages");
+    world.dispatch(
+        cx,
+        Input::PagesLoaded {
+            conversation: world.general,
+            result: Ok(PageList {
+                pages: vec![World::summary(&page)],
+            }),
+        },
+    );
+    world.click(cx, "pages-row-0");
+    world.dispatch(
+        cx,
+        Input::PageLoaded {
+            page: page.id,
+            result: Ok(page.clone()),
+        },
+    );
+    draw(cx);
+    let m = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    };
+    world.click(cx, "pages-body-input");
+    cx.simulate_keystrokes(&format!("{m}-a {m}-alt-k"));
+    assert!(world.on_screen(cx, "pages-link-bar"));
+
+    // A bad address says why and writes nothing.
+    cx.simulate_input("example.com");
+    world.click(cx, "pages-link-apply");
+    assert!(world.on_screen(cx, "pages-link-error"));
+    assert_eq!(world.texts(cx).1, "the docs");
+    // Typing again clears the complaint; a good address is written around the words.
+    cx.simulate_keystrokes(&format!("{m}-a backspace"));
+    cx.simulate_input("https://example.com/docs");
+    assert!(!world.on_screen(cx, "pages-link-error"));
+    world.click(cx, "pages-link-apply");
+    assert!(!world.on_screen(cx, "pages-link-bar"));
+    assert_eq!(world.texts(cx).1, "[the docs](https://example.com/docs)");
+    assert!(
+        world
+            .model
+            .read_with(cx, |m, _| m.core().open_page().unwrap().body.clone())
+            == "[the docs](https://example.com/docs)"
+    );
+
+    // Escape abandons the bar and leaves the page open.
+    cx.simulate_keystrokes(&format!("{m}-alt-k"));
+    assert!(world.on_screen(cx, "pages-link-bar"));
+    cx.simulate_keystrokes("escape");
+    assert!(!world.on_screen(cx, "pages-link-bar"));
+    assert!(world.on_screen(cx, "pages-body-input"));
+}
+
+#[gpui::test]
+fn an_at_offers_the_channels_pages_and_writes_a_link_to_the_one_chosen(cx: &mut TestAppContext) {
+    let (world, cx) = start(cx, false);
+    world.reach(cx);
+    let (current, handbook, launch) = (
+        world.page("Plan", "", 1),
+        world.page("Handbook", "x", 1),
+        world.page("Launch", "y", 1),
+    );
+    world.click(cx, "sidebar-pages");
+    world.dispatch(
+        cx,
+        Input::PagesLoaded {
+            conversation: world.general,
+            result: Ok(PageList {
+                pages: vec![
+                    World::summary(&current),
+                    World::summary(&handbook),
+                    World::summary(&launch),
+                ],
+            }),
+        },
+    );
+    world.click(cx, "pages-row-0");
+    world.dispatch(
+        cx,
+        Input::PageLoaded {
+            page: current.id,
+            result: Ok(current.clone()),
+        },
+    );
+    draw(cx);
+    world.click(cx, "pages-body-input");
+
+    cx.simulate_input("see @");
+    assert!(world.on_screen(cx, "pages-at-menu"));
+    // The other two, newest first, not the page being written.
+    assert!(world.on_screen(cx, "pages-at-0") && world.on_screen(cx, "pages-at-1"));
+    assert!(!world.on_screen(cx, "pages-at-2"));
+    cx.simulate_keystrokes("down enter");
+    assert!(!world.on_screen(cx, "pages-at-menu"));
+    assert_eq!(
+        world.texts(cx).1,
+        format!("see [Handbook](lazy-page:{})", handbook.id),
+        "Down moved from Launch to Handbook"
+    );
+    // Typing goes on after the link.
+    cx.simulate_input(" now");
+    assert!(world.texts(cx).1.ends_with(" now"));
+
+    // An email address does not ask for a page.
+    cx.simulate_input(" me@");
+    assert!(!world.on_screen(cx, "pages-at-menu"));
+}
+
+#[gpui::test]
+fn text_after_the_at_searches_the_workspace_and_escape_closes_it(cx: &mut TestAppContext) {
+    use std::time::Duration;
+
+    let (world, cx) = start(cx, false);
+    world.reach(cx);
+    let page = world.open_empty_page(cx);
+    world.take_effects();
+    cx.simulate_input("@lau");
+    cx.executor().advance_clock(Duration::from_millis(100));
+    cx.run_until_parked();
+    assert!(world.take_effects().is_empty(), "not yet");
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
+    assert_eq!(
+        world.take_effects(),
+        vec![Effect::SearchPages {
+            workspace: world.workspace,
+            text: "lau".into()
+        }]
+    );
+    assert!(world.on_screen(cx, "pages-at-empty"), "searching");
+
+    let hit = world.page("Launch plan", "x", 1);
+    world.dispatch(
+        cx,
+        Input::PagesSearched {
+            workspace: world.workspace,
+            text: "lau".into(),
+            result: Ok(lazy_protocol::PageSearchResponse {
+                pages: vec![World::summary(&hit), World::summary(&page)],
+            }),
+        },
+    );
+    assert!(world.on_screen(cx, "pages-at-0"));
+    assert!(
+        !world.on_screen(cx, "pages-at-1"),
+        "never the page being written"
+    );
+    world.click(cx, "pages-at-0");
+    assert_eq!(
+        world.texts(cx).1,
+        format!("[Launch plan](lazy-page:{})", hit.id)
+    );
+    assert!(
+        world
+            .model
+            .read_with(cx, |m, _| m.core().page_search().is_none()),
+        "choosing ends the search the picker started"
+    );
+
+    // Escape closes the picker and leaves the text.
+    cx.simulate_input(" @x");
+    assert!(world.on_screen(cx, "pages-at-menu"));
+    cx.simulate_keystrokes("escape");
+    assert!(!world.on_screen(cx, "pages-at-menu"));
+    assert!(world.on_screen(cx, "pages-body-input"));
+    assert!(world.texts(cx).1.ends_with("@x"));
+}
+
+#[gpui::test]
+fn a_page_opened_in_another_channel_takes_the_view_there(cx: &mut TestAppContext) {
+    let (world, cx) = start(cx, false);
+    world.reach(cx);
+    world.click(cx, "sidebar-pages");
+    world.take_effects();
+    let mut elsewhere = world.page("Elsewhere", "words", 1);
+    elsewhere.conversation_id = world.design;
+    // What following a link to a page does: ask for the page by its id.
+    world.dispatch(cx, Input::OpenPage { page: elsewhere.id });
+    world.dispatch(
+        cx,
+        Input::PageLoaded {
+            page: elsewhere.id,
+            result: Ok(elsewhere.clone()),
+        },
+    );
+    draw(cx);
+    assert_eq!(
+        world
+            .model
+            .read_with(cx, |m, _| m.core().selected_conversation()),
+        Some(world.design)
+    );
+    assert!(world.on_screen(cx, "pages-view"));
+    assert!(
+        world.on_screen(cx, "pages-body-input"),
+        "the page is open there"
+    );
+}
