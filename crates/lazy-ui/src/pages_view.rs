@@ -144,6 +144,12 @@ pub struct PagesView {
     showing_trash: bool,
     /// The library of the workspace's files is showing instead of the pages.
     showing_files: bool,
+    /// The name to look for among the files.
+    files_input: Entity<TextInput>,
+    files_epoch: u64,
+    files_toggle_focus: FocusHandle,
+    /// A file the person asked to remove and is being asked to confirm.
+    confirming_file: Option<AttachmentId>,
     /// A trashed page the person asked to remove for good and is being asked to confirm.
     confirming_purge: Option<PageId>,
     /// The words to search the workspace's pages for.
@@ -309,6 +315,23 @@ impl PagesView {
                 }
             },
         );
+        let files_input = cx.new(|cx| {
+            TextInput::new(
+                TextInputOptions::new("Search files by name")
+                    .accessible_label("Search files")
+                    .single_line(true),
+                cx,
+            )
+        });
+        let files_events = cx.subscribe_in(
+            &files_input,
+            window,
+            |this, _input, event: &TextInputEvent, _window, cx| {
+                if matches!(event, TextInputEvent::Changed) {
+                    this.files_changed(cx);
+                }
+            },
+        );
         let link_input = cx.new(|cx| {
             TextInput::new(
                 TextInputOptions::new("https://")
@@ -359,6 +382,10 @@ impl PagesView {
             link_cancel_focus: cx.focus_handle().tab_stop(true),
             showing_trash: false,
             showing_files: false,
+            files_input,
+            files_epoch: 0,
+            files_toggle_focus: cx.focus_handle().tab_stop(true),
+            confirming_file: None,
             confirming_purge: None,
             search_input,
             search_epoch: 0,
@@ -386,6 +413,7 @@ impl PagesView {
                 body_events,
                 notes_events,
                 search_events,
+                files_events,
                 link_events,
             ],
         }
@@ -1219,7 +1247,54 @@ impl PagesView {
         )
     }
 
+    /// The name being looked for changed: ask a moment after the last change.
+    fn files_changed(&mut self, cx: &mut Context<Self>) {
+        self.files_epoch += 1;
+        let epoch = self.files_epoch;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SEARCH_DELAY).await;
+            this.update(cx, |view, cx| {
+                if view.files_epoch == epoch {
+                    view.search_files(None, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Asks for the files named like the search box says, of the given kind (or the shown kind).
+    fn search_files(&mut self, kind: Option<lazy_protocol::PageFileKind>, cx: &mut Context<Self>) {
+        let query = self.files_input.read(cx).text().trim().to_owned();
+        let kind = kind.unwrap_or_else(|| {
+            self.model
+                .read(cx)
+                .core()
+                .page_files()
+                .map(|view| view.kind)
+                .unwrap_or_default()
+        });
+        self.dispatch(Input::SearchFiles { query, kind }, cx);
+    }
+
+    fn toggle_files(&mut self, cx: &mut Context<Self>) {
+        self.showing_trash = false;
+        self.confirming_file = None;
+        if self.showing_files {
+            self.showing_files = false;
+            self.dispatch(Input::CloseFiles, cx);
+        } else {
+            self.showing_files = true;
+            self.dispatch(Input::OpenFiles, cx);
+        }
+        cx.notify();
+    }
+
     fn toggle_trash(&mut self, cx: &mut Context<Self>) {
+        if self.showing_files {
+            self.showing_files = false;
+            self.dispatch(Input::CloseFiles, cx);
+        }
         self.showing_trash = !self.showing_trash;
         self.confirming_purge = None;
         if self.showing_trash
@@ -1435,10 +1510,24 @@ impl PagesView {
         let close_to = this.clone();
         let trash_to = this.clone();
         let showing_trash = self.showing_trash;
+        let showing_files = self.showing_files;
+        let files_to = this.clone();
         let header = self.header(
             theme,
             self.place(cx),
             vec![
+                form::button(
+                    theme,
+                    "pages-files-toggle",
+                    if showing_files { "Pages" } else { "Files" },
+                    ButtonKind::Secondary,
+                    true,
+                    &self.files_toggle_focus,
+                    move |_, cx| {
+                        files_to.update(cx, |view, cx| view.toggle_files(cx)).ok();
+                    },
+                )
+                .into_any_element(),
                 form::button(
                     theme,
                     "pages-trash-toggle",
@@ -1586,7 +1675,9 @@ impl PagesView {
         };
 
         let searching = self.model.read(cx).core().page_search().is_some();
-        let body = if searching {
+        let body = if showing_files {
+            self.files_body(theme, cx)
+        } else if searching {
             self.search_body(theme, cx)
         } else if showing_trash {
             self.trash_body(theme, writable, cx)
@@ -1600,7 +1691,11 @@ impl PagesView {
             .border_b_1()
             .border_color(colors.border)
             .debug_selector(|| "pages-search".into())
-            .child(self.search_input.clone());
+            .child(if showing_files {
+                self.files_input.clone()
+            } else {
+                self.search_input.clone()
+            });
         div()
             .size_full()
             .flex()
@@ -1923,6 +2018,263 @@ impl PagesView {
     }
 
     /// The channel's trash, with the days left and what can be done to each page.
+    /// The library: files on the pages of the workspace, with a name search and a kind filter.
+    fn files_body(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        use lazy_protocol::PageFileKind;
+        let colors = theme.colors;
+        let this = cx.entity().downgrade();
+        let Some(view) = self.model.read(cx).core().page_files().cloned() else {
+            return div()
+                .debug_selector(|| "pages-files-loading".into())
+                .p_4()
+                .text_color(colors.text_muted)
+                .child("Loading files…")
+                .into_any_element();
+        };
+        let mut kinds = div().flex().items_center().gap_2().px_3().py_2();
+        for (kind, label, id) in [
+            (PageFileKind::Any, "All", "pages-files-kind-any"),
+            (PageFileKind::Image, "Pictures", "pages-files-kind-image"),
+            (
+                PageFileKind::Document,
+                "Documents",
+                "pages-files-kind-document",
+            ),
+        ] {
+            let to = this.clone();
+            let focus = self.row_handle(
+                match kind {
+                    PageFileKind::Any => 0,
+                    PageFileKind::Image => 1,
+                    PageFileKind::Document => 2,
+                },
+                cx,
+            );
+            kinds = kinds.child(form::button(
+                theme,
+                id,
+                label,
+                if view.kind == kind {
+                    ButtonKind::Primary
+                } else {
+                    ButtonKind::Secondary
+                },
+                true,
+                &focus,
+                move |_, cx| {
+                    to.update(cx, |view, cx| view.search_files(Some(kind), cx))
+                        .ok();
+                },
+            ));
+        }
+        let content: AnyElement = if let NotesLoad::Failed(reason) = &view.load {
+            note_block(
+                theme,
+                "pages-files-failed",
+                Some("The files didn't load"),
+                states::sentence(reason),
+                None,
+            )
+        } else if view.load != NotesLoad::Ready {
+            div()
+                .debug_selector(|| "pages-files-loading".into())
+                .p_4()
+                .text_color(colors.text_muted)
+                .child("Loading files…")
+                .into_any_element()
+        } else if view.files.is_empty() {
+            note_block(
+                theme,
+                "pages-files-empty",
+                Some("No files"),
+                if view.query.is_empty() && view.kind == PageFileKind::Any {
+                    "Files you add to pages show up here.".to_owned()
+                } else {
+                    "No file matches.".to_owned()
+                },
+                None,
+            )
+        } else {
+            let mut list = div()
+                .id("pages-files-list")
+                .debug_selector(|| "pages-files-list".into())
+                .role(Role::List)
+                .aria_label("Files on pages")
+                .size_full()
+                .overflow_y_scroll()
+                .p_2()
+                .flex()
+                .flex_col()
+                .gap_1();
+            if let Some(reason) = &view.error {
+                list = list.child(
+                    div()
+                        .debug_selector(|| "pages-files-error".into())
+                        .px_3()
+                        .text_color(colors.danger)
+                        .child(states::sentence(reason)),
+                );
+            }
+            let mut slot = 3;
+            for (index, file) in view.files.iter().enumerate() {
+                let (go_to, save_to, delete_to) = (this.clone(), this.clone(), this.clone());
+                let attachment = file.attachment.clone();
+                let id = attachment.id;
+                let (conversation, page) = (file.conversation_id, file.page_id);
+                let confirming = self.confirming_file == Some(id);
+                let (a, b, c) = (
+                    self.row_handle(slot, cx),
+                    self.row_handle(slot + 1, cx),
+                    self.row_handle(slot + 2, cx),
+                );
+                slot += 3;
+                let mut actions = div().flex().items_center().gap_2();
+                if confirming {
+                    let no_to = this.clone();
+                    actions = actions
+                        .child(
+                            div()
+                                .debug_selector(move || format!("pages-file-confirm-{index}"))
+                                .text_color(colors.text)
+                                .child("Remove it from its page?"),
+                        )
+                        .child(form::button(
+                            theme,
+                            format!("pages-file-yes-{index}"),
+                            "Remove",
+                            ButtonKind::Danger,
+                            true,
+                            &a,
+                            move |_, cx| {
+                                delete_to
+                                    .update(cx, |view, cx| {
+                                        view.confirming_file = None;
+                                        view.dispatch(Input::DeletePageFile(id), cx);
+                                    })
+                                    .ok();
+                            },
+                        ))
+                        .child(form::button(
+                            theme,
+                            format!("pages-file-no-{index}"),
+                            "Keep",
+                            ButtonKind::Secondary,
+                            true,
+                            &b,
+                            move |_, cx| {
+                                no_to
+                                    .update(cx, |view, cx| {
+                                        view.confirming_file = None;
+                                        cx.notify();
+                                    })
+                                    .ok();
+                            },
+                        ));
+                } else {
+                    let ask_to = delete_to;
+                    actions = actions
+                        .child(form::button(
+                            theme,
+                            format!("pages-file-go-{index}"),
+                            "Go to page",
+                            ButtonKind::Secondary,
+                            true,
+                            &a,
+                            move |_, cx| {
+                                go_to
+                                    .update(cx, |view, cx| view.open_result(conversation, page, cx))
+                                    .ok();
+                            },
+                        ))
+                        .child(form::button(
+                            theme,
+                            format!("pages-file-save-{index}"),
+                            "Download",
+                            ButtonKind::Secondary,
+                            true,
+                            &b,
+                            move |_, cx| {
+                                let model = save_to.update(cx, |view, _| view.model.clone()).ok();
+                                if let Some(model) = model {
+                                    crate::downloads::start(
+                                        model,
+                                        attachment.clone(),
+                                        None,
+                                        |_, _| {},
+                                        cx,
+                                    );
+                                }
+                            },
+                        ))
+                        .child(form::button(
+                            theme,
+                            format!("pages-file-delete-{index}"),
+                            "Delete",
+                            ButtonKind::Secondary,
+                            true,
+                            &c,
+                            move |_, cx| {
+                                ask_to
+                                    .update(cx, |view, cx| {
+                                        view.confirming_file = Some(id);
+                                        cx.notify();
+                                    })
+                                    .ok();
+                            },
+                        ));
+                }
+                list = list.child(
+                    div()
+                        .id(("pages-file", index))
+                        .debug_selector(move || format!("pages-file-{index}"))
+                        .role(Role::ListItem)
+                        .aria_label(format!("{}, on {}", file.attachment.name, file.page_title))
+                        .w_full()
+                        .px_3()
+                        .py_2()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .rounded(theme.radii.medium)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(colors.text)
+                                        .child(file.attachment.name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(theme.type_scale.small)
+                                        .text_color(colors.text_muted)
+                                        .child(format!(
+                                            "{} · {}",
+                                            crate::attachments::format_size(file.attachment.size),
+                                            file.page_title
+                                        )),
+                                ),
+                        )
+                        .child(actions),
+                );
+            }
+            list.into_any_element()
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(kinds)
+            .child(div().flex_1().min_h_0().child(content))
+            .into_any_element()
+    }
+
     fn trash_body(&mut self, theme: &Theme, writable: bool, cx: &mut Context<Self>) -> AnyElement {
         let colors = theme.colors;
         let this = cx.entity().downgrade();

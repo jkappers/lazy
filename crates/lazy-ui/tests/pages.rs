@@ -2585,3 +2585,113 @@ fn a_picture_that_could_not_be_fetched_is_said_not_hidden(cx: &mut TestAppContex
     assert!(world.on_screen(cx, "page-picture-missing"));
     assert!(!world.on_screen(cx, "page-picture"));
 }
+
+// --- The library of files ----------------------------------------------------------------------
+
+fn page_file(world: &World, name: &str, media_type: &str) -> lazy_protocol::PageFile {
+    lazy_protocol::PageFile {
+        attachment: stored(lazy_domain::AttachmentId::generate(), name, media_type),
+        page_id: lazy_domain::PageId::generate(),
+        page_title: "Plans".into(),
+        conversation_id: world.general,
+        uploader_id: world.me.id,
+        created_at: at(1_000),
+    }
+}
+
+#[gpui::test]
+fn the_library_lists_files_filters_them_and_asks_before_removing(cx: &mut TestAppContext) {
+    let (world, cx) = start(cx, false);
+    world.reach(cx);
+    world.click(cx, "sidebar-pages");
+    world.take_effects();
+    world.click(cx, "pages-files-toggle");
+    let asked: Vec<_> = world
+        .take_effects()
+        .into_iter()
+        .filter(|e| matches!(e, Effect::LoadFiles { .. }))
+        .collect();
+    assert_eq!(asked.len(), 1, "opening the library asks for the files");
+    assert!(world.on_screen(cx, "pages-files-loading"));
+
+    let report = page_file(&world, "report.pdf", "application/pdf");
+    let chart = page_file(&world, "chart.png", "image/png");
+    world.dispatch(
+        cx,
+        Input::FilesLoaded {
+            workspace: world.workspace,
+            query: String::new(),
+            kind: lazy_protocol::PageFileKind::Any,
+            result: Ok(lazy_protocol::PageFileList {
+                files: vec![report.clone(), chart.clone()],
+            }),
+        },
+    );
+    assert!(world.on_screen(cx, "pages-file-0"));
+    assert!(world.on_screen(cx, "pages-file-1"));
+
+    // A kind button asks again for that kind.
+    world.take_effects();
+    world.click(cx, "pages-files-kind-image");
+    assert!(
+        world.take_effects().iter().any(|e| matches!(
+            e,
+            Effect::LoadFiles {
+                kind: lazy_protocol::PageFileKind::Image,
+                ..
+            }
+        )),
+        "the Pictures filter asks for pictures"
+    );
+
+    world.dispatch(
+        cx,
+        Input::FilesLoaded {
+            workspace: world.workspace,
+            query: String::new(),
+            kind: lazy_protocol::PageFileKind::Image,
+            result: Ok(lazy_protocol::PageFileList {
+                files: vec![report.clone(), chart.clone()],
+            }),
+        },
+    );
+
+    // Delete asks first; Keep puts it back; Remove sends the removal.
+    world.click(cx, "pages-file-delete-0");
+    assert!(world.on_screen(cx, "pages-file-confirm-0"));
+    world.click(cx, "pages-file-no-0");
+    assert!(!world.on_screen(cx, "pages-file-confirm-0"));
+    world.take_effects();
+    world.click(cx, "pages-file-delete-0");
+    world.click(cx, "pages-file-yes-0");
+    assert!(
+        world.take_effects().iter().any(|e| matches!(
+            e,
+            Effect::DeletePageFile { attachment } if *attachment == report.attachment.id
+        )),
+        "removal is sent only after the confirmation"
+    );
+
+    // The toggle goes back to the pages.
+    world.click(cx, "pages-files-toggle");
+    assert!(!world.on_screen(cx, "pages-files-list"));
+    assert!(world.on_screen(cx, "pages-new"));
+}
+
+#[gpui::test]
+fn a_library_that_failed_to_load_says_so(cx: &mut TestAppContext) {
+    let (world, cx) = start(cx, false);
+    world.reach(cx);
+    world.click(cx, "sidebar-pages");
+    world.click(cx, "pages-files-toggle");
+    world.dispatch(
+        cx,
+        Input::FilesLoaded {
+            workspace: world.workspace,
+            query: String::new(),
+            kind: lazy_protocol::PageFileKind::Any,
+            result: Err(lazy_client_core::RequestError::Unknown("offline".into())),
+        },
+    );
+    assert!(world.on_screen(cx, "pages-files-failed"));
+}
