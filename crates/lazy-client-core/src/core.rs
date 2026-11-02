@@ -42,6 +42,7 @@ mod mentions;
 mod messages;
 mod notify;
 mod onboarding;
+mod page_versions;
 mod pages;
 mod permalink;
 mod previews;
@@ -815,6 +816,22 @@ impl ClientCore {
             Input::ReloadPage => self.reload_page(&mut out),
             Input::TrashPage { page } => self.trash_page(page, &mut out),
             Input::PageTrashed { page, result } => self.page_trashed(page, result, &mut out),
+            Input::OpenVersions => self.open_versions(&mut out),
+            Input::CloseVersions => self.close_versions(&mut out),
+            Input::VersionsLoaded { page, result } => self.versions_loaded(page, result, &mut out),
+            Input::SelectVersion { version } => self.select_version(version, &mut out),
+            Input::ClearVersion => self.clear_version(&mut out),
+            Input::VersionLoaded {
+                page,
+                version,
+                result,
+            } => self.version_loaded(page, version, result, &mut out),
+            Input::RestoreVersion => self.restore_version(&mut out),
+            Input::VersionRestored {
+                page,
+                operation,
+                result,
+            } => self.version_restored(page, operation, result, &mut out),
             Input::LoadPreviews { message, revision } => {
                 self.load_previews(message, revision, &mut out)
             }

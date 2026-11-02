@@ -433,6 +433,36 @@ pub enum Input {
         page: lazy_domain::PageId,
         result: Result<lazy_protocol::Page, RequestError>,
     },
+    // ----- Page history (D42, task 8.4) -----
+    /// Show the open page's history and ask for its versions.
+    OpenVersions,
+    /// Hide the history.
+    CloseVersions,
+    /// The open page's versions arrived (or could not be read).
+    VersionsLoaded {
+        page: lazy_domain::PageId,
+        result: Result<lazy_protocol::PageVersionList, RequestError>,
+    },
+    /// Choose a version of the list to look at; asks for its text.
+    SelectVersion {
+        version: lazy_domain::PageVersionId,
+    },
+    /// Stop looking at a version and go back to the page as it is.
+    ClearVersion,
+    /// The text of a chosen version arrived (or could not be read).
+    VersionLoaded {
+        page: lazy_domain::PageId,
+        version: lazy_domain::PageVersionId,
+        result: Result<lazy_protocol::PageVersion, RequestError>,
+    },
+    /// Make the chosen version the page's current one. Refused while the page has unsaved edits.
+    RestoreVersion,
+    /// A restore was answered.
+    VersionRestored {
+        page: lazy_domain::PageId,
+        operation: OperationId,
+        result: Result<lazy_protocol::Page, RequestError>,
+    },
     /// Ask for the link previews of a message at this revision, if not asked yet (D41).
     LoadPreviews {
         message: MessageId,

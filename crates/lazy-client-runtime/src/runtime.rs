@@ -1764,6 +1764,59 @@ impl Inner {
                     inner.emit(Input::PageTrashed { page, result }).await;
                 });
             }
+            Effect::LoadVersions { page } => {
+                let inner = self.clone();
+                self.spawn(async move {
+                    let path = paths::page_versions(page);
+                    let result = inner
+                        .retry_read(|| inner.api.get::<lazy_protocol::PageVersionList>(&path))
+                        .await;
+                    inner.emit(Input::VersionsLoaded { page, result }).await;
+                });
+            }
+            Effect::LoadVersion { page, version } => {
+                let inner = self.clone();
+                self.spawn(async move {
+                    let path = paths::page_version(page, version);
+                    let result = inner
+                        .retry_read(|| inner.api.get::<lazy_protocol::PageVersionResponse>(&path))
+                        .await
+                        .map(|response| response.version);
+                    inner
+                        .emit(Input::VersionLoaded {
+                            page,
+                            version,
+                            result,
+                        })
+                        .await;
+                });
+            }
+            Effect::RestoreVersion {
+                page,
+                version,
+                request,
+            } => {
+                let inner = self.clone();
+                self.spawn(async move {
+                    // One attempt: the core repeats an unknown outcome with the same operation id.
+                    let operation = request.operation_id;
+                    let result = inner
+                        .api
+                        .post::<lazy_protocol::PageResponse, _>(
+                            &paths::page_version_restore(page, version),
+                            &request,
+                        )
+                        .await
+                        .map(|response| response.page);
+                    inner
+                        .emit(Input::VersionRestored {
+                            page,
+                            operation,
+                            result,
+                        })
+                        .await;
+                });
+            }
             Effect::LoadPreviews { message, revision } => {
                 let inner = self.clone();
                 self.spawn(async move {

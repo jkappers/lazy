@@ -362,6 +362,23 @@ pub enum Effect {
     TrashPage {
         page: lazy_domain::PageId,
     },
+    /// List a page's kept versions. Answered with `Input::VersionsLoaded`.
+    LoadVersions {
+        page: lazy_domain::PageId,
+    },
+    /// Fetch one kept version. Answered with `Input::VersionLoaded`.
+    LoadVersion {
+        page: lazy_domain::PageId,
+        version: lazy_domain::PageVersionId,
+    },
+    /// Make a kept version the page's current one. Answered with `Input::VersionRestored`
+    /// naming the request's operation. The core repeats it, with the same operation id, after an
+    /// unknown outcome.
+    RestoreVersion {
+        page: lazy_domain::PageId,
+        version: lazy_domain::PageVersionId,
+        request: lazy_protocol::RestorePageVersionRequest,
+    },
     /// Ask for a message's link previews. Answered with `Input::PreviewsLoaded`.
     LoadPreviews {
         message: MessageId,

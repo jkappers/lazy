@@ -345,6 +345,39 @@ impl fmt::Debug for Input {
                 .field("block", block)
                 .field("action_id", action_id)
                 .finish_non_exhaustive(),
+            Input::OpenVersions => f.write_str("OpenVersions"),
+            Input::CloseVersions => f.write_str("CloseVersions"),
+            Input::VersionsLoaded { page, result } => f
+                .debug_struct("VersionsLoaded")
+                .field("page", page)
+                .field("ok", &result.is_ok())
+                .finish(),
+            Input::SelectVersion { version } => f
+                .debug_struct("SelectVersion")
+                .field("version", version)
+                .finish(),
+            Input::ClearVersion => f.write_str("ClearVersion"),
+            Input::VersionLoaded {
+                page,
+                version,
+                result,
+            } => f
+                .debug_struct("VersionLoaded")
+                .field("page", page)
+                .field("version", version)
+                .field("ok", &result.is_ok())
+                .finish(),
+            Input::RestoreVersion => f.write_str("RestoreVersion"),
+            Input::VersionRestored {
+                page,
+                operation,
+                result,
+            } => f
+                .debug_struct("VersionRestored")
+                .field("page", page)
+                .field("operation", operation)
+                .field("ok", &result.is_ok())
+                .finish(),
             Input::LoadPages { conversation } => f
                 .debug_struct("LoadPages")
                 .field("conversation", conversation)

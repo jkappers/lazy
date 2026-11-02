@@ -157,6 +157,9 @@ pub enum Change {
     PagesChanged {
         conversation: ConversationId,
     },
+    /// `ClientCore::page_versions` changed: it opened, closed, arrived, or a version was chosen
+    /// or restored.
+    VersionsChanged,
     /// `ClientCore::open_page` changed: it opened, closed, arrived, was edited, or its save moved.
     OpenPageChanged,
     /// `ClientCore::link_previews` of this message arrived.

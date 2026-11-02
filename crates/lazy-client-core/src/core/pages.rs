@@ -17,10 +17,13 @@ use crate::pages::{OpenPage, PageListView, PageLoad, SaveInFlight, SaveState};
 #[derive(Debug, Default)]
 pub(super) struct PagesState {
     lists: HashMap<ConversationId, PageListView>,
-    open: Option<OpenPage>,
-    in_flight: Option<SaveInFlight>,
+    pub(super) open: Option<OpenPage>,
+    pub(super) in_flight: Option<SaveInFlight>,
     /// Creates on their way, by page id, with the number of times each was sent again.
     creating: HashMap<PageId, (ConversationId, CreatePageRequest, u32)>,
+    /// The history of the open page, while it is showing (task 8.4).
+    pub(super) versions: Option<crate::pages::VersionsView>,
+    pub(super) restoring: Option<crate::pages::RestoreInFlight>,
 }
 
 fn summary_of(page: &Page) -> PageSummary {
@@ -142,6 +145,7 @@ impl ClientCore {
             return;
         }
         self.pages.in_flight = None;
+        self.close_versions(out);
         self.pages.open = Some(OpenPage {
             id,
             load: PageLoad::Loading,
@@ -155,7 +159,7 @@ impl ClientCore {
     }
 
     /// Shows `page` as the open page, replacing whatever was open.
-    fn show_page(&mut self, page: Page, out: &mut Output) {
+    pub(super) fn show_page(&mut self, page: Page, out: &mut Output) {
         self.pages.in_flight = None;
         self.pages.open = Some(OpenPage {
             id: page.id,
@@ -199,6 +203,7 @@ impl ClientCore {
         let Some(open) = self.pages.open.take() else {
             return;
         };
+        self.close_versions(out);
         let sendable = self.pages.in_flight.is_none()
             && open.load == PageLoad::Ready
             && open.save != SaveState::Conflict
@@ -369,6 +374,7 @@ impl ClientCore {
                     // Gone, not closed: edits to a page in the trash are not sent.
                     self.pages.open = None;
                     self.pages.in_flight = None;
+                    self.close_versions(out);
                     out.changes.push(Change::OpenPageChanged);
                 }
                 out.changes.push(Change::PagesChanged { conversation });
@@ -383,7 +389,7 @@ impl ClientCore {
     }
 
     /// Records `page` in its channel's list, newest change first.
-    fn put_summary(&mut self, page: &Page) {
+    pub(super) fn put_summary(&mut self, page: &Page) {
         let view = self.pages.lists.entry(page.conversation_id).or_default();
         let summary = summary_of(page);
         match view

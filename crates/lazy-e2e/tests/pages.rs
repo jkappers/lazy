@@ -2,7 +2,7 @@
 
 mod support;
 
-use lazy_client_core::{Input, PageLoad, SaveState};
+use lazy_client_core::{Input, PageLoad, RestoreState, SaveState, VersionPreview, VersionsLoad};
 use lazy_client_runtime::MemoryStorage;
 use sqlx::PgPool;
 use support::{Client, World};
@@ -171,5 +171,97 @@ async fn a_trashed_page_leaves_the_list(pool: PgPool) {
                     .is_some_and(|view| view.pages.iter().all(|p| p.id != id))
         })
         .await;
+    alice.stop().await;
+}
+
+#[sqlx::test(migrations = "../lazy-server/migrations")]
+async fn an_earlier_version_can_be_looked_at_and_restored(pool: PgPool) {
+    let world = World::start(pool).await;
+    let dir = tempfile::tempdir().unwrap();
+    let alice = start(&world, dir.path(), "alice");
+    alice.register("alice").await;
+    let channel = alice.read(|core| core.selected_conversation().expect("a channel"));
+
+    alice.act(Input::CreatePage {
+        conversation: channel,
+        title: "History".into(),
+    });
+    alice
+        .wait_until("the page open", |core| core.open_page().is_some())
+        .await;
+    let id = alice.read(|core| core.open_page().unwrap().id);
+
+    let save = |text: &'static str| {
+        alice.act(Input::EditPage {
+            title: None,
+            body: Some(text.into()),
+        });
+        alice.act(Input::SavePage);
+    };
+    save("first words");
+    alice
+        .wait_until("the first save", |core| {
+            core.open_page()
+                .is_some_and(|open| !open.has_unsaved() && open.save == SaveState::Idle)
+        })
+        .await;
+    // Make the version just kept old enough that the next edit keeps another.
+    sqlx::query("UPDATE page_versions SET created_at = created_at - interval '10 minutes'")
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    save("second words");
+    alice
+        .wait_until("the second save", |core| {
+            core.open_page().is_some_and(|open| {
+                !open.has_unsaved()
+                    && open.save == SaveState::Idle
+                    && open.page.as_ref().is_some_and(|p| p.revision == 3)
+            })
+        })
+        .await;
+
+    alice.act(Input::OpenVersions);
+    alice
+        .wait_until("the history", |core| {
+            core.page_versions()
+                .is_some_and(|view| view.load == VersionsLoad::Ready && view.versions.len() == 2)
+        })
+        .await;
+    // Newest first: the page as it was before "second words" was "first words".
+    let newest = alice.read(|core| core.page_versions().unwrap().versions[0].id);
+    alice.act(Input::SelectVersion { version: newest });
+    alice
+        .wait_until("its text", |core| {
+            matches!(
+                &core.page_versions().unwrap().preview,
+                VersionPreview::Ready(version) if version.body == "first words"
+            )
+        })
+        .await;
+
+    alice.act(Input::RestoreVersion);
+    alice
+        .wait_until("the restore", |core| {
+            core.open_page().is_some_and(|open| {
+                open.body == "first words"
+                    && open.page.as_ref().is_some_and(|p| p.revision == 4)
+                    && !open.has_unsaved()
+            }) && core.page_versions().is_some_and(|view| {
+                view.restore == RestoreState::Idle
+                    && view.load == VersionsLoad::Ready
+                    && view.versions.len() == 3
+            })
+        })
+        .await;
+    // What the restore replaced is in the history, so it can be undone.
+    let kept = sqlx::query_scalar::<_, String>(
+        "SELECT body FROM page_versions WHERE page_id = $1 AND reason = 'pre_restore'",
+    )
+    .bind(id.as_uuid())
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(kept, "second words");
     alice.stop().await;
 }
