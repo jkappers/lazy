@@ -46,6 +46,8 @@ struct World {
     me: User,
     workspace: WorkspaceId,
     general: ConversationId,
+    /// A second channel the person is in, to move pages to.
+    design: ConversationId,
     /// Whether #general is archived, which leaves the person able to read but not write.
     archived: bool,
 }
@@ -77,6 +79,7 @@ fn start(cx: &mut TestAppContext, archived: bool) -> (World, &mut VisualTestCont
         me: person("myself", "Me Myself"),
         workspace: WorkspaceId::generate(),
         general: ConversationId::generate(),
+        design: ConversationId::generate(),
         archived,
     };
     (world, cx)
@@ -111,27 +114,52 @@ impl World {
                     settings: Default::default(),
                 },
                 role: WorkspaceRole::Member,
-                conversations: vec![Conversation {
-                    id: self.general,
-                    workspace_id: self.workspace,
-                    kind: ConversationKind::Channel,
-                    name: Some(ChannelName::parse("general").unwrap()),
-                    topic: None,
-                    description: None,
-                    visibility: ChannelVisibility::Public,
-                    archived: self.archived,
-                    is_default: true,
-                    created_by: None,
-                    participants: vec![],
-                    member_count: 1,
-                }],
-                user_state: vec![ConversationUserState {
-                    conversation_id: self.general,
-                    favorite: false,
-                    last_read: EventSeq::ZERO,
-                    unread_count: 0,
-                    mention_count: 0,
-                }],
+                conversations: vec![
+                    Conversation {
+                        id: self.general,
+                        workspace_id: self.workspace,
+                        kind: ConversationKind::Channel,
+                        name: Some(ChannelName::parse("general").unwrap()),
+                        topic: None,
+                        description: None,
+                        visibility: ChannelVisibility::Public,
+                        archived: self.archived,
+                        is_default: true,
+                        created_by: None,
+                        participants: vec![],
+                        member_count: 1,
+                    },
+                    Conversation {
+                        id: self.design,
+                        workspace_id: self.workspace,
+                        kind: ConversationKind::Channel,
+                        name: Some(ChannelName::parse("design").unwrap()),
+                        topic: None,
+                        description: None,
+                        visibility: ChannelVisibility::Public,
+                        archived: false,
+                        is_default: false,
+                        created_by: None,
+                        participants: vec![],
+                        member_count: 1,
+                    },
+                ],
+                user_state: vec![
+                    ConversationUserState {
+                        conversation_id: self.general,
+                        favorite: false,
+                        last_read: EventSeq::ZERO,
+                        unread_count: 0,
+                        mention_count: 0,
+                    },
+                    ConversationUserState {
+                        conversation_id: self.design,
+                        favorite: false,
+                        last_read: EventSeq::ZERO,
+                        unread_count: 0,
+                        mention_count: 0,
+                    },
+                ],
                 members: vec![self.me.clone()],
                 head: EventSeq::ZERO,
             }],
@@ -1364,4 +1392,307 @@ fn escape_closes_the_inbox_and_it_gives_way_to_other_views(cx: &mut TestAppConte
     world.click(cx, "sidebar-notes");
     assert!(world.on_screen(cx, "note-inbox"));
     assert!(!world.on_screen(cx, "pages-view"));
+}
+
+// --- Trash, search, and moving -----------------------------------------------------------------
+
+impl World {
+    fn trashed_page(&self, title: &str, days_ago: i64) -> Page {
+        let mut page = self.page(title, "words", 2);
+        page.trashed_at = Some(Timestamp::from_offset_date_time(
+            time::OffsetDateTime::now_utc() - time::Duration::days(days_ago),
+        ));
+        page
+    }
+}
+
+#[gpui::test]
+fn the_trash_lists_days_left_and_restores_or_removes_after_confirming(cx: &mut TestAppContext) {
+    let (world, cx) = start(cx, false);
+    world.reach(cx);
+    world.click(cx, "sidebar-pages");
+    world.dispatch(
+        cx,
+        Input::PagesLoaded {
+            conversation: world.general,
+            result: Ok(PageList { pages: vec![] }),
+        },
+    );
+    world.take_effects();
+
+    world.click(cx, "pages-trash-toggle");
+    assert!(world.take_effects().contains(&Effect::LoadTrash {
+        conversation: world.general
+    }));
+    assert!(world.on_screen(cx, "pages-trash-loading"));
+    let (old, recent) = (
+        world.trashed_page("Old plan", 28),
+        world.trashed_page("Recent plan", 1),
+    );
+    world.dispatch(
+        cx,
+        Input::TrashLoaded {
+            conversation: world.general,
+            result: Ok(PageList {
+                pages: vec![World::summary(&recent), World::summary(&old)],
+            }),
+        },
+    );
+    assert!(world.on_screen(cx, "pages-trash-row-0") && world.on_screen(cx, "pages-trash-row-1"));
+    assert!(world.on_screen(cx, "pages-days-left-0") && world.on_screen(cx, "pages-days-left-1"));
+
+    // Restore asks at once.
+    world.click(cx, "pages-restore-0");
+    assert_eq!(
+        world.take_effects(),
+        vec![Effect::RestorePage { page: recent.id }]
+    );
+    // Removing for good asks to confirm, and Keep sends nothing.
+    world.click(cx, "pages-purge-1");
+    assert!(world.on_screen(cx, "pages-purge-confirm-1"));
+    assert!(world.take_effects().is_empty());
+    world.click(cx, "pages-purge-no-1");
+    assert!(!world.on_screen(cx, "pages-purge-confirm-1"));
+    world.click(cx, "pages-purge-1");
+    world.click(cx, "pages-purge-yes-1");
+    assert_eq!(
+        world.take_effects(),
+        vec![Effect::PurgePage { page: old.id }]
+    );
+
+    // The trash empties, and the toggle goes back to the pages.
+    world.dispatch(
+        cx,
+        Input::PagePurged {
+            page: old.id,
+            result: Ok(()),
+        },
+    );
+    world.dispatch(
+        cx,
+        Input::PageRestored {
+            page: recent.id,
+            result: Ok(Page {
+                trashed_at: None,
+                ..recent.clone()
+            }),
+        },
+    );
+    assert!(world.on_screen(cx, "pages-trash-empty"));
+    world.click(cx, "pages-trash-toggle");
+    assert!(
+        world.on_screen(cx, "pages-row-0"),
+        "the restored page is back in the list"
+    );
+}
+
+#[gpui::test]
+fn the_search_asks_after_a_pause_shows_hits_and_opens_one(cx: &mut TestAppContext) {
+    use std::time::Duration;
+
+    let (world, cx) = start(cx, false);
+    world.reach(cx);
+    world.click(cx, "sidebar-pages");
+    world.dispatch(
+        cx,
+        Input::PagesLoaded {
+            conversation: world.general,
+            result: Ok(PageList { pages: vec![] }),
+        },
+    );
+    world.take_effects();
+
+    world.click(cx, "pages-search");
+    cx.simulate_input("lau");
+    cx.executor().advance_clock(Duration::from_millis(100));
+    cx.run_until_parked();
+    assert!(
+        world.take_effects().is_empty(),
+        "not yet: the person is still typing"
+    );
+    cx.simulate_input("n");
+    cx.executor().advance_clock(Duration::from_millis(100));
+    cx.run_until_parked();
+    assert!(world.take_effects().is_empty());
+    cx.executor().advance_clock(Duration::from_millis(200));
+    cx.run_until_parked();
+    assert_eq!(
+        world.take_effects(),
+        vec![Effect::SearchPages {
+            workspace: world.workspace,
+            text: "laun".into()
+        }]
+    );
+    assert!(world.on_screen(cx, "pages-search-loading"));
+
+    let here = world.page("Launch plan", "Steps for the rollout", 2);
+    let mut elsewhere = world.page("Launch notes", "Notes", 1);
+    elsewhere.conversation_id = world.design;
+    world.dispatch(
+        cx,
+        Input::PagesSearched {
+            workspace: world.workspace,
+            text: "laun".into(),
+            result: Ok(lazy_protocol::PageSearchResponse {
+                pages: vec![World::summary(&here), World::summary(&elsewhere)],
+            }),
+        },
+    );
+    assert!(world.on_screen(cx, "pages-hit-0") && world.on_screen(cx, "pages-hit-1"));
+    assert!(!world.on_screen(cx, "pages-hit-2"));
+
+    // A hit in this channel opens here.
+    world.click(cx, "pages-hit-0");
+    assert!(
+        world
+            .take_effects()
+            .contains(&Effect::LoadPage { page: here.id })
+    );
+    assert!(
+        !world.on_screen(cx, "pages-search-results"),
+        "the search ends"
+    );
+}
+
+#[gpui::test]
+fn a_hit_in_another_channel_goes_there_and_nothing_found_says_so(cx: &mut TestAppContext) {
+    use std::time::Duration;
+
+    let (world, cx) = start(cx, false);
+    world.reach(cx);
+    world.click(cx, "sidebar-pages");
+    world.take_effects();
+    world.click(cx, "pages-search");
+    cx.simulate_input("zebra");
+    cx.executor().advance_clock(Duration::from_millis(400));
+    cx.run_until_parked();
+    world.dispatch(
+        cx,
+        Input::PagesSearched {
+            workspace: world.workspace,
+            text: "zebra".into(),
+            result: Ok(lazy_protocol::PageSearchResponse { pages: vec![] }),
+        },
+    );
+    assert!(world.on_screen(cx, "pages-search-empty"));
+
+    // Clearing the text ends the search at once.
+    cx.simulate_keystrokes(&format!(
+        "{}-a backspace",
+        if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "ctrl"
+        }
+    ));
+    cx.run_until_parked();
+    assert!(!world.on_screen(cx, "pages-search-empty"));
+
+    // A hit in another channel selects that channel and opens the page there.
+    cx.simulate_input("launch");
+    cx.executor().advance_clock(Duration::from_millis(400));
+    cx.run_until_parked();
+    let mut elsewhere = world.page("Launch notes", "Notes", 1);
+    elsewhere.conversation_id = world.design;
+    world.dispatch(
+        cx,
+        Input::PagesSearched {
+            workspace: world.workspace,
+            text: "launch".into(),
+            result: Ok(lazy_protocol::PageSearchResponse {
+                pages: vec![World::summary(&elsewhere)],
+            }),
+        },
+    );
+    world.take_effects();
+    world.click(cx, "pages-hit-0");
+    assert_eq!(
+        world
+            .model
+            .read_with(cx, |m, _| m.core().selected_conversation()),
+        Some(world.design)
+    );
+    assert!(
+        world
+            .take_effects()
+            .contains(&Effect::LoadPage { page: elsewhere.id })
+    );
+    assert!(world.on_screen(cx, "pages-view"), "its pages are showing");
+}
+
+#[gpui::test]
+fn a_page_is_moved_to_another_channel_from_the_menu(cx: &mut TestAppContext) {
+    let (world, cx) = start(cx, false);
+    world.reach(cx);
+    let page = world.open_page(cx);
+    assert!(!world.on_screen(cx, "pages-move-menu"));
+    world.click(cx, "pages-move");
+    assert!(world.on_screen(cx, "pages-move-menu"));
+    // Only the other channel is offered.
+    assert!(world.on_screen(cx, "pages-move-to-0") && !world.on_screen(cx, "pages-move-to-1"));
+    world.take_effects();
+    world.click(cx, "pages-move-to-0");
+    let moves: Vec<_> = world
+        .take_effects()
+        .into_iter()
+        .filter_map(|e| match e {
+            Effect::MovePage { page, request } => Some((page, request)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(moves.len(), 1);
+    assert_eq!(moves[0].0, page.id);
+    assert_eq!(moves[0].1.conversation_id, world.design);
+    assert_eq!(moves[0].1.base_revision, 1);
+    assert!(!world.on_screen(cx, "pages-move-menu"), "the menu closes");
+
+    world.dispatch(
+        cx,
+        Input::PageMoved {
+            page: page.id,
+            operation: moves[0].1.operation_id,
+            result: Ok(Page {
+                conversation_id: world.design,
+                revision: 2,
+                ..page
+            }),
+        },
+    );
+    assert!(
+        world.on_screen(cx, "pages-body-input"),
+        "the page stays open"
+    );
+}
+
+#[gpui::test]
+fn a_move_waits_for_unsaved_edits_and_a_reader_has_no_move(cx: &mut TestAppContext) {
+    let (world, cx) = start(cx, false);
+    world.reach(cx);
+    let _page = world.open_page(cx);
+    world.click(cx, "pages-body-input");
+    cx.simulate_input("x");
+    world.click(cx, "pages-move");
+    world.take_effects();
+    world.click(cx, "pages-move-to-0");
+    assert!(
+        world
+            .take_effects()
+            .iter()
+            .all(|e| !matches!(e, Effect::MovePage { .. })),
+        "unsaved edits would be lost, so nothing is sent"
+    );
+    assert!(matches!(
+        world
+            .model
+            .read_with(cx, |m, _| m.core().page_move().clone()),
+        lazy_client_core::MoveState::Failed(_)
+    ));
+}
+
+#[gpui::test]
+fn a_reader_has_no_move_button(cx: &mut TestAppContext) {
+    let (world, cx) = start(cx, true);
+    world.reach(cx);
+    let _page = world.open_page(cx);
+    assert!(!world.on_screen(cx, "pages-move"));
 }

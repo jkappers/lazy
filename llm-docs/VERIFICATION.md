@@ -575,3 +575,9 @@ Built and checked on the Coolify host with a user-local Rust 1.99.0 toolchain an
 - *Failed, and fixed:* the end-to-end test first asked for the trash at the same moment as it trashed the page, so the list could arrive empty; it now waits for the trash to finish.
 - *Unverified:* the search typed live (how often to ask while someone types); the days left in the trash (shown by the view, not here).
 
+## The trash, moving, and searching pages, view (D42, 2026-11-02)
+
+- *Measured:* `lazy-ui/tests/pages.rs` passes 31 tests, 6 new: the Trash toggle asks for the channel's trash, shows each page with its days left, Restore asks at once, Delete forever asks to confirm and Keep sends nothing, the confirmed removal sends one request, and the emptied trash says so with the restored page back in the list; the search box asks 250 ms after the last keystroke (not while typing), shows a loading state and then a row per hit, a hit in this channel opens here and ends the search, nothing found says so, and clearing the text ends the search at once; a hit in another channel selects that channel, shows its pages, and asks for the page; Move lists only the other channels, sends one request naming the page, the chosen channel and the page's revision, closes the menu, and keeps the page open when answered; with unsaved edits a move sends nothing; a reader has no Move button.
+- *Failed, and fixed:* opening a page from another channel while the pages were already showing left the shell believing the pages were for the old channel, so it closed them as soon as the channel changed. It now records the new channel in that case.
+- *Unverified:* how these look (no screens, by decision); how the 30-day count reads near the boundary (it is whole days from the time trashed, in the person's clock); the search typed fast in a real window.
+

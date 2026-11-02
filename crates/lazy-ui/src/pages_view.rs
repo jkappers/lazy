@@ -20,8 +20,8 @@ use gpui::{
 use jiff::Zoned;
 use jiff::tz::TimeZone;
 use lazy_client_core::{
-    Change, ClientCore, Input, OpenPage, PageLoad, RestoreState, SaveState, VersionPreview,
-    VersionsLoad, VersionsView,
+    Change, ClientCore, Input, MoveState, NotesLoad, OpenPage, PageLoad, RestoreState, SaveState,
+    VersionPreview, VersionsLoad, VersionsView,
 };
 use lazy_domain::page_markdown::PageDocument;
 use lazy_domain::{ConversationId, PageId, PageVersionId};
@@ -38,6 +38,9 @@ use crate::text_input::{FormatMarkers, TextInput, TextInputEvent, TextInputOptio
 use crate::theme::Theme;
 use crate::time_fmt::{ago_label, clock_label, day_label, to_zoned};
 
+/// How long after the last change to the search text the search is asked for.
+pub const SEARCH_DELAY: Duration = Duration::from_millis(250);
+
 /// How long after the last edit the page is saved by itself.
 pub const AUTOSAVE_DELAY: Duration = Duration::from_millis(800);
 
@@ -46,6 +49,11 @@ pub const AUTOSAVE_DELAY: Duration = Duration::from_millis(800);
 pub enum PagesEvent {
     /// Escape or Close: leave the view and give the keyboard back.
     Close,
+    /// A search result in another channel: go there and open the page.
+    OpenElsewhere {
+        conversation: ConversationId,
+        page: PageId,
+    },
 }
 
 /// The words for where an open page's save has got to.
@@ -78,6 +86,20 @@ pub struct PagesView {
     /// The notes on the open page, as a panel beside it.
     notes_panel: Entity<PageNotesPanel>,
     notes_open: bool,
+    /// The channel's trash is showing instead of its pages.
+    showing_trash: bool,
+    /// A trashed page the person asked to remove for good and is being asked to confirm.
+    confirming_purge: Option<PageId>,
+    /// The words to search the workspace's pages for.
+    search_input: Entity<TextInput>,
+    /// Counts changes to the search text; a timer asks only if no later change has come.
+    search_epoch: u64,
+    /// The channels a page can be moved to are showing.
+    move_menu_open: bool,
+    trash_toggle_focus: FocusHandle,
+    move_focus: FocusHandle,
+    /// Tab stops of the buttons on rows, handed out in order on each draw.
+    row_focus: Vec<FocusHandle>,
     /// The person pressed Restore and is being asked to confirm.
     confirming_restore: bool,
     zone: TimeZone,
@@ -199,6 +221,23 @@ impl PagesView {
                 }
             },
         );
+        let search_input = cx.new(|cx| {
+            TextInput::new(
+                TextInputOptions::new("Search pages in this workspace")
+                    .accessible_label("Search pages")
+                    .single_line(true),
+                cx,
+            )
+        });
+        let search_events = cx.subscribe_in(
+            &search_input,
+            window,
+            |this, _input, event: &TextInputEvent, _window, cx| {
+                if matches!(event, TextInputEvent::Changed) {
+                    this.search_changed(cx);
+                }
+            },
+        );
         let notes_panel = cx.new(|cx| PageNotesPanel::new(model.clone(), window, cx));
         let notes_events = cx.subscribe_in(
             &notes_panel,
@@ -218,6 +257,14 @@ impl PagesView {
             version_doc: None,
             notes_panel,
             notes_open: false,
+            showing_trash: false,
+            confirming_purge: None,
+            search_input,
+            search_epoch: 0,
+            move_menu_open: false,
+            trash_toggle_focus: cx.focus_handle().tab_stop(true),
+            move_focus: cx.focus_handle().tab_stop(true),
+            row_focus: Vec::new(),
             confirming_restore: false,
             zone: TimeZone::system(),
             new_focus: cx.focus_handle().tab_stop(true),
@@ -232,7 +279,13 @@ impl PagesView {
             restore_focus: cx.focus_handle().tab_stop(true),
             cancel_focus: cx.focus_handle().tab_stop(true),
             version_back_focus: cx.focus_handle().tab_stop(true),
-            _subscriptions: vec![changes, title_events, body_events, notes_events],
+            _subscriptions: vec![
+                changes,
+                title_events,
+                body_events,
+                notes_events,
+                search_events,
+            ],
         }
     }
 
@@ -403,6 +456,67 @@ impl PagesView {
         );
     }
 
+    /// The search text changed: ask for the search a moment after the last change, or end it at
+    /// once when the text is gone.
+    fn search_changed(&mut self, cx: &mut Context<Self>) {
+        self.search_epoch += 1;
+        let epoch = self.search_epoch;
+        let text = self.search_input.read(cx).text().trim().to_owned();
+        if text.is_empty() {
+            self.dispatch(Input::ClearPageSearch, cx);
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SEARCH_DELAY).await;
+            this.update(cx, |view, cx| {
+                if view.search_epoch == epoch {
+                    view.dispatch(Input::SearchPages(text), cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn toggle_trash(&mut self, cx: &mut Context<Self>) {
+        self.showing_trash = !self.showing_trash;
+        self.confirming_purge = None;
+        if self.showing_trash
+            && let Some(conversation) = self.conversation
+        {
+            self.dispatch(Input::LoadTrash { conversation }, cx);
+        }
+        cx.notify();
+    }
+
+    /// Opens a search result: here if it is in this channel, else in its own.
+    fn open_result(&mut self, conversation: ConversationId, page: PageId, cx: &mut Context<Self>) {
+        self.search_input.update(cx, |input, cx| input.clear(cx));
+        self.dispatch(Input::ClearPageSearch, cx);
+        if Some(conversation) == self.conversation {
+            self.open(page, cx);
+        } else {
+            cx.emit(PagesEvent::OpenElsewhere { conversation, page });
+        }
+    }
+
+    fn row_handle(&mut self, n: usize, cx: &mut Context<Self>) -> FocusHandle {
+        while self.row_focus.len() <= n {
+            self.row_focus.push(cx.focus_handle().tab_stop(true));
+        }
+        self.row_focus[n].clone()
+    }
+
+    fn toggle_move_menu(&mut self, cx: &mut Context<Self>) {
+        self.move_menu_open = !self.move_menu_open;
+        cx.notify();
+    }
+
+    fn move_to(&mut self, to: ConversationId, cx: &mut Context<Self>) {
+        self.move_menu_open = false;
+        self.dispatch(Input::MovePage { to }, cx);
+    }
+
     fn toggle_notes(&mut self, cx: &mut Context<Self>) {
         self.notes_open = !self.notes_open;
         if self.notes_open && self.model.read(cx).core().page_versions().is_some() {
@@ -553,10 +667,24 @@ impl PagesView {
 
         let new_to = this.clone();
         let close_to = this.clone();
+        let trash_to = this.clone();
+        let showing_trash = self.showing_trash;
         let header = self.header(
             theme,
             self.place(cx),
             vec![
+                form::button(
+                    theme,
+                    "pages-trash-toggle",
+                    if showing_trash { "Pages" } else { "Trash" },
+                    ButtonKind::Secondary,
+                    true,
+                    &self.trash_toggle_focus,
+                    move |_, cx| {
+                        trash_to.update(cx, |view, cx| view.toggle_trash(cx)).ok();
+                    },
+                )
+                .into_any_element(),
                 form::button(
                     theme,
                     "pages-new",
@@ -691,13 +819,334 @@ impl PagesView {
                 .into_any_element()
         };
 
+        let searching = self.model.read(cx).core().page_search().is_some();
+        let body = if searching {
+            self.search_body(theme, cx)
+        } else if showing_trash {
+            self.trash_body(theme, writable, cx)
+        } else {
+            body
+        };
+        let search_row = div()
+            .flex_none()
+            .px_4()
+            .py_2()
+            .border_b_1()
+            .border_color(colors.border)
+            .debug_selector(|| "pages-search".into())
+            .child(self.search_input.clone());
         div()
             .size_full()
             .flex()
             .flex_col()
             .child(header)
+            .child(search_row)
             .child(div().flex_1().min_h_0().child(body))
             .into_any_element()
+    }
+
+    /// What the workspace search found.
+    fn search_body(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let colors = theme.colors;
+        let this = cx.entity().downgrade();
+        let Some(view) = self.model.read(cx).core().page_search().cloned() else {
+            return div().into_any_element();
+        };
+        let now = Zoned::now();
+        let mut list = div()
+            .id("pages-search-results")
+            .debug_selector(|| "pages-search-results".into())
+            .role(Role::List)
+            .aria_label("Search results")
+            .size_full()
+            .overflow_y_scroll()
+            .p_2();
+        match &view.load {
+            NotesLoad::Failed(reason) => {
+                list = list.child(
+                    div()
+                        .debug_selector(|| "pages-search-failed".into())
+                        .p_2()
+                        .text_color(colors.danger)
+                        .child(format!("The search failed. {}", states::sentence(reason))),
+                );
+            }
+            NotesLoad::Loading if view.results.is_empty() => {
+                list = list.child(
+                    div()
+                        .debug_selector(|| "pages-search-loading".into())
+                        .p_2()
+                        .text_color(colors.text_muted)
+                        .child("Searching…"),
+                );
+            }
+            NotesLoad::Ready if view.results.is_empty() => {
+                list = list.child(
+                    div()
+                        .debug_selector(|| "pages-search-empty".into())
+                        .p_2()
+                        .text_color(colors.text_muted)
+                        .child("No pages found."),
+                );
+            }
+            _ => {
+                for (index, hit) in view.results.iter().enumerate() {
+                    let (conversation, id) = (hit.conversation_id, hit.id);
+                    let to = this.clone();
+                    let place = {
+                        let core = self.model.read(cx).core();
+                        core.conversation(conversation).map_or_else(
+                            || "another channel".to_owned(),
+                            |c| crate::saved_view::place_label(core, c),
+                        )
+                    };
+                    let updated = ago_label(&to_zoned(hit.updated_at, &self.zone), &now);
+                    list = list.child(
+                        div()
+                            .id(("pages-hit", index))
+                            .debug_selector(move || format!("pages-hit-{index}"))
+                            .role(Role::ListItem)
+                            .aria_label(format!("{} in {place}. {}", hit.title, hit.excerpt))
+                            .w_full()
+                            .px_3()
+                            .py_2()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .rounded(theme.radii.medium)
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(colors.surface_hover))
+                            .on_click(move |_, _, cx| {
+                                to.update(cx, |view, cx| view.open_result(conversation, id, cx))
+                                    .ok();
+                            })
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(colors.text)
+                                            .child(hit.title.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .text_size(theme.type_scale.small)
+                                            .text_color(colors.text_muted)
+                                            .child(format!("{place} · {updated}")),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(theme.type_scale.small)
+                                    .text_color(colors.text_muted)
+                                    .child(hit.excerpt.lines().next().unwrap_or("").to_owned()),
+                            ),
+                    );
+                }
+            }
+        }
+        list.into_any_element()
+    }
+
+    /// The channel's trash, with the days left and what can be done to each page.
+    fn trash_body(&mut self, theme: &Theme, writable: bool, cx: &mut Context<Self>) -> AnyElement {
+        let colors = theme.colors;
+        let this = cx.entity().downgrade();
+        let (pages, loaded, error): (Vec<PageSummary>, bool, Option<String>) = self
+            .conversation
+            .and_then(|id| self.model.read(cx).core().page_list(id))
+            .map(|view| (view.trash.clone(), view.trash_loaded, view.error.clone()))
+            .unwrap_or_default();
+        if !loaded {
+            return div()
+                .debug_selector(|| "pages-trash-loading".into())
+                .p_4()
+                .text_color(colors.text_muted)
+                .child(match error {
+                    Some(reason) => format!("The trash didn't load. {}", states::sentence(&reason)),
+                    None => "Loading the trash…".to_owned(),
+                })
+                .into_any_element();
+        }
+        if pages.is_empty() {
+            return note_block(
+                theme,
+                "pages-trash-empty",
+                Some("The trash is empty"),
+                format!(
+                    "Pages you move to the trash stay here for {} days.",
+                    lazy_domain::page::TRASH_RETENTION_DAYS
+                ),
+                None,
+            );
+        }
+        let now = Zoned::now();
+        let mut list = div()
+            .id("pages-trash-list")
+            .debug_selector(|| "pages-trash-list".into())
+            .role(Role::List)
+            .aria_label("Pages in the trash")
+            .size_full()
+            .overflow_y_scroll()
+            .p_2()
+            .flex()
+            .flex_col()
+            .gap_1();
+        if let Some(reason) = &error {
+            list = list.child(
+                div()
+                    .debug_selector(|| "pages-trash-error".into())
+                    .px_3()
+                    .text_color(colors.danger)
+                    .child(states::sentence(reason)),
+            );
+        }
+        let mut slot = 0;
+        for (index, page) in pages.iter().enumerate() {
+            let id = page.id;
+            let left = page.trashed_at.map_or(0, |at| {
+                let days = (now.timestamp().as_second()
+                    - to_zoned(at, &self.zone).timestamp().as_second())
+                    / 86_400;
+                (lazy_domain::page::TRASH_RETENTION_DAYS - days).max(0)
+            });
+            let confirming = self.confirming_purge == Some(id);
+            let mut actions = div().flex().items_center().gap_2();
+            if writable {
+                if confirming {
+                    let (yes_to, no_to) = (this.clone(), this.clone());
+                    let (yes_focus, no_focus) =
+                        (self.row_handle(slot, cx), self.row_handle(slot + 1, cx));
+                    slot += 2;
+                    actions = actions
+                        .child(
+                            div()
+                                .debug_selector(move || format!("pages-purge-confirm-{index}"))
+                                .text_color(colors.text)
+                                .child("Delete it for good? This cannot be undone."),
+                        )
+                        .child(form::button(
+                            theme,
+                            format!("pages-purge-yes-{index}"),
+                            "Delete",
+                            ButtonKind::Danger,
+                            true,
+                            &yes_focus,
+                            move |_, cx| {
+                                yes_to
+                                    .update(cx, |view, cx| {
+                                        view.confirming_purge = None;
+                                        view.dispatch(Input::PurgePage { page: id }, cx);
+                                    })
+                                    .ok();
+                            },
+                        ))
+                        .child(form::button(
+                            theme,
+                            format!("pages-purge-no-{index}"),
+                            "Keep",
+                            ButtonKind::Secondary,
+                            true,
+                            &no_focus,
+                            move |_, cx| {
+                                no_to
+                                    .update(cx, |view, cx| {
+                                        view.confirming_purge = None;
+                                        cx.notify();
+                                    })
+                                    .ok();
+                            },
+                        ));
+                } else {
+                    let (restore_to, purge_to) = (this.clone(), this.clone());
+                    let (restore_focus, purge_focus) =
+                        (self.row_handle(slot, cx), self.row_handle(slot + 1, cx));
+                    slot += 2;
+                    actions = actions
+                        .child(form::button(
+                            theme,
+                            format!("pages-restore-{index}"),
+                            "Restore",
+                            ButtonKind::Primary,
+                            true,
+                            &restore_focus,
+                            move |_, cx| {
+                                restore_to
+                                    .update(cx, |view, cx| {
+                                        view.dispatch(Input::RestorePage { page: id }, cx)
+                                    })
+                                    .ok();
+                            },
+                        ))
+                        .child(form::button(
+                            theme,
+                            format!("pages-purge-{index}"),
+                            "Delete forever",
+                            ButtonKind::Secondary,
+                            true,
+                            &purge_focus,
+                            move |_, cx| {
+                                purge_to
+                                    .update(cx, |view, cx| {
+                                        view.confirming_purge = Some(id);
+                                        cx.notify();
+                                    })
+                                    .ok();
+                            },
+                        ));
+                }
+            }
+            list = list.child(
+                div()
+                    .id(("pages-trash-row", index))
+                    .debug_selector(move || format!("pages-trash-row-{index}"))
+                    .role(Role::ListItem)
+                    .aria_label(format!("{}, {left} days left", page.title))
+                    .px_3()
+                    .py_2()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .rounded(theme.radii.medium)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(colors.text)
+                                    .child(page.title.clone()),
+                            )
+                            .child(
+                                div()
+                                    .debug_selector(move || format!("pages-days-left-{index}"))
+                                    .flex_none()
+                                    .text_size(theme.type_scale.small)
+                                    .text_color(colors.text_muted)
+                                    .child(match left {
+                                        0 => "Removed soon".to_owned(),
+                                        1 => "1 day left".to_owned(),
+                                        n => format!("{n} days left"),
+                                    }),
+                            ),
+                    )
+                    .child(actions),
+            );
+        }
+        list.into_any_element()
     }
 
     fn editor(&mut self, theme: &Theme, open: OpenPage, cx: &mut Context<Self>) -> AnyElement {
@@ -707,10 +1156,15 @@ impl PagesView {
         let ready = open.load == PageLoad::Ready;
         let trashed = open.page.as_ref().is_some_and(|p| p.trashed_at.is_some());
         let writable = self.can_write(cx) && ready && !trashed;
+        let move_state = self.model.read(cx).core().page_move().clone();
         let status = match &open.load {
             PageLoad::Loading => "Loading…".to_owned(),
             PageLoad::Failed(reason) => format!("Couldn't open. {}", states::sentence(reason)),
-            PageLoad::Ready => save_status(&open),
+            PageLoad::Ready => match &move_state {
+                MoveState::Moving => "Moving…".to_owned(),
+                MoveState::Failed(reason) => states::sentence(reason),
+                MoveState::Idle => save_status(&open),
+            },
         };
         let conflict = open.save == SaveState::Conflict;
         let can_save = writable
@@ -725,6 +1179,7 @@ impl PagesView {
             this.clone(),
         );
         let history_open = self.model.read(cx).core().page_versions().is_some();
+        let move_to_menu = this.clone();
         let notes_to = this.clone();
         let open_notes = self.model.read(cx).core().page_notes().map_or(0, |view| {
             view.notes
@@ -802,6 +1257,22 @@ impl PagesView {
             );
         }
         if writable {
+            right.push(
+                form::button(
+                    theme,
+                    "pages-move",
+                    "Move",
+                    ButtonKind::Secondary,
+                    !matches!(move_state, MoveState::Moving),
+                    &self.move_focus,
+                    move |_, cx| {
+                        move_to_menu
+                            .update(cx, |view, cx| view.toggle_move_menu(cx))
+                            .ok();
+                    },
+                )
+                .into_any_element(),
+            );
             right.push(
                 form::button(
                     theme,
@@ -972,6 +1443,73 @@ impl PagesView {
                 .text_color(colors.text_muted)
                 .child("Loading…")
                 .into_any_element()
+        };
+        let content = if self.move_menu_open && writable {
+            let current = open.page.as_ref().map(|page| page.conversation_id);
+            let channels: Vec<(ConversationId, String)> = {
+                let core = self.model.read(cx).core();
+                core.conversations()
+                    .iter()
+                    .filter(|c| {
+                        c.kind == lazy_domain::ConversationKind::Channel
+                            && !c.archived
+                            && Some(c.id) != current
+                    })
+                    .map(|c| (c.id, crate::saved_view::place_label(core, c)))
+                    .collect()
+            };
+            let this = cx.entity().downgrade();
+            let mut bar = div()
+                .debug_selector(|| "pages-move-menu".into())
+                .flex_none()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .px_4()
+                .py_2()
+                .border_b_1()
+                .border_color(colors.border)
+                .child(div().text_color(colors.text_muted).child("Move to"));
+            if channels.is_empty() {
+                bar = bar.child(
+                    div()
+                        .debug_selector(|| "pages-move-none".into())
+                        .text_color(colors.text_muted)
+                        .child("There is no other channel to move it to."),
+                );
+            }
+            for (index, (id, name)) in channels.into_iter().enumerate() {
+                let to = this.clone();
+                bar = bar.child(
+                    div()
+                        .id(("pages-move-to", index))
+                        .debug_selector(move || format!("pages-move-to-{index}"))
+                        .role(Role::Button)
+                        .aria_label(format!("Move to {name}"))
+                        .px_2()
+                        .py_0p5()
+                        .rounded(theme.radii.small)
+                        .border_1()
+                        .border_color(colors.border_strong)
+                        .text_color(colors.text)
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(colors.surface_hover))
+                        .on_click(move |_, _, cx| {
+                            to.update(cx, |view, cx| view.move_to(id, cx)).ok();
+                        })
+                        .child(name),
+                );
+            }
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(bar)
+                .child(div().flex_1().min_h_0().child(content))
+                .into_any_element()
+        } else {
+            content
         };
         let versions = self.model.read(cx).core().page_versions().cloned();
         let content = match versions {

@@ -328,6 +328,9 @@ impl ShellView {
             window,
             |this, _pages, event: &PagesEvent, window, cx| match event {
                 PagesEvent::Close => this.close_pages(true, window, cx),
+                PagesEvent::OpenElsewhere { conversation, page } => {
+                    this.open_page_from_notes(*conversation, *page, window, cx)
+                }
             },
         ));
         subscriptions.push(cx.subscribe_in(
@@ -921,6 +924,9 @@ impl ShellView {
             return;
         };
         if self.model.read(cx).pages_open() {
+            // Already showing pages, now maybe another channel's: the view follows it, and the
+            // channel it stays open for is the new one.
+            self.pages_selected_at_open = Some(conversation);
             self.pages
                 .update(cx, |pages, cx| pages.reset(conversation, window, cx));
             return;
