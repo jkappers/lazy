@@ -32,18 +32,19 @@ use lazy_protocol::{
     CreatedInvitation, CreatedWebhook, CustomEmojiResponse, EditMessageRequest, ErrorCode,
     GroupResponse, GroupsResponse, HealthResponse, HistoryPage, HistoryQuery, InboxPage,
     InboxQuery, InboxReadResponse, IncomingWebhookResponse, InvitationList, InvitationResponse,
-    LoginRequest, MarkReadRequest, MarkThreadReadRequest, MessageResponse,
+    LoginRequest, MarkReadRequest, MarkThreadReadRequest, MessageResponse, MovePageRequest,
     NotificationSettingsResponse, OpenConversationRequest, OperationStatus, PROTOCOL_VERSION,
     PageList, PageListQuery, PageNoteInbox, PageNoteInboxQuery, PageNoteList, PageNoteResponse,
-    PageResponse, PageVersionList, PageVersionResponse, PeoplePage, PeopleQuery, PersonResponse,
-    RegisterRequest, RenameEmojiRequest, RestorePageVersionRequest, SavedPage, SavedQuery,
-    SavedResponse, SearchParams, SearchResponse, SendMessageRequest, SendMessageResponse,
-    SessionResponse, SetConversationNotificationPrefsRequest, SetDeactivatedRequest,
-    SetFavoriteRequest, SetReactionRequest, SetRoleRequest, SetSavedRequest, SetStatusRequest,
-    SetThreadFollowRequest, StatusResponse, ThreadStateResponse, UpdateConversationRequest,
-    UpdateGroupRequest, UpdatePageNoteRequest, UpdatePageRequest, UpdateWorkspaceRequest,
-    UserStateResponse, WebhookDeliveriesResponse, WebhookDeliveryOutcome, WebhooksResponse,
-    WorkspaceResponse, WorkspaceWebhooksResponse,
+    PageResponse, PageSearchQuery, PageSearchResponse, PageVersionList, PageVersionResponse,
+    PeoplePage, PeopleQuery, PersonResponse, RegisterRequest, RenameEmojiRequest,
+    RestorePageVersionRequest, SavedPage, SavedQuery, SavedResponse, SearchParams, SearchResponse,
+    SendMessageRequest, SendMessageResponse, SessionResponse,
+    SetConversationNotificationPrefsRequest, SetDeactivatedRequest, SetFavoriteRequest,
+    SetReactionRequest, SetRoleRequest, SetSavedRequest, SetStatusRequest, SetThreadFollowRequest,
+    StatusResponse, ThreadStateResponse, UpdateConversationRequest, UpdateGroupRequest,
+    UpdatePageNoteRequest, UpdatePageRequest, UpdateWorkspaceRequest, UserStateResponse,
+    WebhookDeliveriesResponse, WebhookDeliveryOutcome, WebhooksResponse, WorkspaceResponse,
+    WorkspaceWebhooksResponse,
 };
 use serde::de::DeserializeOwned;
 use tower_http::timeout::TimeoutLayer;
@@ -120,6 +121,8 @@ pub fn router(state: AppState) -> Router {
         )
         .route(paths::PAGE_RESTORE_ROUTE, post(restore_page))
         .route(paths::PAGE_PURGE_ROUTE, delete(purge_page))
+        .route(paths::PAGE_MOVE_ROUTE, post(move_page))
+        .route(paths::WORKSPACE_PAGE_SEARCH_ROUTE, get(search_pages))
         .route(
             paths::PAGE_NOTES_ROUTE,
             get(list_page_notes).post(create_page_note),
@@ -1611,6 +1614,27 @@ async fn restore_page_version(
     let page = pages::restore_version(&state.pool, principal.user_id, page_id, version_id, request)
         .await?;
     Ok(Json(PageResponse { page }))
+}
+
+async fn move_page(
+    State(state): State<AppState>,
+    Auth(principal): Auth,
+    ApiPath(page_id): ApiPath<PageId>,
+    ApiJson(request): ApiJson<MovePageRequest>,
+) -> Result<Json<PageResponse>, AppError> {
+    let page = pages::move_page(&state.pool, principal.user_id, page_id, request).await?;
+    Ok(Json(PageResponse { page }))
+}
+
+async fn search_pages(
+    State(state): State<AppState>,
+    Auth(principal): Auth,
+    ApiPath(workspace_id): ApiPath<WorkspaceId>,
+    ApiQuery(query): ApiQuery<PageSearchQuery>,
+) -> Result<Json<PageSearchResponse>, AppError> {
+    pages::search_pages(&state.pool, principal.user_id, workspace_id, &query)
+        .await
+        .map(Json)
 }
 
 async fn purge_page(

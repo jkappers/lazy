@@ -585,7 +585,10 @@ Goal: long-form markdown documents that live in a channel, with a rich editor, a
   - [ ] UI: add a note from the selection (Cmd/Ctrl+Alt+M), highlights where a note's quote is found, a notes panel with a count, and the inbox view with a badge
   - [ ] Tell an assignee they were given a note (the notification pipeline)
 - [ ] 8.6 Files: page uploads, inline images and files, and the files library
-- [ ] 8.7 Trash, move, and search: trash view, move between channels, title search and quick switcher
+- [ ] 8.7 Trash, move, and search
+  - [X] Server: move a page to another channel (checked like a save, needs both channels), and a workspace search over titles and bodies (migration 0029)
+  - [ ] Client core and runtime: the trash list, restore and purge, move, and search
+  - [ ] UI: a trash view with days left, Move to a channel, and a search field over the workspace's pages
 - [ ] 8.8 Audit and API: audit log, bot scopes, and MCP
 - [ ] 8.9 Phase gate
   - [ ] Two-client verification of saves, conflicts, and notes

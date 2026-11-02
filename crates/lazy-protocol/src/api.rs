@@ -48,6 +48,10 @@ pub mod paths {
     pub const PAGE_RESTORE_ROUTE: &str = "/v1/pages/{page_id}/restore";
     /// `DELETE` removes a trashed page for good.
     pub const PAGE_PURGE_ROUTE: &str = "/v1/pages/{page_id}/purge";
+    /// `POST` moves a page to another channel (D42).
+    pub const PAGE_MOVE_ROUTE: &str = "/v1/pages/{page_id}/move";
+    /// `GET` searches the pages of a workspace.
+    pub const WORKSPACE_PAGE_SEARCH_ROUTE: &str = "/v1/workspaces/{workspace_id}/page-search";
     /// `GET` lists a page's notes, `POST` makes one (D42).
     pub const PAGE_NOTES_ROUTE: &str = "/v1/pages/{page_id}/notes";
     /// `PATCH` changes a note's words or assignee, `DELETE` removes it.
@@ -496,6 +500,14 @@ pub mod paths {
 
     pub fn page_restore(page_id: PageId) -> String {
         format!("/v1/pages/{page_id}/restore")
+    }
+
+    pub fn page_move(page_id: PageId) -> String {
+        format!("/v1/pages/{page_id}/move")
+    }
+
+    pub fn workspace_page_search(workspace_id: WorkspaceId) -> String {
+        format!("/v1/workspaces/{workspace_id}/page-search")
     }
 
     pub fn page_notes(page_id: PageId) -> String {
@@ -2372,6 +2384,40 @@ pub struct PageVersionResponse {
 pub struct RestorePageVersionRequest {
     pub operation_id: OperationId,
     pub base_revision: u32,
+}
+
+/// `POST /v1/pages/{id}/move`: put a page in another channel of the workspace.
+///
+/// Needs what editing the page needs in both channels (the person can post in each, and neither
+/// is archived). Like a save it names `base_revision` and carries an operation id: a different
+/// current revision is `stale_revision`, and a repeat of the page's latest operation changes
+/// nothing. Moving a page to the channel it is in makes no revision. The page's notes and
+/// versions go with it; a person who cannot read the new channel stops seeing the page and the
+/// notes on it. A page in the trash is `forbidden`. The answer is the page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MovePageRequest {
+    pub operation_id: OperationId,
+    pub base_revision: u32,
+    pub conversation_id: ConversationId,
+}
+
+/// Query string of `GET /v1/workspaces/{id}/page-search`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageSearchQuery {
+    /// What to look for in titles and bodies. Blank finds nothing.
+    #[serde(default)]
+    pub q: String,
+    /// How many pages at most; the server applies a default (25) and a maximum (50).
+    #[serde(default)]
+    pub limit: Option<u32>,
+}
+
+/// `GET /v1/workspaces/{id}/page-search`: pages whose title contains the text, or whose title or
+/// body has its words, most relevant first (a title match before a body match, then the most
+/// recently changed). Only pages in channels the caller can read, and not in the trash.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageSearchResponse {
+    pub pages: Vec<PageSummary>,
 }
 
 /// An answer to a note.

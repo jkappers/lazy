@@ -11,7 +11,8 @@ use lazy_domain::{
 use lazy_protocol::api::paths;
 use lazy_protocol::{
     ErrorCode, Page, PageList, PageNote, PageNoteInbox, PageNoteList, PageNoteResponse,
-    PageResponse, PageVersion, PageVersionList, PageVersionReason, PageVersionResponse,
+    PageResponse, PageSearchResponse, PageVersion, PageVersionList, PageVersionReason,
+    PageVersionResponse,
 };
 use serde_json::json;
 use sqlx::PgPool;
@@ -1566,5 +1567,289 @@ async fn removing_a_page_for_good_removes_its_notes(pool: PgPool) {
     .await
     .unwrap();
     assert_eq!(rows, 0);
+    app.server.shutdown().await.unwrap();
+}
+
+// --- Moving and searching ----------------------------------------------------------------------
+
+impl App {
+    async fn pg_move_raw(
+        &self,
+        who: &Account,
+        page: PageId,
+        to: ConversationId,
+        operation: OperationId,
+        base_revision: u32,
+    ) -> reqwest::Response {
+        self.call(
+            reqwest::Method::POST,
+            &paths::page_move(page),
+            who,
+            Some(json!({
+                "operation_id": operation, "base_revision": base_revision, "conversation_id": to,
+            })),
+        )
+        .await
+    }
+
+    async fn pg_search(&self, who: &Account, q: &str) -> Vec<lazy_protocol::PageSummary> {
+        let response = self
+            .call(
+                reqwest::Method::GET,
+                &format!(
+                    "{}?q={}",
+                    paths::workspace_page_search(self.workspace_id),
+                    q.replace('%', "%25")
+                        .replace(' ', "%20")
+                        .replace('_', "%5F")
+                ),
+                who,
+                None,
+            )
+            .await;
+        assert!(
+            response.status().is_success(),
+            "search: {}",
+            response.status()
+        );
+        response
+            .json::<PageSearchResponse>()
+            .await
+            .expect("json")
+            .pages
+    }
+}
+
+#[sqlx::test]
+async fn a_page_moves_to_another_channel_with_its_notes_and_history(pool: PgPool) {
+    let app = App::start(pool).await;
+    let owner = app.register("owner").await;
+    let alice = app.register("alice").await;
+    let design = app.create_channel(&owner, "design", "public").await;
+    app.add_to_conversation(design.id, &alice).await;
+    let page = app
+        .create_page(&alice, app.general, "Plan", "Ship it")
+        .await;
+    let edited = app
+        .save(&alice, &page, json!({ "body": "Ship it soon" }))
+        .await;
+    let note = app.pn(&alice, page.id, "q", None).await;
+
+    let operation = OperationId::generate();
+    let moved = page_of(
+        app.pg_move_raw(&alice, page.id, design.id, operation, edited.revision)
+            .await,
+    )
+    .await;
+    assert_eq!(moved.conversation_id, design.id);
+    assert_eq!(moved.revision, edited.revision + 1);
+    assert_eq!(
+        (moved.title.as_str(), moved.body.as_str()),
+        ("Plan", "Ship it soon")
+    );
+    assert!(
+        app.list_pages(&alice, app.general, false)
+            .await
+            .pages
+            .is_empty()
+    );
+    assert_eq!(
+        app.list_pages(&alice, design.id, false).await.pages.len(),
+        1
+    );
+    // The notes and history came along.
+    assert_eq!(app.pns(&alice, page.id).await[0].id, note.id);
+    assert_eq!(app.versions(&alice, &page).await.len(), 1);
+
+    // The answer was lost; the same move sent again changes nothing.
+    let again = page_of(
+        app.pg_move_raw(&alice, page.id, design.id, operation, edited.revision)
+            .await,
+    )
+    .await;
+    assert_eq!(again, moved);
+    app.server.shutdown().await.unwrap();
+}
+
+#[sqlx::test]
+async fn a_move_is_checked_like_a_save_and_needs_both_channels(pool: PgPool) {
+    let app = App::start(pool).await;
+    let owner = app.register("owner").await;
+    let alice = app.register("alice").await;
+    let public = app.create_channel(&owner, "open", "public").await; // alice has not joined
+    let private = app.create_channel(&owner, "secret", "private").await;
+    let page = app.create_page(&alice, app.general, "T", "x").await;
+    let op = OperationId::generate;
+
+    denied(
+        app.pg_move_raw(&alice, page.id, app.general, op(), 7).await,
+        ErrorCode::StaleRevision,
+    )
+    .await;
+    // To the channel it is in: no revision.
+    let same = page_of(app.pg_move_raw(&alice, page.id, app.general, op(), 1).await).await;
+    assert_eq!(same.revision, 1);
+    // Reading a channel without being in it is not enough to move a page there.
+    denied(
+        app.pg_move_raw(&alice, page.id, public.id, op(), 1).await,
+        ErrorCode::Forbidden,
+    )
+    .await;
+    // A private channel alice cannot see does not exist for her, nor does one that is not there.
+    denied(
+        app.pg_move_raw(&alice, page.id, private.id, op(), 1).await,
+        ErrorCode::NotFound,
+    )
+    .await;
+    denied(
+        app.pg_move_raw(&alice, page.id, ConversationId::generate(), op(), 1)
+            .await,
+        ErrorCode::NotFound,
+    )
+    .await;
+    // Someone who cannot write the page cannot move it.
+    let in_open = app.create_page(&owner, public.id, "Notes", "x").await;
+    denied(
+        app.pg_move_raw(&alice, in_open.id, app.general, op(), 1)
+            .await,
+        ErrorCode::Forbidden,
+    )
+    .await;
+    // A trashed page stays where it is.
+    app.trash_raw(&alice, page.id).await;
+    denied(
+        app.pg_move_raw(&alice, page.id, app.general, op(), 1).await,
+        ErrorCode::Forbidden,
+    )
+    .await;
+    app.server.shutdown().await.unwrap();
+}
+
+#[sqlx::test]
+async fn pages_are_found_by_their_words_and_by_part_of_a_title(pool: PgPool) {
+    let app = App::start(pool).await;
+    let alice = app.register("alice").await;
+    let launch = app
+        .create_page(&alice, app.general, "Launch plan", "Steps for the rollout")
+        .await;
+    let notes = app
+        .create_page(
+            &alice,
+            app.general,
+            "Meeting notes",
+            "We discussed the launch",
+        )
+        .await;
+    app.create_page(&alice, app.general, "Unrelated", "nothing to see")
+        .await;
+
+    // A title match comes before a body match.
+    let found = app.pg_search(&alice, "launch").await;
+    assert_eq!(
+        found.iter().map(|p| p.id).collect::<Vec<_>>(),
+        [launch.id, notes.id]
+    );
+    // Part of a title.
+    let partial = app.pg_search(&alice, "lau").await;
+    assert_eq!(
+        partial.iter().map(|p| p.id).collect::<Vec<_>>(),
+        [launch.id]
+    );
+    // Words from the body, more than one.
+    let body = app.pg_search(&alice, "rollout steps").await;
+    assert_eq!(body.iter().map(|p| p.id).collect::<Vec<_>>(), [launch.id]);
+    assert!(app.pg_search(&alice, "zebra").await.is_empty());
+    assert!(app.pg_search(&alice, "   ").await.is_empty());
+    // A hit has what a list row has.
+    assert_eq!(found[0].title, "Launch plan");
+    assert!(found[0].excerpt.starts_with("Steps"));
+    app.server.shutdown().await.unwrap();
+}
+
+#[sqlx::test]
+async fn search_leaves_out_trash_unreadable_channels_and_wildcards(pool: PgPool) {
+    let app = App::start(pool).await;
+    let owner = app.register("owner").await;
+    let alice = app.register("alice").await;
+    let private = app.create_channel(&owner, "secret", "private").await;
+    let hidden = app
+        .create_page(&owner, private.id, "Secret launch", "x")
+        .await;
+    let shown = app.create_page(&owner, app.general, "Launch", "x").await;
+    let gone = app
+        .create_page(&owner, app.general, "Launch retro", "x")
+        .await;
+    app.trash_raw(&owner, gone.id).await;
+
+    let for_alice = app.pg_search(&alice, "launch").await;
+    assert_eq!(
+        for_alice.iter().map(|p| p.id).collect::<Vec<_>>(),
+        [shown.id]
+    );
+    let for_owner = app.pg_search(&owner, "launch").await;
+    assert!(
+        for_owner.iter().any(|p| p.id == hidden.id),
+        "the owner is in the channel"
+    );
+    assert!(
+        for_owner.iter().all(|p| p.id != gone.id),
+        "the trash is not searched"
+    );
+
+    // Characters LIKE reads as its own are only characters.
+    app.create_page(&owner, app.general, "100% done", "x").await;
+    app.create_page(&owner, app.general, "plain", "x").await;
+    assert_eq!(app.pg_search(&owner, "100%").await.len(), 1);
+    assert!(
+        app.pg_search(&owner, "%").await.len() <= 1,
+        "a lone % is not a wildcard"
+    );
+    assert!(app.pg_search(&owner, "pl_in").await.is_empty(), "nor is _");
+
+    // Not a member of the workspace: not found.
+    let response = app
+        .call(
+            reqwest::Method::GET,
+            &format!(
+                "{}?q=x",
+                paths::workspace_page_search(lazy_domain::WorkspaceId::generate())
+            ),
+            &alice,
+            None,
+        )
+        .await;
+    denied(response, ErrorCode::NotFound).await;
+    app.server.shutdown().await.unwrap();
+}
+
+#[sqlx::test]
+async fn the_search_returns_at_most_the_limit(pool: PgPool) {
+    let app = App::start(pool).await;
+    let alice = app.register("alice").await;
+    for n in 0..30 {
+        app.create_page(&alice, app.general, &format!("Plan {n}"), "x")
+            .await;
+    }
+    assert_eq!(app.pg_search(&alice, "plan").await.len(), 25, "the default");
+    let response = app
+        .call(
+            reqwest::Method::GET,
+            &format!(
+                "{}?q=plan&limit=3",
+                paths::workspace_page_search(app.workspace_id)
+            ),
+            &alice,
+            None,
+        )
+        .await;
+    assert_eq!(
+        response
+            .json::<PageSearchResponse>()
+            .await
+            .unwrap()
+            .pages
+            .len(),
+        3
+    );
     app.server.shutdown().await.unwrap();
 }
