@@ -126,6 +126,7 @@ pub fn router(state: AppState) -> Router {
         .route(paths::WORKSPACE_PAGE_FILES_ROUTE, get(list_page_files))
         .route(paths::PAGE_FILE_ROUTE, delete(delete_page_file))
         .route(paths::WORKSPACE_PAGE_SEARCH_ROUTE, get(search_pages))
+        .route(paths::WORKSPACE_PAGE_AUDIT_ROUTE, get(list_page_audit))
         .route(
             paths::PAGE_NOTES_ROUTE,
             get(list_page_notes).post(create_page_note),
@@ -1143,6 +1144,17 @@ async fn list_page_files(
     ApiQuery(query): ApiQuery<PageFilesQuery>,
 ) -> Result<Json<PageFileList>, AppError> {
     page_files::list(&state.pool, principal.user_id, workspace_id, &query)
+        .await
+        .map(Json)
+}
+
+async fn list_page_audit(
+    State(state): State<AppState>,
+    Auth(principal): Auth,
+    ApiPath(workspace_id): ApiPath<WorkspaceId>,
+    ApiQuery(query): ApiQuery<lazy_protocol::PageAuditQuery>,
+) -> Result<Json<lazy_protocol::PageAuditList>, AppError> {
+    crate::page_audit::list(&state.pool, principal.user_id, workspace_id, &query)
         .await
         .map(Json)
 }

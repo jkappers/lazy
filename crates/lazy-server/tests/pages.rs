@@ -2323,3 +2323,196 @@ async fn removing_a_page_for_good_removes_its_files(pool: PgPool) {
     denied(app.pf_download(&alice, on_b.id).await, ErrorCode::NotFound).await;
     app.server.shutdown().await.unwrap();
 }
+
+// --- The audit log -----------------------------------------------------------------------------
+
+impl App {
+    async fn pa_list(&self, who: &Account, query: &str) -> reqwest::Response {
+        self.call(
+            reqwest::Method::GET,
+            &format!("{}?{query}", paths::workspace_page_audit(self.workspace_id)),
+            who,
+            None,
+        )
+        .await
+    }
+
+    async fn pa_entries(&self, who: &Account, query: &str) -> Vec<lazy_protocol::PageAuditEntry> {
+        let response = self.pa_list(who, query).await;
+        assert!(response.status().is_success(), "{}", response.status());
+        response
+            .json::<lazy_protocol::PageAuditList>()
+            .await
+            .unwrap()
+            .entries
+    }
+}
+
+#[sqlx::test]
+async fn the_audit_log_records_what_happens_to_a_page_oldest_last(pool: PgPool) {
+    use lazy_protocol::PageAuditAction as A;
+    let app = App::start(pool).await;
+    let owner = app.register("owner").await;
+    let alice = app.register("alice").await;
+    let other = app.create_channel(&owner, "other", "public").await;
+    app.add_to_conversation(other.id, &alice).await;
+
+    let page = app.create_page(&alice, app.general, "Plans", "one").await;
+    let page = app.save(&alice, &page, json!({ "body": "two" })).await;
+    let page = app.save(&alice, &page, json!({ "title": "Plans 2" })).await;
+    let moved = page_of(
+        app.call(
+            reqwest::Method::POST,
+            &paths::page_move(page.id),
+            &alice,
+            Some(json!({
+                "operation_id": OperationId::generate(),
+                "base_revision": page.revision,
+                "conversation_id": other.id,
+            })),
+        )
+        .await,
+    )
+    .await;
+    app.pf_upload(&alice, moved.id, b"data".to_vec(), "a.txt")
+        .await;
+    app.trash_raw(&alice, moved.id).await;
+    app.restore_raw(&alice, moved.id).await;
+    app.trash_raw(&alice, moved.id).await;
+    app.purge_raw(&owner, moved.id).await;
+
+    let entries = app.pa_entries(&owner, "").await;
+    let actions: Vec<A> = entries.iter().map(|entry| entry.action).collect();
+    assert_eq!(
+        actions,
+        [
+            A::Purged,
+            A::Trashed,
+            A::Restored,
+            A::Trashed,
+            A::FileAdded,
+            A::Moved,
+            A::Updated, // the two saves in a row are one entry
+            A::Created,
+        ]
+    );
+    assert_eq!(entries[0].actor_id, owner.user.id);
+    assert_eq!(entries[1].actor_id, alice.user.id);
+    // The newest title is kept, and a purged page is still named.
+    assert!(
+        entries
+            .iter()
+            .all(|entry| entry.page_title == "Plans 2" || entry.action == A::Created)
+    );
+    assert!(entries.iter().all(|entry| entry.page_id == page.id));
+    app.server.shutdown().await.unwrap();
+}
+
+#[sqlx::test]
+async fn edits_are_one_entry_only_for_one_person_within_ten_minutes(pool: PgPool) {
+    use lazy_protocol::PageAuditAction as A;
+    let app = App::start(pool).await;
+    let owner = app.register("owner").await;
+    let alice = app.register("alice").await;
+    let page = app.create_page(&owner, app.general, "Notes", "0").await;
+    let page = app.save(&owner, &page, json!({ "body": "1" })).await;
+    let page = app.save(&alice, &page, json!({ "body": "2" })).await;
+    let page = app.save(&alice, &page, json!({ "body": "3" })).await;
+    let actors: Vec<_> = app
+        .pa_entries(&owner, "")
+        .await
+        .into_iter()
+        .filter(|entry| entry.action == A::Updated)
+        .map(|entry| entry.actor_id)
+        .collect();
+    assert_eq!(
+        actors,
+        [alice.user.id, owner.user.id],
+        "another person is another entry"
+    );
+
+    sqlx::query("UPDATE page_audit SET created_at = created_at - interval '11 minutes'")
+        .execute(&app.pool)
+        .await
+        .unwrap();
+    app.save(&alice, &page, json!({ "body": "4" })).await;
+    let updates = app
+        .pa_entries(&owner, "")
+        .await
+        .into_iter()
+        .filter(|entry| entry.action == A::Updated)
+        .count();
+    assert_eq!(updates, 3, "an edit after the pause is a new entry");
+    // A save that changes nothing records nothing.
+    let latest = app.get_page_raw(&alice, page.id).await;
+    let latest = page_of(latest).await;
+    app.save(&alice, &latest, json!({ "body": latest.body }))
+        .await;
+    assert_eq!(app.pa_entries(&owner, "").await.len(), 4);
+    app.server.shutdown().await.unwrap();
+}
+
+#[sqlx::test]
+async fn only_admins_read_the_log_and_it_pages_and_filters(pool: PgPool) {
+    let app = App::start(pool).await;
+    let owner = app.register("owner").await;
+    let alice = app.register("alice").await;
+    let boss = app.register("boss").await;
+    app.set_role(&boss, "admin").await;
+    let one = app.create_page(&alice, app.general, "One", "").await;
+    for n in 0..4 {
+        app.create_page(&alice, app.general, &format!("More {n}"), "")
+            .await;
+    }
+    denied(app.pa_list(&alice, "").await, ErrorCode::Forbidden).await;
+    assert_eq!(app.pa_entries(&boss, "").await.len(), 5);
+
+    // Two at a time, newest first, by cursor.
+    let first = app
+        .pa_list(&owner, "limit=2")
+        .await
+        .json::<lazy_protocol::PageAuditList>()
+        .await
+        .unwrap();
+    assert_eq!(first.entries.len(), 2);
+    let next = first.next.expect("more to read");
+    let rest = app
+        .pa_entries(&owner, &format!("before={next}&limit=10"))
+        .await;
+    assert_eq!(rest.len(), 3);
+    assert!(rest.iter().all(|entry| entry.id < next));
+    assert_eq!(
+        app.pa_entries(&owner, &format!("page={}", one.id))
+            .await
+            .len(),
+        1
+    );
+    app.server.shutdown().await.unwrap();
+}
+
+#[sqlx::test]
+async fn old_entries_are_pruned_and_a_file_removed_is_recorded(pool: PgPool) {
+    use lazy_protocol::PageAuditAction as A;
+    let app = App::start(pool).await;
+    let owner = app.register("owner").await;
+    let page = app.create_page(&owner, app.general, "Docs", "").await;
+    let file = app.pf_upload(&owner, page.id, b"x".to_vec(), "x.txt").await;
+    app.pf_delete_raw(&owner, file.id).await;
+    let actions: Vec<A> = app
+        .pa_entries(&owner, "")
+        .await
+        .iter()
+        .map(|entry| entry.action)
+        .collect();
+    assert_eq!(actions, [A::FileRemoved, A::FileAdded, A::Created]);
+
+    sqlx::query(
+        "UPDATE page_audit SET created_at = created_at - interval '400 days' WHERE action = 'created'",
+    )
+    .execute(&app.pool)
+    .await
+    .unwrap();
+    assert_eq!(lazy_server::page_audit::prune(&app.pool).await.unwrap(), 1);
+    assert_eq!(app.pa_entries(&owner, "").await.len(), 2);
+    app.server.shutdown().await.unwrap();
+}

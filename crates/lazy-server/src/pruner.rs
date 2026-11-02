@@ -222,6 +222,11 @@ pub fn spawn(pool: PgPool, policy: RetentionPolicy, shutdown: CancellationToken)
                     Ok(removed) => tracing::info!(removed, "removed old trashed pages"),
                     Err(error) => tracing::warn!(error = %error.describe(), "page trash pruning failed; will retry"),
                 }
+                match crate::page_audit::prune(&pool).await {
+                    Ok(0) => {}
+                    Ok(removed) => tracing::info!(removed, "removed old page audit entries"),
+                    Err(error) => tracing::warn!(error = %error.describe(), "page audit pruning failed; will retry"),
+                }
                 completed.send_modify(|count| *count += 1);
                 tokio::select! {
                     () = shutdown.cancelled() => return,

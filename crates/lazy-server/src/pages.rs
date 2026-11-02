@@ -136,6 +136,15 @@ pub async fn create_page(
     .bind(&fingerprint[..])
     .fetch_one(&mut *tx)
     .await?;
+    crate::page_audit::record(
+        &mut tx,
+        loaded.workspace_id,
+        request.page_id,
+        &title,
+        actor,
+        lazy_protocol::PageAuditAction::Created,
+    )
+    .await?;
     tx.commit().await?;
     row.into_page()
 }
@@ -270,6 +279,17 @@ pub async fn update_page(
     .bind(actor.as_uuid())
     .fetch_one(&mut *tx)
     .await?;
+    if changed {
+        crate::page_audit::record(
+            &mut tx,
+            loaded.workspace_id,
+            id,
+            &new_title,
+            actor,
+            lazy_protocol::PageAuditAction::Updated,
+        )
+        .await?;
+    }
     tx.commit().await?;
     updated.into_page()
 }
@@ -296,6 +316,15 @@ pub async fn trash_page(pool: &PgPool, actor: UserId, id: PageId) -> Result<Page
     ))
     .bind(id.as_uuid())
     .fetch_one(&mut *tx)
+    .await?;
+    crate::page_audit::record(
+        &mut tx,
+        loaded.workspace_id,
+        id,
+        &row.title,
+        actor,
+        lazy_protocol::PageAuditAction::Trashed,
+    )
     .await?;
     tx.commit().await?;
     updated.into_page()
@@ -324,6 +353,15 @@ pub async fn restore_page(pool: &PgPool, actor: UserId, id: PageId) -> Result<Pa
     .bind(id.as_uuid())
     .fetch_one(&mut *tx)
     .await?;
+    crate::page_audit::record(
+        &mut tx,
+        loaded.workspace_id,
+        id,
+        &row.title,
+        actor,
+        lazy_protocol::PageAuditAction::Restored,
+    )
+    .await?;
     tx.commit().await?;
     updated.into_page()
 }
@@ -351,6 +389,15 @@ pub async fn purge_page(pool: &PgPool, actor: UserId, id: PageId) -> Result<(), 
         .bind(id.as_uuid())
         .execute(&mut *tx)
         .await?;
+    crate::page_audit::record(
+        &mut tx,
+        loaded.workspace_id,
+        id,
+        &row.title,
+        actor,
+        lazy_protocol::PageAuditAction::Purged,
+    )
+    .await?;
     tx.commit().await?;
     Ok(())
 }
@@ -619,6 +666,15 @@ pub async fn restore_version(
     .bind(actor.as_uuid())
     .fetch_one(&mut *tx)
     .await?;
+    crate::page_audit::record(
+        &mut tx,
+        loaded.workspace_id,
+        id,
+        &kept.title,
+        actor,
+        lazy_protocol::PageAuditAction::VersionRestored,
+    )
+    .await?;
     tx.commit().await?;
     updated.into_page()
 }
@@ -707,6 +763,17 @@ pub async fn move_page(
     .bind(actor.as_uuid())
     .fetch_one(&mut *tx)
     .await?;
+    if moved {
+        crate::page_audit::record(
+            &mut tx,
+            loaded.workspace_id,
+            id,
+            &row.title,
+            actor,
+            lazy_protocol::PageAuditAction::Moved,
+        )
+        .await?;
+    }
     tx.commit().await?;
     updated.into_page()
 }

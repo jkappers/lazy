@@ -38,6 +38,7 @@ pub mod logging;
 pub mod messages;
 pub mod notifications;
 pub mod onboarding;
+pub mod page_audit;
 pub mod page_files;
 pub mod page_notes;
 pub mod pages;

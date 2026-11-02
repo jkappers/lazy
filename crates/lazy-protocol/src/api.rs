@@ -58,6 +58,7 @@ pub mod paths {
     pub const PAGE_MOVE_ROUTE: &str = "/v1/pages/{page_id}/move";
     /// `GET` searches the pages of a workspace.
     pub const WORKSPACE_PAGE_SEARCH_ROUTE: &str = "/v1/workspaces/{workspace_id}/page-search";
+    pub const WORKSPACE_PAGE_AUDIT_ROUTE: &str = "/v1/workspaces/{workspace_id}/page-audit";
     /// `GET` lists a page's notes, `POST` makes one (D42).
     pub const PAGE_NOTES_ROUTE: &str = "/v1/pages/{page_id}/notes";
     /// `PATCH` changes a note's words or assignee, `DELETE` removes it.
@@ -522,6 +523,10 @@ pub mod paths {
 
     pub fn page_move(page_id: PageId) -> String {
         format!("/v1/pages/{page_id}/move")
+    }
+
+    pub fn workspace_page_audit(workspace_id: WorkspaceId) -> String {
+        format!("/v1/workspaces/{workspace_id}/page-audit")
     }
 
     pub fn workspace_page_search(workspace_id: WorkspaceId) -> String {
@@ -2457,6 +2462,59 @@ pub struct MovePageRequest {
     pub operation_id: OperationId,
     pub base_revision: u32,
     pub conversation_id: ConversationId,
+}
+
+/// What was done to a page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PageAuditAction {
+    Created,
+    /// One entry for a run of edits by one person, ten minutes apart at most.
+    Updated,
+    Moved,
+    Trashed,
+    Restored,
+    /// Removed for good, by hand or after 30 days in the trash (then by the person who trashed it).
+    Purged,
+    VersionRestored,
+    FileAdded,
+    FileRemoved,
+}
+
+/// One entry of the page audit log.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageAuditEntry {
+    /// Rises with time; the cursor for the next older entries.
+    pub id: i64,
+    pub page_id: PageId,
+    /// The page's title when it happened.
+    pub page_title: String,
+    pub actor_id: UserId,
+    pub action: PageAuditAction,
+    pub at: Timestamp,
+}
+
+/// Query string of `GET /v1/workspaces/{id}/page-audit` (workspace admins and owners only).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageAuditQuery {
+    /// Only this page's entries.
+    #[serde(default)]
+    pub page: Option<PageId>,
+    /// Only entries older than this id (a previous answer's `next`).
+    #[serde(default)]
+    pub before: Option<i64>,
+    /// How many at most; the server applies a default (50) and a maximum (100).
+    #[serde(default)]
+    pub limit: Option<u32>,
+}
+
+/// The entries, newest first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageAuditList {
+    pub entries: Vec<PageAuditEntry>,
+    /// Pass as `before` for older entries; absent at the end.
+    #[serde(default)]
+    pub next: Option<i64>,
 }
 
 /// Query string of `GET /v1/workspaces/{id}/page-search`.

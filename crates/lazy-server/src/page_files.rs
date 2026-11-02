@@ -35,7 +35,7 @@ pub async fn upload(
     headers: &HeaderMap,
     body: Body,
 ) -> Result<Attachment, AppError> {
-    let facts = {
+    let (workspace, facts) = {
         let mut conn = state.pool.acquire().await?;
         let found: Option<(Uuid, Option<time::OffsetDateTime>)> =
             sqlx::query_as("SELECT conversation_id, trashed_at FROM pages WHERE id = $1")
@@ -49,18 +49,58 @@ pub async fn upload(
             .filter(conversations::Loaded::can_read)
             .ok_or_else(|| AppError::not_found("page not found"))?;
         (
-            conversation,
-            PageFacts {
-                access: loaded.access(),
-                trashed: trashed.is_some(),
-            },
+            loaded.workspace_id,
+            (
+                conversation,
+                PageFacts {
+                    access: loaded.access(),
+                    trashed: trashed.is_some(),
+                },
+            ),
         )
     };
     let (conversation, facts) = facts;
     if !facts.can_edit() {
         return Err(AppError::forbidden("you cannot add files to this page"));
     }
-    crate::attachments::upload_for(state, actor, conversation, Some(page), id, headers, body).await
+    let attachment =
+        crate::attachments::upload_for(state, actor, conversation, Some(page), id, headers, body)
+            .await?;
+    note(
+        &state.pool,
+        workspace,
+        page,
+        actor,
+        lazy_protocol::PageAuditAction::FileAdded,
+    )
+    .await;
+    Ok(attachment)
+}
+
+/// Writes the audit entry for a file change that has already happened; a failure is logged, not
+/// reported, since the change stands.
+async fn note(
+    pool: &PgPool,
+    workspace: WorkspaceId,
+    page: PageId,
+    actor: UserId,
+    action: lazy_protocol::PageAuditAction,
+) {
+    let result = async {
+        let mut conn = pool.acquire().await?;
+        let title: Option<String> = sqlx::query_scalar("SELECT title FROM pages WHERE id = $1")
+            .bind(page.as_uuid())
+            .fetch_optional(&mut *conn)
+            .await?;
+        if let Some(title) = title {
+            crate::page_audit::record(&mut conn, workspace, page, &title, actor, action).await?;
+        }
+        Ok::<(), AppError>(())
+    }
+    .await;
+    if let Err(error) = result {
+        tracing::warn!(error = %crate::logging::Describe::describe(&error), "page audit entry not written");
+    }
 }
 
 /// The files on the workspace's pages that match `query`, newest first.
@@ -136,5 +176,14 @@ pub async fn delete(pool: &PgPool, actor: UserId, id: AttachmentId) -> Result<()
             "you cannot remove files from this page",
         ));
     }
-    crate::attachments::delete_page_file(&mut conn, id).await
+    crate::attachments::delete_page_file(&mut conn, id).await?;
+    note(
+        pool,
+        loaded.workspace_id,
+        file.page_id,
+        actor,
+        lazy_protocol::PageAuditAction::FileRemoved,
+    )
+    .await;
+    Ok(())
 }
