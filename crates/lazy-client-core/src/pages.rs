@@ -1,7 +1,10 @@
 //! What the client shows of pages (D42): a channel's list and the one page that is open.
 
-use lazy_domain::{OperationId, PageId, PageVersionId};
-use lazy_protocol::{Page, PageSummary, PageVersion, PageVersionSummary};
+use lazy_domain::{OperationId, PageId, PageNoteId, PageNoteReplyId, PageVersionId, WorkspaceId};
+use lazy_protocol::{
+    CreatePageNoteReplyRequest, CreatePageNoteRequest, InboxNote, Page, PageNote, PageSummary,
+    PageVersion, PageVersionSummary, UpdatePageNoteRequest,
+};
 
 /// A channel's pages, as last asked for.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -116,4 +119,106 @@ pub(crate) struct RestoreInFlight {
     pub version: PageVersionId,
     pub base_revision: u32,
     pub resends: u32,
+}
+
+/// Whether a list of notes has arrived.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotesLoad {
+    Loading,
+    Ready,
+    Failed(String),
+}
+
+/// The open page's notes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotesView {
+    pub page: PageId,
+    pub load: NotesLoad,
+    /// Oldest first, with their replies.
+    pub notes: Vec<PageNote>,
+    /// Why the last change to a note was refused or failed, in words for a person. Cleared by
+    /// the next change that starts.
+    pub error: Option<String>,
+}
+
+/// A change to a note, sent to the server. Each is safe to send again after an unknown outcome:
+/// a create names the id it makes, and the rest set a state or remove something.
+#[derive(Clone, PartialEq, Eq)]
+pub enum NoteRequest {
+    Create {
+        page: PageId,
+        request: CreatePageNoteRequest,
+    },
+    Update {
+        note: PageNoteId,
+        request: UpdatePageNoteRequest,
+    },
+    Done {
+        note: PageNoteId,
+        done: bool,
+    },
+    Reply {
+        note: PageNoteId,
+        request: CreatePageNoteReplyRequest,
+    },
+    DeleteNote {
+        note: PageNoteId,
+    },
+    DeleteReply {
+        note: PageNoteId,
+        reply: PageNoteReplyId,
+    },
+}
+
+impl std::fmt::Debug for NoteRequest {
+    /// Names what is asked and of which note, never the words.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Create { page, request } => f
+                .debug_struct("Create")
+                .field("page", page)
+                .field("note", &request.note_id)
+                .finish_non_exhaustive(),
+            Self::Update { note, .. } => f
+                .debug_struct("Update")
+                .field("note", note)
+                .finish_non_exhaustive(),
+            Self::Done { note, done } => f
+                .debug_struct("Done")
+                .field("note", note)
+                .field("done", done)
+                .finish(),
+            Self::Reply { note, request } => f
+                .debug_struct("Reply")
+                .field("note", note)
+                .field("reply", &request.reply_id)
+                .finish_non_exhaustive(),
+            Self::DeleteNote { note } => f.debug_struct("DeleteNote").field("note", note).finish(),
+            Self::DeleteReply { note, reply } => f
+                .debug_struct("DeleteReply")
+                .field("note", note)
+                .field("reply", reply)
+                .finish(),
+        }
+    }
+}
+
+/// What a change to a note came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NoteOutcome {
+    /// The note as it now stands, with its replies.
+    Note(Box<PageNote>),
+    /// A note or reply was removed.
+    Removed,
+}
+
+/// The notes assigned to the person, for one workspace.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoteInboxView {
+    pub workspace: WorkspaceId,
+    /// Whether finished notes are listed instead of open ones.
+    pub done: bool,
+    pub load: NotesLoad,
+    /// Newest first.
+    pub items: Vec<InboxNote>,
 }

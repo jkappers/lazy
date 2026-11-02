@@ -311,6 +311,55 @@ impl Drop for Runtime {
 }
 
 impl Inner {
+    /// Sends one change to a note and says what it came to (D42, task 8.5).
+    async fn note_request(
+        &self,
+        request: lazy_client_core::NoteRequest,
+    ) -> Result<lazy_client_core::NoteOutcome, RequestError> {
+        use lazy_client_core::{NoteOutcome, NoteRequest};
+        use lazy_protocol::PageNoteResponse;
+        let note = |response: PageNoteResponse| NoteOutcome::Note(Box::new(response.note));
+        match request {
+            NoteRequest::Create { page, request } => self
+                .api
+                .post::<PageNoteResponse, _>(&paths::page_notes(page), &request)
+                .await
+                .map(note),
+            NoteRequest::Update { note: id, request } => self
+                .api
+                .patch::<PageNoteResponse, _>(&paths::note(id), &request)
+                .await
+                .map(note),
+            NoteRequest::Done { note: id, done } => {
+                let path = paths::note_completion(id);
+                if done {
+                    // `PUT` with no body would be refused by the client's JSON helper, so a unit.
+                    self.api
+                        .put::<PageNoteResponse, _>(&path, &())
+                        .await
+                        .map(note)
+                } else {
+                    self.api.delete::<PageNoteResponse>(&path).await.map(note)
+                }
+            }
+            NoteRequest::Reply { note: id, request } => self
+                .api
+                .post::<PageNoteResponse, _>(&paths::note_replies(id), &request)
+                .await
+                .map(note),
+            NoteRequest::DeleteNote { note: id } => self
+                .api
+                .delete_unit(&paths::note(id))
+                .await
+                .map(|()| NoteOutcome::Removed),
+            NoteRequest::DeleteReply { reply, .. } => self
+                .api
+                .delete_unit(&paths::note_reply(reply))
+                .await
+                .map(|()| NoteOutcome::Removed),
+        }
+    }
+
     /// Spawns a task that stops when the runtime shuts down.
     fn spawn(self: &Arc<Self>, future: impl Future<Output = ()> + Send + 'static) {
         let cancel = self.cancel.clone();
@@ -1762,6 +1811,45 @@ impl Inner {
                         .await
                         .map(|response| response.page);
                     inner.emit(Input::PageTrashed { page, result }).await;
+                });
+            }
+            Effect::LoadNotes { page } => {
+                let inner = self.clone();
+                self.spawn(async move {
+                    let path = paths::page_notes(page);
+                    let result = inner
+                        .retry_read(|| inner.api.get::<lazy_protocol::PageNoteList>(&path))
+                        .await;
+                    inner.emit(Input::NotesLoaded { page, result }).await;
+                });
+            }
+            Effect::NoteRequest { op, request } => {
+                let inner = self.clone();
+                self.spawn(async move {
+                    // One attempt: the core repeats an unknown outcome with the same request.
+                    let result = inner.note_request(request).await;
+                    inner.emit(Input::NoteRequestDone { op, result }).await;
+                });
+            }
+            Effect::LoadNoteInbox { workspace, done } => {
+                let inner = self.clone();
+                self.spawn(async move {
+                    let path = paths::workspace_notes(workspace);
+                    let query = lazy_protocol::PageNoteInboxQuery { done };
+                    let result = inner
+                        .retry_read(|| {
+                            inner
+                                .api
+                                .get_query::<lazy_protocol::PageNoteInbox, _>(&path, &query)
+                        })
+                        .await;
+                    inner
+                        .emit(Input::NoteInboxLoaded {
+                            workspace,
+                            done,
+                            result,
+                        })
+                        .await;
                 });
             }
             Effect::LoadVersions { page } => {

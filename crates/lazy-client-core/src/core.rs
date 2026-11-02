@@ -42,6 +42,7 @@ mod mentions;
 mod messages;
 mod notify;
 mod onboarding;
+mod page_notes;
 mod page_versions;
 mod pages;
 mod permalink;
@@ -275,6 +276,8 @@ pub struct ClientCore {
     previews: HashMap<MessageId, previews::PreviewEntry>,
     /// Pages: each channel's list and the open page (D42).
     pages: pages::PagesState,
+    /// Notes on the open page and the inbox of notes assigned to the person (D42).
+    notes: page_notes::NotesState,
     /// A token just made, for its app, until dismissed. Never cached or saved.
     app_token: Option<(lazy_domain::AppId, crate::model::SecretUrl)>,
     /// A signing secret Lazy just made, for its provider, until dismissed. Never cached or saved.
@@ -437,6 +440,7 @@ impl ClientCore {
             pressed: HashMap::new(),
             previews: HashMap::new(),
             pages: pages::PagesState::default(),
+            notes: page_notes::NotesState::default(),
             created_webhook: None,
             draft_selections: HashMap::new(),
             thread_selections: HashMap::new(),
@@ -816,6 +820,33 @@ impl ClientCore {
             Input::ReloadPage => self.reload_page(&mut out),
             Input::TrashPage { page } => self.trash_page(page, &mut out),
             Input::PageTrashed { page, result } => self.page_trashed(page, result, &mut out),
+            Input::LoadNotes => self.load_notes(&mut out),
+            Input::NotesLoaded { page, result } => self.notes_loaded(page, result, &mut out),
+            Input::AddNote {
+                quote,
+                from,
+                to,
+                body,
+                assignee,
+            } => self.add_note(quote, from, to, body, assignee, &mut out),
+            Input::ChangeNote {
+                note,
+                body,
+                assignee,
+            } => self.change_note(note, body, assignee, &mut out),
+            Input::FinishNote { note, done } => self.finish_note(note, done, &mut out),
+            Input::AnswerNote { note, body } => self.answer_note(note, body, &mut out),
+            Input::RemoveNote { note } => self.remove_note(note, &mut out),
+            Input::RemoveNoteReply { note, reply } => self.remove_reply(note, reply, &mut out),
+            Input::NoteRequestDone { op, result } => self.note_request_done(op, result, &mut out),
+            Input::OpenNoteInbox => self.open_note_inbox(&mut out),
+            Input::CloseNoteInbox => self.close_note_inbox(&mut out),
+            Input::ShowDoneNotes(done) => self.show_done_notes(done, &mut out),
+            Input::NoteInboxLoaded {
+                workspace,
+                done,
+                result,
+            } => self.note_inbox_loaded(workspace, done, result, &mut out),
             Input::OpenVersions => self.open_versions(&mut out),
             Input::CloseVersions => self.close_versions(&mut out),
             Input::VersionsLoaded { page, result } => self.versions_loaded(page, result, &mut out),
@@ -1001,7 +1032,10 @@ impl ClientCore {
                 );
             }
             Input::SessionExpired => self.session_expired(&mut out),
-            Input::BootstrapLoaded(response) => self.apply_bootstrap(*response, &mut out),
+            Input::BootstrapLoaded(response) => {
+                self.apply_bootstrap(*response, &mut out);
+                self.refresh_note_counts(&mut out);
+            }
             Input::BootstrapFailed(error) => {
                 self.note_request_error("bootstrap", &error);
                 self.bootstrap_in_flight = false;

@@ -345,6 +345,50 @@ impl fmt::Debug for Input {
                 .field("block", block)
                 .field("action_id", action_id)
                 .finish_non_exhaustive(),
+            Input::LoadNotes => f.write_str("LoadNotes"),
+            Input::NotesLoaded { page, result } => f
+                .debug_struct("NotesLoaded")
+                .field("page", page)
+                .field("ok", &result.is_ok())
+                .finish(),
+            Input::AddNote { .. } => f.debug_struct("AddNote").finish_non_exhaustive(),
+            Input::ChangeNote { note, .. } => f
+                .debug_struct("ChangeNote")
+                .field("note", note)
+                .finish_non_exhaustive(),
+            Input::FinishNote { note, done } => f
+                .debug_struct("FinishNote")
+                .field("note", note)
+                .field("done", done)
+                .finish(),
+            Input::AnswerNote { note, .. } => f
+                .debug_struct("AnswerNote")
+                .field("note", note)
+                .finish_non_exhaustive(),
+            Input::RemoveNote { note } => f.debug_struct("RemoveNote").field("note", note).finish(),
+            Input::RemoveNoteReply { note, reply } => f
+                .debug_struct("RemoveNoteReply")
+                .field("note", note)
+                .field("reply", reply)
+                .finish(),
+            Input::NoteRequestDone { op, result } => f
+                .debug_struct("NoteRequestDone")
+                .field("op", op)
+                .field("ok", &result.is_ok())
+                .finish(),
+            Input::OpenNoteInbox => f.write_str("OpenNoteInbox"),
+            Input::CloseNoteInbox => f.write_str("CloseNoteInbox"),
+            Input::ShowDoneNotes(done) => f.debug_tuple("ShowDoneNotes").field(done).finish(),
+            Input::NoteInboxLoaded {
+                workspace,
+                done,
+                result,
+            } => f
+                .debug_struct("NoteInboxLoaded")
+                .field("workspace", workspace)
+                .field("done", done)
+                .field("ok", &result.is_ok())
+                .finish(),
             Input::OpenVersions => f.write_str("OpenVersions"),
             Input::CloseVersions => f.write_str("CloseVersions"),
             Input::VersionsLoaded { page, result } => f

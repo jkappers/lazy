@@ -157,6 +157,10 @@ pub enum Change {
     PagesChanged {
         conversation: ConversationId,
     },
+    /// `ClientCore::page_notes` changed.
+    NotesChanged,
+    /// `ClientCore::note_inbox` or an open note count changed.
+    NoteInboxChanged,
     /// `ClientCore::page_versions` changed: it opened, closed, arrived, or a version was chosen
     /// or restored.
     VersionsChanged,

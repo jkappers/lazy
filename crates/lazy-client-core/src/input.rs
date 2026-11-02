@@ -433,6 +433,64 @@ pub enum Input {
         page: lazy_domain::PageId,
         result: Result<lazy_protocol::Page, RequestError>,
     },
+    // ----- Notes on pages (D42, task 8.5) -----
+    /// Ask again for the open page's notes.
+    LoadNotes,
+    /// The open page's notes arrived (or could not be read).
+    NotesLoaded {
+        page: lazy_domain::PageId,
+        result: Result<lazy_protocol::PageNoteList, RequestError>,
+    },
+    /// Make a note about `quote`, found at `from..to` of the page's text.
+    AddNote {
+        quote: String,
+        from: u32,
+        to: u32,
+        body: String,
+        assignee: Option<UserId>,
+    },
+    /// Change a note's words and/or assignee.
+    ChangeNote {
+        note: lazy_domain::PageNoteId,
+        body: Option<String>,
+        assignee: Option<UserId>,
+    },
+    /// Mark a note done, or open it again.
+    FinishNote {
+        note: lazy_domain::PageNoteId,
+        done: bool,
+    },
+    /// Answer a note.
+    AnswerNote {
+        note: lazy_domain::PageNoteId,
+        body: String,
+    },
+    /// Remove a note and its replies.
+    RemoveNote {
+        note: lazy_domain::PageNoteId,
+    },
+    /// Remove one reply.
+    RemoveNoteReply {
+        note: lazy_domain::PageNoteId,
+        reply: lazy_domain::PageNoteReplyId,
+    },
+    /// A change to a note was answered.
+    NoteRequestDone {
+        op: u64,
+        result: Result<crate::NoteOutcome, RequestError>,
+    },
+    /// Show the notes assigned to the person in the current workspace.
+    OpenNoteInbox,
+    CloseNoteInbox,
+    /// List finished notes instead of open ones, or the reverse.
+    ShowDoneNotes(bool),
+    /// A list of assigned notes arrived (or could not be read).
+    NoteInboxLoaded {
+        workspace: WorkspaceId,
+        done: bool,
+        result: Result<lazy_protocol::PageNoteInbox, RequestError>,
+    },
+
     // ----- Page history (D42, task 8.4) -----
     /// Show the open page's history and ask for its versions.
     OpenVersions,

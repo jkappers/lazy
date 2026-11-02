@@ -270,6 +270,7 @@ impl ClientCore {
         self.command_replies.clear();
         self.previews.clear();
         self.clear_pages();
+        self.clear_notes();
         self.webhook_lists.clear();
         self.workspace_webhooks.clear();
         self.webhook_deliveries.clear();

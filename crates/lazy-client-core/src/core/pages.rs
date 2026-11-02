@@ -119,7 +119,9 @@ impl ClientCore {
             Ok(page) => {
                 self.put_summary(&page);
                 out.changes.push(Change::PagesChanged { conversation });
+                let id = page.id;
                 self.show_page(page, out);
+                self.start_notes(id, out);
             }
             Err(RequestError::Unknown(_)) if resends < MAX_RESENDS => {
                 self.pages
@@ -146,6 +148,7 @@ impl ClientCore {
         }
         self.pages.in_flight = None;
         self.close_versions(out);
+        self.end_notes(out);
         self.pages.open = Some(OpenPage {
             id,
             load: PageLoad::Loading,
@@ -186,6 +189,7 @@ impl ClientCore {
                 self.put_summary(&page);
                 let conversation = page.conversation_id;
                 self.show_page(page, out);
+                self.start_notes(id, out);
                 out.changes.push(Change::PagesChanged { conversation });
             }
             Err(error) => {
@@ -204,6 +208,7 @@ impl ClientCore {
             return;
         };
         self.close_versions(out);
+        self.end_notes(out);
         let sendable = self.pages.in_flight.is_none()
             && open.load == PageLoad::Ready
             && open.save != SaveState::Conflict
@@ -375,6 +380,7 @@ impl ClientCore {
                     self.pages.open = None;
                     self.pages.in_flight = None;
                     self.close_versions(out);
+                    self.end_notes(out);
                     out.changes.push(Change::OpenPageChanged);
                 }
                 out.changes.push(Change::PagesChanged { conversation });

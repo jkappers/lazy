@@ -2,7 +2,9 @@
 
 mod support;
 
-use lazy_client_core::{Input, PageLoad, RestoreState, SaveState, VersionPreview, VersionsLoad};
+use lazy_client_core::{
+    Input, NotesLoad, PageLoad, RestoreState, SaveState, VersionPreview, VersionsLoad,
+};
 use lazy_client_runtime::MemoryStorage;
 use sqlx::PgPool;
 use support::{Client, World};
@@ -264,4 +266,110 @@ async fn an_earlier_version_can_be_looked_at_and_restored(pool: PgPool) {
     .unwrap();
     assert_eq!(kept, "second words");
     alice.stop().await;
+}
+
+#[sqlx::test(migrations = "../lazy-server/migrations")]
+async fn a_note_assigned_to_someone_reaches_their_inbox_and_can_be_answered_and_finished(
+    pool: PgPool,
+) {
+    let world = World::start(pool).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (alice, bob) = (
+        start(&world, dir.path(), "alice"),
+        start(&world, dir.path(), "bob"),
+    );
+    alice.register("alice").await;
+    bob.register("bob").await;
+    let channel = alice.read(|core| core.selected_conversation().expect("a channel"));
+    let workspace = alice.read(|core| core.active_workspace().expect("a workspace"));
+    let bob_id = bob.read(|core| core.me().unwrap().id);
+
+    alice.act(Input::CreatePage {
+        conversation: channel,
+        title: "Plan".into(),
+    });
+    alice
+        .wait_until("the page open and its notes", |core| {
+            core.open_page().is_some()
+                && core
+                    .page_notes()
+                    .is_some_and(|view| view.load == NotesLoad::Ready)
+        })
+        .await;
+    let page = alice.read(|core| core.open_page().unwrap().id);
+
+    alice.act(Input::AddNote {
+        quote: "Ship it".into(),
+        from: 9,
+        to: 16,
+        body: "Is this the right date?".into(),
+        assignee: Some(bob_id),
+    });
+    alice
+        .wait_until("the note", |core| {
+            core.page_notes().is_some_and(|view| view.notes.len() == 1)
+        })
+        .await;
+    let note = alice.read(|core| core.page_notes().unwrap().notes[0].id);
+
+    // Bob's inbox has it, and the count says one.
+    bob.act(Input::OpenNoteInbox);
+    bob.wait_until("the inbox", move |core| {
+        core.note_inbox()
+            .is_some_and(|view| view.load == NotesLoad::Ready && view.items.len() == 1)
+            && core.open_note_count(workspace) == 1
+    })
+    .await;
+    let item = bob.read(|core| core.note_inbox().unwrap().items[0].clone());
+    assert_eq!(
+        (item.page_title.as_str(), item.note.body.as_str()),
+        ("Plan", "Is this the right date?")
+    );
+    assert_eq!(item.conversation_id, channel);
+
+    // Bob opens the page, sees the note, answers it, and finishes it.
+    bob.act(Input::OpenPage { page });
+    bob.wait_until("the page and its notes", |core| {
+        core.page_notes()
+            .is_some_and(|view| view.load == NotesLoad::Ready && view.notes.len() == 1)
+    })
+    .await;
+    bob.act(Input::AnswerNote {
+        note,
+        body: "Yes, Friday.".into(),
+    });
+    bob.wait_until("the reply", |core| {
+        core.page_notes()
+            .is_some_and(|view| view.notes.first().is_some_and(|n| n.replies.len() == 1))
+    })
+    .await;
+    bob.act(Input::FinishNote { note, done: true });
+    bob.wait_until("the note done and the count down", move |core| {
+        core.page_notes()
+            .is_some_and(|view| view.notes.first().is_some_and(|n| n.completed_at.is_some()))
+            && core.open_note_count(workspace) == 0
+    })
+    .await;
+
+    // Alice asks again and sees the reply and who finished it.
+    alice.act(Input::LoadNotes);
+    alice
+        .wait_until("bob's work", move |core| {
+            core.page_notes().is_some_and(|view| {
+                view.notes
+                    .first()
+                    .is_some_and(|n| n.replies.len() == 1 && n.resolved_by == Some(bob_id))
+            })
+        })
+        .await;
+
+    // Bob's finished list has it.
+    bob.act(Input::ShowDoneNotes(true));
+    bob.wait_until("the finished list", |core| {
+        core.note_inbox()
+            .is_some_and(|view| view.done && view.items.len() == 1)
+    })
+    .await;
+    alice.stop().await;
+    bob.stop().await;
 }

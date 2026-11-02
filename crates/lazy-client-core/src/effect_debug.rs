@@ -328,6 +328,17 @@ impl fmt::Debug for Effect {
                 .field("block", &request.block)
                 .field("action_id", &request.action_id)
                 .finish_non_exhaustive(),
+            Effect::LoadNotes { page } => f.debug_struct("LoadNotes").field("page", page).finish(),
+            Effect::NoteRequest { op, request } => f
+                .debug_struct("NoteRequest")
+                .field("op", op)
+                .field("request", request)
+                .finish(),
+            Effect::LoadNoteInbox { workspace, done } => f
+                .debug_struct("LoadNoteInbox")
+                .field("workspace", workspace)
+                .field("done", done)
+                .finish(),
             Effect::LoadVersions { page } => {
                 f.debug_struct("LoadVersions").field("page", page).finish()
             }

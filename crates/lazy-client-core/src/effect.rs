@@ -362,6 +362,22 @@ pub enum Effect {
     TrashPage {
         page: lazy_domain::PageId,
     },
+    /// List a page's notes. Answered with `Input::NotesLoaded`.
+    LoadNotes {
+        page: lazy_domain::PageId,
+    },
+    /// Change a note. Answered with `Input::NoteRequestDone` naming `op`. The core repeats it,
+    /// unchanged, after an unknown outcome.
+    NoteRequest {
+        op: u64,
+        request: crate::NoteRequest,
+    },
+    /// List the notes assigned to the person in a workspace. Answered with
+    /// `Input::NoteInboxLoaded`.
+    LoadNoteInbox {
+        workspace: lazy_domain::WorkspaceId,
+        done: bool,
+    },
     /// List a page's kept versions. Answered with `Input::VersionsLoaded`.
     LoadVersions {
         page: lazy_domain::PageId,
