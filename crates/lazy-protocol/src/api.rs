@@ -194,6 +194,8 @@ pub mod paths {
     pub const BOT_CONVERSATIONS_ROUTE: &str = "/v1/bot/conversations";
     pub const BOT_JOIN_ROUTE: &str = "/v1/bot/conversations/{conversation_id}/join";
     pub const BOT_MESSAGES_ROUTE: &str = "/v1/bot/messages";
+    /// The MCP endpoint (Streamable HTTP; D42): pages as tools for AI clients, with a bot token.
+    pub const BOT_MCP_ROUTE: &str = "/v1/bot/mcp";
     /// `POST` adds a slash command to an app (or changes it). Admins and owners (D36).
     pub const APP_COMMANDS_ROUTE: &str = "/v1/apps/{app_id}/commands";
     /// `DELETE` removes a slash command.

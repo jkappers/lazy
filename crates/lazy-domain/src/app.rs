@@ -17,6 +17,12 @@ pub enum AppScope {
     /// Join public channels by itself.
     #[serde(rename = "channels:join")]
     ChannelsJoin,
+    /// Read pages, their notes and versions, and search them (through the MCP endpoint).
+    #[serde(rename = "pages:read")]
+    PagesRead,
+    /// Create and change pages, add and complete notes, restore versions and trash pages.
+    #[serde(rename = "pages:write")]
+    PagesWrite,
     /// A scope this version does not know (sent by a newer server).
     #[serde(other)]
     Unknown,
@@ -24,10 +30,12 @@ pub enum AppScope {
 
 impl AppScope {
     /// Every scope an app can be given, in the order they are shown.
-    pub const ALL: [AppScope; 3] = [
+    pub const ALL: [AppScope; 5] = [
         AppScope::ChatWrite,
         AppScope::ChannelsRead,
         AppScope::ChannelsJoin,
+        AppScope::PagesRead,
+        AppScope::PagesWrite,
     ];
 
     /// What a new app gets unless the admin chooses.
@@ -39,6 +47,8 @@ impl AppScope {
             Self::ChatWrite => "chat:write",
             Self::ChannelsRead => "channels:read",
             Self::ChannelsJoin => "channels:join",
+            Self::PagesRead => "pages:read",
+            Self::PagesWrite => "pages:write",
             Self::Unknown => "unknown",
         }
     }
@@ -53,6 +63,8 @@ impl AppScope {
             Self::ChatWrite => "Post messages in its channels",
             Self::ChannelsRead => "See which channels it is in",
             Self::ChannelsJoin => "Join public channels by itself",
+            Self::PagesRead => "Read and search pages in its channels",
+            Self::PagesWrite => "Write pages and notes in its channels",
             Self::Unknown => "Something this version does not know",
         }
     }

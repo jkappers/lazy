@@ -35,6 +35,7 @@ pub mod interactions;
 pub mod jobs;
 pub mod link_previews;
 pub mod logging;
+pub mod mcp;
 pub mod messages;
 pub mod notifications;
 pub mod onboarding;

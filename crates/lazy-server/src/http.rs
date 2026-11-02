@@ -202,6 +202,10 @@ pub fn router(state: AppState) -> Router {
         .route(paths::BOT_CONVERSATIONS_ROUTE, get(bot_conversations))
         .route(paths::BOT_JOIN_ROUTE, post(bot_join))
         .route(paths::BOT_MESSAGES_ROUTE, post(bot_post))
+        .route(
+            paths::BOT_MCP_ROUTE,
+            post(bot_mcp).get(mcp_no_stream).delete(mcp_no_stream),
+        )
         .route(paths::APP_COMMANDS_ROUTE, post(app_add_command))
         .route(paths::APP_COMMAND_ROUTE, delete(app_remove_command))
         .route(paths::APP_SIGNING_SECRET_ROUTE, get(app_signing_secret))
@@ -920,6 +924,44 @@ async fn bot_post(
     Ok(Json(
         crate::apps::post_message(&state, &bot, &headers, &body).await?,
     ))
+}
+
+/// `POST /v1/bot/mcp`: one MCP message (JSON-RPC) from an AI client, answered as JSON. Rate-limited
+/// per app like the rest of the bot API.
+async fn bot_mcp(
+    State(state): State<AppState>,
+    BotAuth(bot): BotAuth,
+    headers: HeaderMap,
+    body: axum::body::Body,
+) -> Result<Response, HookFailure> {
+    if let Err(refused) = state
+        .integrations
+        .app_limiter
+        .take(crate::apps::limiter_key(bot.app_id))
+    {
+        return Err(HookFailure::RateLimited(refused.wait));
+    }
+    let bytes = axum::body::to_bytes(body, crate::mcp::MAX_MESSAGE_BYTES)
+        .await
+        .map_err(|_| {
+            AppError::new(
+                ErrorCode::PayloadTooLarge,
+                format!(
+                    "a message can be at most {} bytes",
+                    crate::mcp::MAX_MESSAGE_BYTES
+                ),
+            )
+        })?;
+    let reply = crate::mcp::handle(&state, &bot, &headers, &bytes).await;
+    Ok(match reply.body {
+        Some(body) => (reply.status, Json(body)).into_response(),
+        None => reply.status.into_response(),
+    })
+}
+
+/// The MCP endpoint keeps no stream and no session: `GET` and `DELETE` are not allowed.
+async fn mcp_no_stream() -> StatusCode {
+    StatusCode::METHOD_NOT_ALLOWED
 }
 
 /// A provider's signed deliveries. Public: each is checked against the connection's secret.
