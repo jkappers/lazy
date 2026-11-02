@@ -306,7 +306,10 @@ impl ClientCore {
 
     pub(super) fn notify_input(&mut self, input: Input, out: &mut Output) {
         match input {
-            Input::Clock(now) => self.set_clock(now, out),
+            Input::Clock(now) => {
+                self.set_clock(now, out);
+                self.refresh_counts_on_clock(now, out);
+            }
             Input::SetNotificationSettings(settings) => self.set_settings(settings, out),
             Input::PauseNotifications { until } => {
                 let mut settings = *self.notification_settings();

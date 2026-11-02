@@ -27,6 +27,8 @@ pub(super) struct NotesState {
     inbox: Option<NoteInboxView>,
     /// How many open notes are assigned to the person, by workspace (for a badge).
     counts: HashMap<WorkspaceId, u32>,
+    /// When the open count was last asked for on the clock's say-so.
+    last_refresh: Option<lazy_domain::Timestamp>,
 }
 
 impl ClientCore {
@@ -62,6 +64,26 @@ impl ClientCore {
                 done: false,
             });
         }
+    }
+
+    /// Asks for the open note count again every few minutes, so a note someone else assigned
+    /// shows on the badge without the person doing anything. Nothing is pushed for notes (D42), so
+    /// this is how they are noticed.
+    pub(super) fn refresh_counts_on_clock(
+        &mut self,
+        now: lazy_domain::Timestamp,
+        out: &mut Output,
+    ) {
+        const EVERY: time::Duration = time::Duration::minutes(5);
+        let Some(last) = self.notes.last_refresh else {
+            self.notes.last_refresh = Some(now);
+            return;
+        };
+        if now.as_offset_date_time() - last.as_offset_date_time() < EVERY {
+            return;
+        }
+        self.notes.last_refresh = Some(now);
+        self.refresh_note_counts(out);
     }
 
     /// Starts the notes of a page that has just arrived: asks for them.

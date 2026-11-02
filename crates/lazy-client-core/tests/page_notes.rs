@@ -632,3 +632,35 @@ fn a_note_is_finished_from_the_inbox_with_no_page_open() {
         done: true
     }));
 }
+
+#[test]
+fn the_open_count_is_asked_for_again_every_few_minutes() {
+    let world = World::new();
+    let mut driver = Driver::ready(&world);
+    let workspace = world.workspace.id;
+    let asks = |out: &lazy_client_core::Output| {
+        out.effects
+            .iter()
+            .filter(|e| matches!(e, Effect::LoadNoteInbox { done: false, .. }))
+            .count()
+    };
+    let start = time::OffsetDateTime::UNIX_EPOCH + time::Duration::days(20_000);
+    let tick = |driver: &mut Driver, minutes: i64| {
+        driver.send(Input::Clock(Timestamp::from_offset_date_time(
+            start + time::Duration::minutes(minutes),
+        )))
+    };
+    // The first tick only notes the time; a tick a minute later is too soon.
+    assert_eq!(asks(&tick(&mut driver, 0)), 0);
+    assert_eq!(asks(&tick(&mut driver, 1)), 0);
+    assert_eq!(asks(&tick(&mut driver, 4)), 0);
+    // Five minutes on, it asks for each workspace, once, and then waits again.
+    let out = tick(&mut driver, 5);
+    assert_eq!(asks(&out), 1);
+    assert!(out.effects.contains(&Effect::LoadNoteInbox {
+        workspace,
+        done: false
+    }));
+    assert_eq!(asks(&tick(&mut driver, 6)), 0);
+    assert_eq!(asks(&tick(&mut driver, 10)), 1);
+}

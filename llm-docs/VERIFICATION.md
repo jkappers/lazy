@@ -581,3 +581,8 @@ Built and checked on the Coolify host with a user-local Rust 1.99.0 toolchain an
 - *Failed, and fixed:* opening a page from another channel while the pages were already showing left the shell believing the pages were for the old channel, so it closed them as soon as the channel changed. It now records the new channel in that case.
 - *Unverified:* how these look (no screens, by decision); how the 30-day count reads near the boundary (it is whole days from the time trashed, in the person's clock); the search typed fast in a real window.
 
+## Reassigning notes, and the badge catching up (D42, 2026-11-02)
+
+- *Measured:* `lazy-ui/tests/pages.rs` passes 32 tests, 1 new and 1 reworked: a new note can be for the person or another member and the choice reaches the request; Assign on an existing note shows the choices with the current one marked, choosing it again sends nothing, and choosing someone else sends one change naming only the assignee. `lazy-client-core/tests/page_notes.rs` passes 12 tests, 1 new: the open count is asked for again every 5 minutes on the clock (not on the first tick or sooner), once per window.
+- *Unverified:* nothing tells an assignee at the moment a note is assigned; they see the badge change within 5 minutes or on opening the inbox.
+

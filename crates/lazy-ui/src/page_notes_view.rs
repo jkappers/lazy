@@ -63,6 +63,8 @@ pub struct PageNotesPanel {
     /// Said under the Add button when there was nothing selected to make a note about.
     hint: Option<String>,
     compose: Option<Compose>,
+    /// The note whose assignee is being chosen, if any.
+    assigning: Option<PageNoteId>,
     body_input: Entity<TextInput>,
     filter_input: Entity<TextInput>,
     compose_input: Entity<TextInput>,
@@ -146,6 +148,7 @@ impl PageNotesPanel {
             draft: None,
             hint: None,
             compose: None,
+            assigning: None,
             body_input,
             filter_input,
             compose_input,
@@ -199,6 +202,7 @@ impl PageNotesPanel {
         self.draft = None;
         self.hint = None;
         self.compose = None;
+        self.assigning = None;
         cx.notify();
     }
 
@@ -312,6 +316,90 @@ impl PageNotesPanel {
             this.update(cx, |view, cx| on(view, window, cx)).ok();
         })
         .into_any_element()
+    }
+
+    /// Who a note can be for: the person themself first, then others of the workspace.
+    fn assignable(&self, filter: &str, cx: &Context<Self>) -> Vec<(UserId, String)> {
+        let core = self.model.read(cx).core();
+        let me = core.me().map(|user| user.id);
+        core.members()
+            .into_iter()
+            .filter(|user| Some(user.id) != me && !user.is_bot && !user.deactivated)
+            .filter(|user| {
+                filter.is_empty()
+                    || user.display_name.as_str().to_lowercase().contains(filter)
+                    || user.username.as_str().to_lowercase().contains(filter)
+            })
+            .take(MAX_ASSIGNEES)
+            .map(|user| (user.id, user.display_name.as_str().to_owned()))
+            .collect()
+    }
+
+    /// The people a note can be handed to, as chips, with the one it is for marked.
+    fn reassign_chips(
+        &mut self,
+        theme: &Theme,
+        index: usize,
+        note: &PageNote,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let colors = theme.colors;
+        let this = cx.entity().downgrade();
+        let id = note.id;
+        let me = self.model.read(cx).core().me().map(|user| user.id);
+        let mut options: Vec<(UserId, String)> = Vec::new();
+        if let Some(me) = me {
+            options.push((me, "Me".to_owned()));
+        }
+        options.extend(self.assignable("", cx));
+        let chips = options.into_iter().enumerate().map(|(k, (person, label))| {
+            let to = this.clone();
+            let chosen = note.assignee_id == person;
+            let selector = format!("pages-note-{index}-assign-{k}");
+            div()
+                .id(gpui::ElementId::Name(selector.clone().into()))
+                .debug_selector(move || selector.clone())
+                .role(Role::Button)
+                .aria_label(format!("Assign to {label}"))
+                .px_2()
+                .py_0p5()
+                .rounded(theme.radii.small)
+                .border_1()
+                .border_color(if chosen {
+                    colors.accent
+                } else {
+                    colors.border_strong
+                })
+                .when(chosen, |d| d.bg(colors.accent_surface))
+                .text_size(theme.type_scale.small)
+                .text_color(colors.text)
+                .cursor_pointer()
+                .on_click(move |_, _, cx| {
+                    to.update(cx, |view, cx| {
+                        view.assigning = None;
+                        if !chosen {
+                            view.dispatch(
+                                Input::ChangeNote {
+                                    note: id,
+                                    body: None,
+                                    assignee: Some(person),
+                                },
+                                cx,
+                            );
+                        }
+                        cx.notify();
+                    })
+                    .ok();
+                })
+                .child(label)
+        });
+        div()
+            .debug_selector(move || format!("pages-note-assign-{index}"))
+            .flex()
+            .flex_wrap()
+            .gap_1()
+            .children(chips)
+            .into_any_element()
     }
 
     fn draft_form(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -489,6 +577,24 @@ impl PageNotesPanel {
                 move |view, window, cx| view.begin(Compose::Edit(id), &body, window, cx),
             ));
         }
+        if mine || assigned_to_me {
+            actions = actions.child(self.small_button(
+                theme,
+                format!("pages-note-assign-button-{index}"),
+                "Assign",
+                ButtonKind::Ghost,
+                slot,
+                cx,
+                move |view, _, cx| {
+                    view.assigning = if view.assigning == Some(id) {
+                        None
+                    } else {
+                        Some(id)
+                    };
+                    cx.notify();
+                },
+            ));
+        }
         if mine || admin {
             actions = actions.child(self.small_button(
                 theme,
@@ -620,6 +726,9 @@ impl PageNotesPanel {
             )
             .child(replies)
             .children(composer)
+            .children(
+                (self.assigning == Some(id)).then(|| self.reassign_chips(theme, index, note, cx)),
+            )
             .child(actions)
             .into_any_element()
     }

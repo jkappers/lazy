@@ -44,6 +44,7 @@ struct World {
     effects: Rc<Recorder>,
     root: Entity<RootView>,
     me: User,
+    bob: User,
     workspace: WorkspaceId,
     general: ConversationId,
     /// A second channel the person is in, to move pages to.
@@ -77,6 +78,7 @@ fn start(cx: &mut TestAppContext, archived: bool) -> (World, &mut VisualTestCont
         effects,
         root,
         me: person("myself", "Me Myself"),
+        bob: person("bob", "Bob Okafor"),
         workspace: WorkspaceId::generate(),
         general: ConversationId::generate(),
         design: ConversationId::generate(),
@@ -160,7 +162,7 @@ impl World {
                         mention_count: 0,
                     },
                 ],
-                members: vec![self.me.clone()],
+                members: vec![self.me.clone(), self.bob.clone()],
                 head: EventSeq::ZERO,
             }],
         }
@@ -1163,13 +1165,57 @@ fn a_note_can_be_for_someone_else_and_cancel_makes_nothing(cx: &mut TestAppConte
     world.click(cx, "pages-body-input");
     cx.simulate_keystrokes(&format!("{m}-a {m}-alt-m"));
     cx.simulate_input("for you");
-    // The workspace has only the person themself, so there is nobody else to choose.
+    // The person themself, then the one other member.
     assert!(world.on_screen(cx, "pages-note-assignee-me"));
-    assert!(!world.on_screen(cx, "pages-note-assignee-0"));
+    assert!(world.on_screen(cx, "pages-note-assignee-0"));
+    assert!(!world.on_screen(cx, "pages-note-assignee-1"));
+    world.click(cx, "pages-note-assignee-0");
+    world.take_effects();
+    world.click(cx, "pages-note-save");
+    let requests = world.note_requests();
+    let [NoteRequest::Create { request, .. }] = &requests[..] else {
+        panic!("expected one create, got {requests:?}");
+    };
+    assert_eq!(request.assignee, Some(world.bob.id));
+
+    // Cancelling a second draft makes nothing.
+    world.click(cx, "pages-note-add");
+    world.click(cx, "pages-body-input");
+    cx.simulate_keystrokes(&format!("{m}-a {m}-alt-m"));
+    cx.simulate_input("never mind");
     world.take_effects();
     world.click(cx, "pages-note-cancel");
     assert!(!world.on_screen(cx, "pages-note-draft"));
     assert!(world.note_requests().is_empty(), "cancelling sends nothing");
+}
+
+#[gpui::test]
+fn an_existing_note_can_be_handed_to_someone_else(cx: &mut TestAppContext) {
+    let (world, cx) = start(cx, false);
+    world.reach(cx);
+    let page = world.open_page(cx);
+    let note = world.note_on(&page, "q", 5);
+    world.answer_notes(cx, &page, vec![note.clone()]);
+    world.click(cx, "pages-notes");
+    assert!(!world.on_screen(cx, "pages-note-assign-0"));
+    world.click(cx, "pages-note-assign-button-0");
+    assert!(world.on_screen(cx, "pages-note-assign-0"));
+    world.take_effects();
+    // Choosing the one it is already for sends nothing; choosing Bob sends a change.
+    world.click(cx, "pages-note-0-assign-0");
+    assert!(world.note_requests().is_empty());
+    world.click(cx, "pages-note-assign-button-0");
+    world.click(cx, "pages-note-0-assign-1");
+    let requests = world.note_requests();
+    let [NoteRequest::Update { note: id, request }] = &requests[..] else {
+        panic!("expected one update, got {requests:?}");
+    };
+    assert_eq!((*id, request.assignee), (note.id, Some(world.bob.id)));
+    assert_eq!(request.body, None);
+    assert!(
+        !world.on_screen(cx, "pages-note-assign-0"),
+        "the choices close"
+    );
 }
 
 #[gpui::test]
