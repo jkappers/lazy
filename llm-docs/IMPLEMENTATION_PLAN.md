@@ -567,7 +567,7 @@ Goal: long-form markdown documents that live in a channel, with a rich editor, a
   - [X] Formatting keys in the page body: bold, italic, strikethrough, and code wrap the selection in standard markdown markers (Cmd on a Mac, Ctrl elsewhere)
   - [X] Link key (Cmd/Ctrl+Alt+K, since Cmd/Ctrl+K is the quick switcher) with an address bar; the add-note key is in 8.5
   - [X] Slash menu ("/" at the start of a line, filtered by label or keyword; text, three headings, three kinds of list, quote, table, five alerts, code block, divider)
-  - [ ] A toolbar over the selection (the keys exist; there is no on-screen toolbar)
+  - [X] A format bar over the body (Bold, Italic, Strike, Code, Link, Note) that does what the keys do (a row above the body, not a floating toolbar at the selection)
   - [X] Code blocks with highlighting (rust, js, ts, go, php, css, python, shell, yaml, sql, json, diff, xml) and a Copy button
   - [ ] A language picker for a code block (the language is the word after the opening fence, typed in the source)
   - [X] `@` page links: a picker of the channel's pages (or a workspace search once text follows the `@`) that writes `[Title](lazy-page:id)`; the link opens the page, in its own channel

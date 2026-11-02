@@ -416,6 +416,20 @@ impl TextInput {
         self.edit(window, cx, |model| model.replace_range(range, text));
     }
 
+    /// Wraps the selection in `open` and `close` as one undo step, or takes them off if it is
+    /// already wrapped in exactly those; with nothing selected it writes the pair and puts the
+    /// caret between them. For a host's own buttons, which do what the formatting keys do.
+    pub fn wrap_selection(
+        &mut self,
+        open: &str,
+        close: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.goal_x = None;
+        self.edit(window, cx, |model| model.wrap_selection(open, close));
+    }
+
     /// Types `text` at the caret, replacing the selection, as one undo step.
     pub fn insert_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.goal_x = None;

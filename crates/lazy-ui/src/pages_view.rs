@@ -854,6 +854,98 @@ impl PagesView {
         }
     }
 
+    /// Wraps the selected words in a mark, as the formatting keys do.
+    fn format_selection(
+        &mut self,
+        open: &'static str,
+        close: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.body_input.update(cx, |input, cx| {
+            input.wrap_selection(open, close, window, cx);
+            input.focus(window, cx);
+        });
+    }
+
+    /// The row of buttons over the body that do what the formatting keys do.
+    fn format_bar(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let colors = theme.colors;
+        let this = cx.entity().downgrade();
+        let m = FormatMarkers::MARKDOWN;
+        type Act = Box<dyn Fn(&mut PagesView, &mut Window, &mut Context<PagesView>)>;
+        let marks: Vec<(&'static str, &'static str, &'static str, Act)> = vec![
+            (
+                "pages-format-bold",
+                "Bold",
+                "Bold",
+                Box::new(move |v, w, cx| v.format_selection(m.bold.0, m.bold.1, w, cx)),
+            ),
+            (
+                "pages-format-italic",
+                "Italic",
+                "Italic",
+                Box::new(move |v, w, cx| v.format_selection(m.italic.0, m.italic.1, w, cx)),
+            ),
+            (
+                "pages-format-strike",
+                "Strikethrough",
+                "Strike",
+                Box::new(move |v, w, cx| v.format_selection(m.strike.0, m.strike.1, w, cx)),
+            ),
+            (
+                "pages-format-code",
+                "Code",
+                "Code",
+                Box::new(move |v, w, cx| {
+                    if let Some((open, close)) = m.code {
+                        v.format_selection(open, close, w, cx);
+                    }
+                }),
+            ),
+            (
+                "pages-format-link",
+                "Link",
+                "Link",
+                Box::new(|v, w, cx| v.start_link(w, cx)),
+            ),
+            (
+                "pages-format-note",
+                "Add a note about the selection",
+                "Note",
+                Box::new(|v, w, cx| v.add_note_from_selection(w, cx)),
+            ),
+        ];
+        let buttons = marks.into_iter().map(|(id, label, text, act)| {
+            let to = this.clone();
+            div()
+                .id(id)
+                .debug_selector(move || id.to_owned())
+                .role(Role::Button)
+                .aria_label(label)
+                .px_2()
+                .py_0p5()
+                .rounded(theme.radii.small)
+                .border_1()
+                .border_color(colors.border)
+                .text_size(theme.type_scale.small)
+                .text_color(colors.text)
+                .cursor_pointer()
+                .hover(move |s| s.bg(colors.surface_hover))
+                .on_click(move |_, window, cx| {
+                    to.update(cx, |view, cx| act(view, window, cx)).ok();
+                })
+                .child(text)
+        });
+        div()
+            .debug_selector(|| "pages-format-bar".into())
+            .flex()
+            .flex_wrap()
+            .gap_1()
+            .children(buttons)
+            .into_any_element()
+    }
+
     fn toggle_trash(&mut self, cx: &mut Context<Self>) {
         self.showing_trash = !self.showing_trash;
         self.confirming_purge = None;
@@ -1986,6 +2078,7 @@ impl PagesView {
                                 .debug_selector(|| "pages-title-input".into())
                                 .child(self.title_input.clone()),
                         )
+                        .child(self.format_bar(theme, cx))
                         .child(
                             div()
                                 .debug_selector(|| "pages-body-input".into())

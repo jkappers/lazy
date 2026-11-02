@@ -2152,3 +2152,74 @@ fn a_reader_can_copy_code_too(cx: &mut TestAppContext) {
         Some("print(1)".to_owned())
     );
 }
+
+// --- The format bar ----------------------------------------------------------------------------
+
+#[gpui::test]
+fn the_format_bar_does_what_the_keys_do(cx: &mut TestAppContext) {
+    let (world, cx) = start(cx, false);
+    world.reach(cx);
+    let page = world.page("Notes", "word", 1);
+    world.click(cx, "sidebar-pages");
+    world.dispatch(
+        cx,
+        Input::PagesLoaded {
+            conversation: world.general,
+            result: Ok(PageList {
+                pages: vec![World::summary(&page)],
+            }),
+        },
+    );
+    world.click(cx, "pages-row-0");
+    world.dispatch(
+        cx,
+        Input::PageLoaded {
+            page: page.id,
+            result: Ok(page.clone()),
+        },
+    );
+    draw(cx);
+    assert!(world.on_screen(cx, "pages-format-bar"));
+    let m = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    };
+    world.click(cx, "pages-body-input");
+    cx.simulate_keystrokes(&format!("{m}-a"));
+
+    world.click(cx, "pages-format-bold");
+    assert_eq!(world.texts(cx).1, "**word**");
+    world.click(cx, "pages-format-bold");
+    assert_eq!(world.texts(cx).1, "word", "again takes it off");
+    world.click(cx, "pages-format-italic");
+    assert_eq!(world.texts(cx).1, "_word_");
+    world.click(cx, "pages-format-italic");
+    world.click(cx, "pages-format-strike");
+    assert_eq!(world.texts(cx).1, "~~word~~");
+    world.click(cx, "pages-format-strike");
+    world.click(cx, "pages-format-code");
+    assert_eq!(world.texts(cx).1, "`word`");
+    assert!(
+        world
+            .model
+            .read_with(cx, |m, _| m.core().open_page().unwrap().body.clone())
+            == "`word`",
+        "the core has what the buttons wrote, so it is saved"
+    );
+
+    // Link and Note open what their keys open.
+    world.click(cx, "pages-format-link");
+    assert!(world.on_screen(cx, "pages-link-bar"));
+    world.click(cx, "pages-link-cancel");
+    world.click(cx, "pages-format-note");
+    assert!(world.on_screen(cx, "pages-notes-panel"));
+}
+
+#[gpui::test]
+fn a_reader_has_no_format_bar(cx: &mut TestAppContext) {
+    let (world, cx) = start(cx, true);
+    world.reach(cx);
+    let _page = world.open_page(cx);
+    assert!(!world.on_screen(cx, "pages-format-bar"));
+}
