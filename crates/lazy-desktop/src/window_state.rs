@@ -268,7 +268,12 @@ impl Global for Held {}
 impl WindowStateWatcher {
     /// Starts watching `window` (call inside the window's creation or an update of it) and
     /// keeps the watcher alive for as long as the application runs.
-    pub fn watch(profile_dir: PathBuf, window: &mut Window, cx: &mut gpui::App) {
+    pub fn watch(
+        profile_dir: PathBuf,
+        window: &mut Window,
+        cx: &mut gpui::App,
+        may_close: impl Fn(&mut Window, &mut gpui::App) -> bool + 'static,
+    ) {
         let watcher = cx.new(|cx| {
             let bounds = cx.observe_window_bounds(window, |this: &mut Self, window, cx| {
                 this.changed(window, cx)
@@ -286,7 +291,7 @@ impl WindowStateWatcher {
                 watcher.latest = Some(Self::snapshot(window));
                 watcher.write();
             });
-            true
+            may_close(window, cx)
         });
         cx.set_global(Held(watcher));
     }
@@ -550,7 +555,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let (_view, cx) = cx.add_window_view(|_, _| Blank);
         let watched = dir.clone();
-        cx.update(|window, cx| WindowStateWatcher::watch(watched, window, cx));
+        cx.update(|window, cx| WindowStateWatcher::watch(watched, window, cx, |_, _| true));
         assert_eq!(
             load(&dir),
             None,

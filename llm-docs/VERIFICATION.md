@@ -608,3 +608,8 @@ Built and checked on the Coolify host with a user-local Rust 1.99.0 toolchain an
 - *Measured:* `lazy-ui/tests/pages.rs` passes 44 tests, 2 new: with the text selected, each of Bold, Italic, Strike and Code wraps it in the page's markers and pressing it again takes them off, the core holds what the buttons wrote (so it is saved), and Link and Note open the link bar and the notes panel; a reader has no bar. `TextInput` gains `wrap_selection`, the same operation the formatting keys use.
 - *Unverified:* the bar's look; it is a row above the body rather than a toolbar floating at the selection.
 
+## Closing the window with unsaved edits (D42, 2026-11-02)
+
+- *Measured:* `lazy-ui/tests/pages.rs` passes 47 tests, 3 new: with no page open, or a page with nothing unsaved, the window may close at once; with unsaved edits a close is refused and one save is asked for, typing while that save is on its way is saved too, and the window closes by itself when the last answer lands; a refused save (a stale revision) keeps the window open, and edits that cannot be saved hold a close up once and the second try closes. The desktop crate's `window_state` tests still pass with the new hook.
+- *Unverified:* in a real window and on quit paths other than closing the window (the Quit menu item, Cmd+Q, the OS shutting down); nothing is shown at the moment a close is held up beyond the page's own status.
+

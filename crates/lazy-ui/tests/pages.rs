@@ -2223,3 +2223,126 @@ fn a_reader_has_no_format_bar(cx: &mut TestAppContext) {
     let _page = world.open_page(cx);
     assert!(!world.on_screen(cx, "pages-format-bar"));
 }
+
+// --- Closing the window ------------------------------------------------------------------------
+
+impl World {
+    fn may_close(&self, cx: &mut VisualTestContext) -> bool {
+        self.root
+            .update_in(cx, |root, window, cx| root.may_close(window, cx))
+    }
+
+    fn window_open(&self, cx: &mut VisualTestContext) -> bool {
+        cx.update(|_, cx| !cx.windows().is_empty())
+    }
+
+    fn save_requests(&self) -> Vec<lazy_protocol::UpdatePageRequest> {
+        self.take_effects()
+            .into_iter()
+            .filter_map(|e| match e {
+                Effect::SavePage { request, .. } => Some(request),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+#[gpui::test]
+fn the_window_closes_at_once_when_nothing_is_unsaved(cx: &mut TestAppContext) {
+    let (world, cx) = start(cx, false);
+    world.reach(cx);
+    assert!(world.may_close(cx), "no page open");
+    let _page = world.open_page(cx);
+    assert!(world.may_close(cx), "a page with nothing unsaved");
+    assert!(world.window_open(cx));
+}
+
+#[gpui::test]
+fn closing_with_unsaved_edits_saves_them_and_then_closes(cx: &mut TestAppContext) {
+    let (world, cx) = start(cx, false);
+    world.reach(cx);
+    let page = world.open_page(cx);
+    world.click(cx, "pages-body-input");
+    cx.simulate_input(" more");
+    world.take_effects();
+
+    assert!(!world.may_close(cx), "not yet: the edits are not saved");
+    let saves = world.save_requests();
+    assert_eq!(saves.len(), 1, "it asks for the save");
+    assert!(saves[0].body.as_deref().unwrap().contains(" more"));
+    assert!(world.window_open(cx));
+
+    // Typing while the save is on its way is saved too, before the window goes.
+    cx.simulate_input("!");
+    world.dispatch(
+        cx,
+        Input::PageSaved {
+            page: page.id,
+            operation: saves[0].operation_id,
+            result: Ok(Page {
+                body: saves[0].body.clone().unwrap(),
+                revision: 2,
+                ..page.clone()
+            }),
+        },
+    );
+    assert!(world.window_open(cx), "there is still something unsaved");
+    let next = world.save_requests();
+    assert_eq!(next.len(), 1, "the new typing is sent");
+    assert!(next[0].body.as_deref().unwrap().contains('!'));
+    // The last answer lands: the window closes by itself. (Nothing may touch the window after
+    // that, so the dispatch is made without the helper that waits on it.)
+    world.model.update(cx, |model, cx| {
+        model.dispatch(
+            Input::PageSaved {
+                page: page.id,
+                operation: next[0].operation_id,
+                result: Ok(Page {
+                    body: next[0].body.clone().unwrap(),
+                    revision: 3,
+                    ..page.clone()
+                }),
+            },
+            cx,
+        )
+    });
+    assert!(
+        world.root.read_with(cx, |root, _| root.closed_after_save()),
+        "saved, so the window closes"
+    );
+}
+
+#[gpui::test]
+fn edits_that_cannot_be_saved_hold_the_close_up_once(cx: &mut TestAppContext) {
+    let (world, cx) = start(cx, false);
+    world.reach(cx);
+    let page = world.open_page(cx);
+    world.click(cx, "pages-body-input");
+    cx.simulate_input("x");
+    world.take_effects();
+
+    // The save is refused: the window stays, and the page says why.
+    assert!(!world.may_close(cx));
+    let saves = world.save_requests();
+    world.dispatch(
+        cx,
+        Input::PageSaved {
+            page: page.id,
+            operation: saves[0].operation_id,
+            result: Err(RequestError::Rejected(ApiError {
+                code: ErrorCode::StaleRevision,
+                message: "changed".into(),
+            })),
+        },
+    );
+    assert!(
+        world.window_open(cx),
+        "a refused save does not close the window"
+    );
+    // Asking to close again: the first try is held up, the second goes.
+    assert!(!world.may_close(cx), "held up once");
+    assert!(
+        world.may_close(cx),
+        "and then it closes, discarding the edits"
+    );
+}

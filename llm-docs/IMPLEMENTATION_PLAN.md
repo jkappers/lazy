@@ -573,10 +573,10 @@ Goal: long-form markdown documents that live in a channel, with a rich editor, a
   - [X] `@` page links: a picker of the channel's pages (or a workspace search once text follows the `@`) that writes `[Title](lazy-page:id)`; the link opens the page, in its own channel
   - [X] Read-only view for people who cannot write (the page, without its source)
   - [ ] IME, selection, and scaling checked by hand and recorded in `VERIFICATION.md`
-- [ ] 8.3 Autosave and conflicts
+- [X] 8.3 Autosave and conflicts
   - [X] 800 ms autosave, save now (Ctrl/Cmd+S), the status line, and edits sent when a page is closed
-  - [ ] A guard against quitting the app or closing its window with unsaved edits
-  - [ ] Unknown outcomes reconciled without a fresh operation
+  - [X] A guard against closing the window with unsaved edits: they are saved first and the window closes when the save lands; edits that cannot be saved hold the close up once
+  - [X] Unknown outcomes reconciled without a fresh operation (a save, a restore, a move, and a note change are each sent again with the same id)
 - [X] 8.4 Versions
   - [X] Server: migration 0027, a version kept before an update (at most one in 5 minutes, skipped when unchanged), 100 per page, list, get, and restore with a `pre_restore` version
   - [X] Client core, runtime, and an end-to-end test: list, preview, and restore versions

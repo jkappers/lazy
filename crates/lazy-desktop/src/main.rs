@@ -138,8 +138,13 @@ fn main() -> ExitCode {
                         window.refresh();
                     })
                     .detach();
-                WindowStateWatcher::watch(watched_profile, window, cx);
-                cx.new(|cx| RootView::new(model, window, cx))
+                let root = cx.new(|cx| RootView::new(model, window, cx));
+                // Closing the window with a page's edits unsaved saves them first (D42, 8.3).
+                let guarded = root.clone();
+                WindowStateWatcher::watch(watched_profile, window, cx, move |window, cx| {
+                    guarded.update(cx, |root, cx| root.may_close(window, cx))
+                });
+                root
             },
         );
         match opened {

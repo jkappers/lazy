@@ -4,7 +4,7 @@ use gpui::{
     AnyElement, Context, Entity, FocusHandle, IntoElement, Render, Subscription, Window, div,
     prelude::*, px,
 };
-use lazy_client_core::{Input, ServerSource, SessionPhase};
+use lazy_client_core::{Input, SaveState, ServerSource, SessionPhase};
 
 use crate::app_model::AppModel;
 use crate::fonts;
@@ -52,6 +52,14 @@ pub struct RootView {
     /// "New here? Join with an invitation", under the sign-in card.
     join_link_focus: FocusHandle,
     _onboarding_events: Option<Subscription>,
+    /// The window was asked to close while a page had edits that were not saved: they are being
+    /// saved, and the window closes when they are (D42, task 8.3).
+    closing: bool,
+    /// Edits that cannot be saved (a conflict, a failed save) held up a close once; a second try
+    /// closes anyway, so nobody is trapped.
+    close_warned: bool,
+    /// The window was closed by a close that waited for a save. For tests.
+    closed_after_save: bool,
 }
 
 impl RootView {
@@ -61,7 +69,11 @@ impl RootView {
         crate::theme::apply_appearance(cx, appearance);
         let sign_in = cx.new(|cx| SignInView::new(model.clone(), window, cx));
         let server_row = cx.new(|cx| ServerRow::new(model.clone(), window, cx));
-        cx.observe(&model, |_, _, cx| cx.notify()).detach();
+        cx.observe_in(&model, window, |this, _, window, cx| {
+            this.finish_closing(window, cx);
+            cx.notify();
+        })
+        .detach();
         let updates = crate::updates::model(cx);
         if let Some(updates) = &updates {
             cx.observe(updates, |_, _, cx| cx.notify()).detach();
@@ -83,11 +95,81 @@ impl RootView {
             joining: None,
             join_link_focus: cx.focus_handle().tab_stop(true),
             _onboarding_events: None,
+            closing: false,
+            close_warned: false,
+            closed_after_save: false,
         };
         if first_run {
             root.start_onboarding(window, cx);
         }
         root
+    }
+
+    /// Whether the window may close now. A page with edits that were not saved is saved first:
+    /// this answers no, asks for the save, and closes the window itself when it has landed. Edits
+    /// that cannot be saved as they are (someone else changed the page, or the save failed) are
+    /// shown by the page and hold the close up once; asking again closes, discarding them.
+    pub fn may_close(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some((dirty, save)) = self
+            .model
+            .read(cx)
+            .core()
+            .open_page()
+            .map(|open| (open.has_unsaved(), open.save.clone()))
+        else {
+            return true;
+        };
+        if !dirty && save != SaveState::Saving {
+            return true;
+        }
+        if matches!(save, SaveState::Conflict | SaveState::Failed(_)) {
+            if self.close_warned {
+                return true;
+            }
+            self.close_warned = true;
+            cx.notify();
+            return false;
+        }
+        self.close_warned = false;
+        self.closing = true;
+        self.model
+            .update(cx, |model, cx| model.dispatch(Input::SavePage, cx));
+        false
+    }
+
+    /// Whether the window was closed because the save a close waited for landed. For tests.
+    pub fn closed_after_save(&self) -> bool {
+        self.closed_after_save
+    }
+
+    /// While a close waits for a save: closes the window once nothing is left to save, saves what
+    /// was typed in the meantime, and gives up waiting if the save cannot succeed.
+    fn finish_closing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.closing {
+            return;
+        }
+        let state = self
+            .model
+            .read(cx)
+            .core()
+            .open_page()
+            .map(|open| (open.has_unsaved(), open.save.clone()));
+        match state {
+            None | Some((false, SaveState::Idle)) => {
+                self.closing = false;
+                self.closed_after_save = true;
+                window.remove_window();
+            }
+            Some((true, SaveState::Idle)) => {
+                // Typed while the save was on its way.
+                self.model
+                    .update(cx, |model, cx| model.dispatch(Input::SavePage, cx));
+            }
+            Some((_, SaveState::Conflict | SaveState::Failed(_))) => {
+                self.closing = false;
+            }
+            Some((_, SaveState::Saving)) => {}
+        }
     }
 
     /// A fresh set of first-run screens, listened to.
