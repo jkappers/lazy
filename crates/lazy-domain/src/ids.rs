@@ -69,6 +69,11 @@ uuid_id!(
     Uuid::now_v7()
 );
 uuid_id!(
+    /// One kept earlier state of a page.
+    PageVersionId,
+    Uuid::now_v7()
+);
+uuid_id!(
     /// A user group: a named set of people that a message can mention together.
     GroupId,
     Uuid::now_v7()

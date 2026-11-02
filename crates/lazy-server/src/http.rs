@@ -16,7 +16,7 @@ use axum::routing::{delete, get, patch, post, put};
 use futures_util::FutureExt;
 use lazy_domain::{
     AttachmentId, ConversationId, EmojiId, GroupId, InvitationId, MAX_WEBHOOK_BODY_BYTES,
-    MessageId, OperationId, PageId, UserId, WebhookId, WorkspaceId,
+    MessageId, OperationId, PageId, PageVersionId, UserId, WebhookId, WorkspaceId,
 };
 use lazy_protocol::api::paths;
 use lazy_protocol::{
@@ -32,15 +32,15 @@ use lazy_protocol::{
     HealthResponse, HistoryPage, HistoryQuery, InboxPage, InboxQuery, InboxReadResponse,
     IncomingWebhookResponse, InvitationList, InvitationResponse, LoginRequest, MarkReadRequest,
     MarkThreadReadRequest, MessageResponse, NotificationSettingsResponse, OpenConversationRequest,
-    OperationStatus, PROTOCOL_VERSION, PageList, PageListQuery, PageResponse, PeoplePage,
-    PeopleQuery, PersonResponse, RegisterRequest, RenameEmojiRequest, SavedPage, SavedQuery,
-    SavedResponse, SearchParams, SearchResponse, SendMessageRequest, SendMessageResponse,
-    SessionResponse, SetConversationNotificationPrefsRequest, SetDeactivatedRequest,
-    SetFavoriteRequest, SetReactionRequest, SetRoleRequest, SetSavedRequest, SetStatusRequest,
-    SetThreadFollowRequest, StatusResponse, ThreadStateResponse, UpdateConversationRequest,
-    UpdateGroupRequest, UpdatePageRequest, UpdateWorkspaceRequest, UserStateResponse,
-    WebhookDeliveriesResponse, WebhookDeliveryOutcome, WebhooksResponse, WorkspaceResponse,
-    WorkspaceWebhooksResponse,
+    OperationStatus, PROTOCOL_VERSION, PageList, PageListQuery, PageResponse, PageVersionList,
+    PageVersionResponse, PeoplePage, PeopleQuery, PersonResponse, RegisterRequest,
+    RenameEmojiRequest, RestorePageVersionRequest, SavedPage, SavedQuery, SavedResponse,
+    SearchParams, SearchResponse, SendMessageRequest, SendMessageResponse, SessionResponse,
+    SetConversationNotificationPrefsRequest, SetDeactivatedRequest, SetFavoriteRequest,
+    SetReactionRequest, SetRoleRequest, SetSavedRequest, SetStatusRequest, SetThreadFollowRequest,
+    StatusResponse, ThreadStateResponse, UpdateConversationRequest, UpdateGroupRequest,
+    UpdatePageRequest, UpdateWorkspaceRequest, UserStateResponse, WebhookDeliveriesResponse,
+    WebhookDeliveryOutcome, WebhooksResponse, WorkspaceResponse, WorkspaceWebhooksResponse,
 };
 use serde::de::DeserializeOwned;
 use tower_http::timeout::TimeoutLayer;
@@ -116,6 +116,12 @@ pub fn router(state: AppState) -> Router {
         )
         .route(paths::PAGE_RESTORE_ROUTE, post(restore_page))
         .route(paths::PAGE_PURGE_ROUTE, delete(purge_page))
+        .route(paths::PAGE_VERSIONS_ROUTE, get(list_page_versions))
+        .route(paths::PAGE_VERSION_ROUTE, get(get_page_version))
+        .route(
+            paths::PAGE_VERSION_RESTORE_ROUTE,
+            post(restore_page_version),
+        )
         .route(
             paths::WEBHOOKS_ROUTE,
             post(create_webhook).get(list_webhooks),
@@ -1468,6 +1474,36 @@ async fn restore_page(
     ApiPath(page_id): ApiPath<PageId>,
 ) -> Result<Json<PageResponse>, AppError> {
     let page = pages::restore_page(&state.pool, principal.user_id, page_id).await?;
+    Ok(Json(PageResponse { page }))
+}
+
+async fn list_page_versions(
+    State(state): State<AppState>,
+    Auth(principal): Auth,
+    ApiPath(page_id): ApiPath<PageId>,
+) -> Result<Json<PageVersionList>, AppError> {
+    pages::list_versions(&state.pool, principal.user_id, page_id)
+        .await
+        .map(Json)
+}
+
+async fn get_page_version(
+    State(state): State<AppState>,
+    Auth(principal): Auth,
+    ApiPath((page_id, version_id)): ApiPath<(PageId, PageVersionId)>,
+) -> Result<Json<PageVersionResponse>, AppError> {
+    let version = pages::get_version(&state.pool, principal.user_id, page_id, version_id).await?;
+    Ok(Json(PageVersionResponse { version }))
+}
+
+async fn restore_page_version(
+    State(state): State<AppState>,
+    Auth(principal): Auth,
+    ApiPath((page_id, version_id)): ApiPath<(PageId, PageVersionId)>,
+    ApiJson(request): ApiJson<RestorePageVersionRequest>,
+) -> Result<Json<PageResponse>, AppError> {
+    let page = pages::restore_version(&state.pool, principal.user_id, page_id, version_id, request)
+        .await?;
     Ok(Json(PageResponse { page }))
 }
 

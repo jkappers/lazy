@@ -533,3 +533,8 @@ Built and checked on the Coolify host with a user-local Rust 1.99.0 toolchain an
 - *Observed:* the 6 failing `text_input` tests (also failing without any pages work) include ones that send `ctrl-` keys, which this input binds as `cmd-` on a Mac; that may explain some of them. Not investigated further.
 - *Unverified:* the keys through a real window and input method.
 
+## Page history, server side (D42, 2026-11-02)
+
+- *Measured:* `lazy-server/tests/pages.rs` passes 17 tests on the `pages` Postgres instance, 8 new for versions: the first edit keeps the page as it was and later edits within the interval keep nothing; after the interval the next edit keeps again, newest first, with a body on read; an edit that changes nothing keeps nothing; a page equal to its latest version is not kept again; a version says who wrote what it holds (two people); with 100 versions kept, one more removes the oldest; a restore makes the version current, keeps the replaced state as `pre_restore`, can itself be undone, repeats safely for the latest operation, and is `stale_revision` for an older one or a wrong base; a version of another page is `not_found`; restoring what the page already says makes no revision; a person who reads a public channel without joining sees the history but cannot restore; a private channel's history is hidden from outsiders; a trashed page cannot be restored into; removing a page for good removes its history. `upgrade` and `log_server` pass with the migration count at 27.
+- *Unverified:* the cost of keeping a version of a page near the 1,000,000-character limit on every fifth minute of editing.
+

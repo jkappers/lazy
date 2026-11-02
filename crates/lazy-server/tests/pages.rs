@@ -5,9 +5,12 @@ mod common;
 
 use common::*;
 use futures_util::future::join_all;
-use lazy_domain::{ConversationId, OperationId, PageId};
+use lazy_domain::{ConversationId, OperationId, PageId, PageVersionId};
 use lazy_protocol::api::paths;
-use lazy_protocol::{ErrorCode, Page, PageList, PageResponse};
+use lazy_protocol::{
+    ErrorCode, Page, PageList, PageResponse, PageVersion, PageVersionList, PageVersionReason,
+    PageVersionResponse,
+};
 use serde_json::json;
 use sqlx::PgPool;
 
@@ -553,5 +556,423 @@ async fn simultaneous_saves_from_one_revision_let_one_win(pool: PgPool) {
     let current = page_of(app.get_page_raw(&alice, page.id).await).await;
     assert_eq!(current.revision, 2);
     assert!(current.body.starts_with("writer "));
+    app.server.shutdown().await.unwrap();
+}
+
+// --- Versions ----------------------------------------------------------------------------------
+
+impl App {
+    async fn versions(&self, who: &Account, page: &Page) -> Vec<lazy_protocol::PageVersionSummary> {
+        let response = self
+            .call(
+                reqwest::Method::GET,
+                &paths::page_versions(page.id),
+                who,
+                None,
+            )
+            .await;
+        assert!(
+            response.status().is_success(),
+            "versions: {}",
+            response.status()
+        );
+        response
+            .json::<PageVersionList>()
+            .await
+            .expect("json")
+            .versions
+    }
+
+    async fn version_raw(
+        &self,
+        who: &Account,
+        page: PageId,
+        version: PageVersionId,
+    ) -> reqwest::Response {
+        self.call(
+            reqwest::Method::GET,
+            &paths::page_version(page, version),
+            who,
+            None,
+        )
+        .await
+    }
+
+    async fn restore_version_raw(
+        &self,
+        who: &Account,
+        page: PageId,
+        version: PageVersionId,
+        operation: OperationId,
+        base_revision: u32,
+    ) -> reqwest::Response {
+        self.call(
+            reqwest::Method::POST,
+            &paths::page_version_restore(page, version),
+            who,
+            Some(json!({ "operation_id": operation, "base_revision": base_revision })),
+        )
+        .await
+    }
+
+    /// Makes every kept version of the page older than the automatic interval.
+    async fn age_versions(&self, page: PageId) {
+        sqlx::query(
+            "UPDATE page_versions SET created_at = created_at - interval '10 minutes' WHERE page_id = $1",
+        )
+        .bind(page.as_uuid())
+        .execute(&self.pool)
+        .await
+        .unwrap();
+    }
+
+    async fn version_rows(&self, page: PageId) -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM page_versions WHERE page_id = $1")
+            .bind(page.as_uuid())
+            .fetch_one(&self.pool)
+            .await
+            .unwrap()
+    }
+}
+
+#[sqlx::test]
+async fn an_edit_keeps_the_page_as_it_was_at_most_once_in_five_minutes(pool: PgPool) {
+    let app = App::start(pool).await;
+    let alice = app.register("alice").await;
+    let page = app.create_page(&alice, app.general, "Plan", "one").await;
+    assert!(
+        app.versions(&alice, &page).await.is_empty(),
+        "a new page has no history"
+    );
+
+    let two = app.save(&alice, &page, json!({ "body": "two" })).await;
+    let versions = app.versions(&alice, &page).await;
+    assert_eq!(versions.len(), 1, "the first edit keeps what it replaced");
+    assert_eq!(versions[0].reason, PageVersionReason::Autosave);
+    assert_eq!(
+        (versions[0].revision, versions[0].user_id),
+        (1, alice.user.id)
+    );
+    let kept = page_version(&app, &alice, page.id, versions[0].id).await;
+    assert_eq!(
+        (kept.summary.title.as_str(), kept.body.as_str()),
+        ("Plan", "one")
+    );
+
+    // Edits soon after keep nothing more.
+    let three = app.save(&alice, &two, json!({ "body": "three" })).await;
+    assert_eq!(app.versions(&alice, &page).await.len(), 1);
+
+    // After the interval the next edit keeps the page as it then was.
+    app.age_versions(page.id).await;
+    let four = app
+        .save(&alice, &three, json!({ "title": "Renamed" }))
+        .await;
+    let versions = app.versions(&alice, &page).await;
+    assert_eq!(versions.len(), 2);
+    assert_eq!(versions[0].revision, 3, "newest first");
+    let newest = page_version(&app, &alice, page.id, versions[0].id).await;
+    assert_eq!(
+        (newest.summary.title.as_str(), newest.body.as_str()),
+        ("Plan", "three")
+    );
+
+    // An edit that changes nothing keeps nothing.
+    app.age_versions(page.id).await;
+    app.save(
+        &alice,
+        &four,
+        json!({ "title": "Renamed", "body": "three" }),
+    )
+    .await;
+    assert_eq!(app.versions(&alice, &page).await.len(), 2);
+    app.server.shutdown().await.unwrap();
+}
+
+async fn page_version(app: &App, who: &Account, page: PageId, id: PageVersionId) -> PageVersion {
+    let response = app.version_raw(who, page, id).await;
+    assert!(
+        response.status().is_success(),
+        "version: {}",
+        response.status()
+    );
+    response
+        .json::<PageVersionResponse>()
+        .await
+        .expect("json")
+        .version
+}
+
+#[sqlx::test]
+async fn a_page_equal_to_its_latest_version_is_not_kept_again(pool: PgPool) {
+    let app = App::start(pool).await;
+    let alice = app.register("alice").await;
+    let one = app.create_page(&alice, app.general, "T", "one").await;
+    let two = app.save(&alice, &one, json!({ "body": "two" })).await; // keeps "one"
+    let back = app.save(&alice, &two, json!({ "body": "one" })).await; // too soon to keep
+    app.age_versions(one.id).await;
+    app.save(&alice, &back, json!({ "body": "three" })).await;
+    assert_eq!(
+        app.versions(&alice, &one).await.len(),
+        1,
+        "the page was \"one\", which the latest version already holds"
+    );
+    app.server.shutdown().await.unwrap();
+}
+
+#[sqlx::test]
+async fn a_version_says_who_wrote_what_it_holds(pool: PgPool) {
+    let app = App::start(pool).await;
+    let alice = app.register("alice").await;
+    let bob = app.register("bob").await;
+    let page = app.create_page(&alice, app.general, "T", "alice's").await;
+    let by_bob = app.save(&bob, &page, json!({ "body": "bob's" })).await;
+    app.age_versions(page.id).await;
+    app.save(&alice, &by_bob, json!({ "body": "alice again" }))
+        .await;
+
+    let versions = app.versions(&alice, &page).await;
+    assert_eq!(versions.len(), 2);
+    // Newest first: bob's words, which alice replaced, then alice's, which bob replaced.
+    assert_eq!(versions[0].user_id, bob.user.id);
+    assert_eq!(versions[1].user_id, alice.user.id);
+    app.server.shutdown().await.unwrap();
+}
+
+#[sqlx::test]
+async fn only_the_newest_hundred_versions_are_kept(pool: PgPool) {
+    let app = App::start(pool).await;
+    let alice = app.register("alice").await;
+    let page = app.create_page(&alice, app.general, "T", "start").await;
+    // A hundred old versions, one a minute apart, the oldest first.
+    sqlx::query(
+        "INSERT INTO page_versions (id, page_id, user_id, title, body, revision, reason, created_at) \
+         SELECT gen_random_uuid(), $1, $2, 'T', 'old ' || n, 1, 'autosave', \
+                clock_timestamp() - make_interval(mins => 1000 - n) \
+         FROM generate_series(1, 100) n",
+    )
+    .bind(page.id.as_uuid())
+    .bind(alice.user.id.as_uuid())
+    .execute(&app.pool)
+    .await
+    .unwrap();
+    let oldest: PageVersionId = sqlx::query_scalar::<_, uuid::Uuid>(
+        "SELECT id FROM page_versions WHERE page_id = $1 ORDER BY created_at ASC LIMIT 1",
+    )
+    .bind(page.id.as_uuid())
+    .fetch_one(&app.pool)
+    .await
+    .map(PageVersionId::from_uuid)
+    .unwrap();
+
+    // Those are all older than five minutes, so this edit keeps one more: 101, then the oldest goes.
+    app.save(&alice, &page, json!({ "body": "next" })).await;
+    assert_eq!(app.version_rows(page.id).await, 100);
+    denied(
+        app.version_raw(&alice, page.id, oldest).await,
+        ErrorCode::NotFound,
+    )
+    .await;
+    assert_eq!(app.versions(&alice, &page).await[0].revision, 1);
+    app.server.shutdown().await.unwrap();
+}
+
+#[sqlx::test]
+async fn restoring_makes_a_version_current_and_keeps_what_it_replaced(pool: PgPool) {
+    let app = App::start(pool).await;
+    let alice = app.register("alice").await;
+    let one = app
+        .create_page(&alice, app.general, "First title", "one")
+        .await;
+    let two = app
+        .save(&alice, &one, json!({ "title": "Second", "body": "two" }))
+        .await;
+    let first = app.versions(&alice, &one).await[0].id;
+
+    let operation = OperationId::generate();
+    let restored = page_of(
+        app.restore_version_raw(&alice, one.id, first, operation, two.revision)
+            .await,
+    )
+    .await;
+    assert_eq!(
+        (
+            restored.title.as_str(),
+            restored.body.as_str(),
+            restored.revision
+        ),
+        ("First title", "one", 3)
+    );
+
+    // The answer was lost; the same restore sent again changes nothing.
+    let again = page_of(
+        app.restore_version_raw(&alice, one.id, first, operation, two.revision)
+            .await,
+    )
+    .await;
+    assert_eq!(again, restored);
+    assert_eq!(app.version_rows(one.id).await, 2, "and keeps nothing more");
+
+    // What the restore replaced was kept first, so it can itself be undone.
+    let versions = app.versions(&alice, &one).await;
+    assert_eq!(versions[0].reason, PageVersionReason::PreRestore);
+    let undo = page_version(&app, &alice, one.id, versions[0].id).await;
+    assert_eq!(
+        (undo.summary.title.as_str(), undo.body.as_str()),
+        ("Second", "two")
+    );
+    let back = page_of(
+        app.restore_version_raw(
+            &alice,
+            one.id,
+            undo.summary.id,
+            OperationId::generate(),
+            restored.revision,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!((back.title.as_str(), back.body.as_str()), ("Second", "two"));
+
+    // Only the latest operation repeats safely: the first restore, sent again now, is stale.
+    denied(
+        app.restore_version_raw(&alice, one.id, first, operation, two.revision)
+            .await,
+        ErrorCode::StaleRevision,
+    )
+    .await;
+    app.server.shutdown().await.unwrap();
+}
+
+#[sqlx::test]
+async fn a_restore_is_checked_like_a_save(pool: PgPool) {
+    let app = App::start(pool).await;
+    let alice = app.register("alice").await;
+    let page = app.create_page(&alice, app.general, "T", "one").await;
+    let two = app.save(&alice, &page, json!({ "body": "two" })).await;
+    let version = app.versions(&alice, &page).await[0].id;
+
+    denied(
+        app.restore_version_raw(&alice, page.id, version, OperationId::generate(), 1)
+            .await,
+        ErrorCode::StaleRevision,
+    )
+    .await;
+    assert_eq!(
+        page_of(app.get_page_raw(&alice, page.id).await).await,
+        two,
+        "nothing changed"
+    );
+    assert_eq!(app.version_rows(page.id).await, 1, "and nothing was kept");
+
+    // A version of another page is not found.
+    let other = app.create_page(&alice, app.general, "Other", "x").await;
+    app.save(&alice, &other, json!({ "body": "y" })).await;
+    let theirs = app.versions(&alice, &other).await[0].id;
+    denied(
+        app.restore_version_raw(
+            &alice,
+            page.id,
+            theirs,
+            OperationId::generate(),
+            two.revision,
+        )
+        .await,
+        ErrorCode::NotFound,
+    )
+    .await;
+    denied(
+        app.version_raw(&alice, page.id, theirs).await,
+        ErrorCode::NotFound,
+    )
+    .await;
+
+    // Restoring what the page already says makes no revision.
+    app.save(&alice, &two, json!({ "body": "one" })).await;
+    let current = page_of(app.get_page_raw(&alice, page.id).await).await;
+    let same = page_of(
+        app.restore_version_raw(
+            &alice,
+            page.id,
+            version,
+            OperationId::generate(),
+            current.revision,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(same.revision, current.revision);
+    app.server.shutdown().await.unwrap();
+}
+
+#[sqlx::test]
+async fn versions_follow_the_channel(pool: PgPool) {
+    let app = App::start(pool).await;
+    let owner = app.register("owner").await;
+    let alice = app.register("alice").await;
+    let public = app.create_channel(&owner, "notes", "public").await;
+    let page = app.create_page(&owner, public.id, "Notes", "one").await;
+    let two = app.save(&owner, &page, json!({ "body": "two" })).await;
+    let version = app.versions(&owner, &page).await[0].id;
+
+    // Alice reads a public channel without joining it: she sees the history, but cannot restore.
+    assert_eq!(app.versions(&alice, &page).await.len(), 1);
+    page_version(&app, &alice, page.id, version).await;
+    denied(
+        app.restore_version_raw(
+            &alice,
+            page.id,
+            version,
+            OperationId::generate(),
+            two.revision,
+        )
+        .await,
+        ErrorCode::Forbidden,
+    )
+    .await;
+
+    // A private channel's history is hidden from outsiders.
+    let private = app.create_channel(&owner, "secret", "private").await;
+    let secret = app.create_page(&owner, private.id, "S", "a").await;
+    app.save(&owner, &secret, json!({ "body": "b" })).await;
+    denied(
+        app.call(
+            reqwest::Method::GET,
+            &paths::page_versions(secret.id),
+            &alice,
+            None,
+        )
+        .await,
+        ErrorCode::NotFound,
+    )
+    .await;
+
+    // A trashed page cannot be restored into.
+    app.trash_raw(&owner, page.id).await;
+    denied(
+        app.restore_version_raw(
+            &owner,
+            page.id,
+            version,
+            OperationId::generate(),
+            two.revision,
+        )
+        .await,
+        ErrorCode::Forbidden,
+    )
+    .await;
+    app.server.shutdown().await.unwrap();
+}
+
+#[sqlx::test]
+async fn purging_a_page_removes_its_history(pool: PgPool) {
+    let app = App::start(pool).await;
+    let alice = app.register("alice").await;
+    let page = app.create_page(&alice, app.general, "T", "one").await;
+    app.save(&alice, &page, json!({ "body": "two" })).await;
+    assert_eq!(app.version_rows(page.id).await, 1);
+    app.trash_raw(&alice, page.id).await;
+    assert_eq!(app.purge_raw(&alice, page.id).await.status(), 204);
+    assert_eq!(app.version_rows(page.id).await, 0);
     app.server.shutdown().await.unwrap();
 }

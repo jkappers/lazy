@@ -7,9 +7,11 @@
 //! page's row.
 
 use lazy_domain::page::{self, PageFacts};
-use lazy_domain::{ConversationId, PageId, Timestamp, UserId};
+use lazy_domain::{ConversationId, PageId, PageVersionId, Timestamp, UserId};
 use lazy_protocol::{
-    CreatePageRequest, ErrorCode, Page, PageBodyMode, PageList, PageSummary, UpdatePageRequest,
+    CreatePageRequest, ErrorCode, Page, PageBodyMode, PageList, PageSummary, PageVersion,
+    PageVersionList, PageVersionReason, PageVersionSummary, RestorePageVersionRequest,
+    UpdatePageRequest,
 };
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use time::OffsetDateTime;
@@ -119,9 +121,9 @@ pub async fn create_page(
         return Err(AppError::forbidden("you cannot create pages here"));
     }
     let row: PageRow = sqlx::query_as(concat!(
-        "INSERT INTO pages (id, workspace_id, conversation_id, creator_id, title, body, create_hash, \
-                            created_at, updated_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, clock_timestamp(), clock_timestamp()) \
+        "INSERT INTO pages (id, workspace_id, conversation_id, creator_id, updated_by, title, body, \
+                            create_hash, created_at, updated_at) \
+         VALUES ($1, $2, $3, $4, $4, $5, $6, $7, clock_timestamp(), clock_timestamp()) \
          RETURNING ",
         columns!()
     ))
@@ -246,9 +248,14 @@ pub async fn update_page(
     page::check_body(&new_body).map_err(invalid)?;
 
     let changed = new_title != row.title || new_body != row.body;
+    if changed {
+        keep_version(&mut tx, id, PageVersionReason::Autosave).await?;
+    }
     let updated: PageRow = sqlx::query_as(concat!(
         "UPDATE pages SET title = $2, body = $3, last_operation_id = $4, \
-                revision = revision + $5, updated_at = CASE WHEN $5 = 1 THEN clock_timestamp() ELSE updated_at END \
+                revision = revision + $5, \
+                updated_at = CASE WHEN $5 = 1 THEN clock_timestamp() ELSE updated_at END, \
+                updated_by = CASE WHEN $5 = 1 THEN $6 ELSE updated_by END \
          WHERE id = $1 RETURNING ",
         columns!()
     ))
@@ -257,6 +264,7 @@ pub async fn update_page(
     .bind(&new_body)
     .bind(request.operation_id.as_uuid())
     .bind(i32::from(changed))
+    .bind(actor.as_uuid())
     .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -393,4 +401,206 @@ async fn begin_page(
             other => other,
         })?;
     Ok((tx, loaded, conversation))
+}
+
+// --- Versions ----------------------------------------------------------------------------------
+
+#[derive(sqlx::FromRow)]
+struct VersionRow {
+    id: Uuid,
+    page_id: Uuid,
+    user_id: Uuid,
+    title: String,
+    body: String,
+    revision: i32,
+    reason: String,
+    created_at: OffsetDateTime,
+}
+
+macro_rules! version_columns {
+    () => {
+        "id, page_id, user_id, title, body, revision, reason, created_at"
+    };
+}
+
+impl VersionRow {
+    fn summary(&self) -> Result<PageVersionSummary, AppError> {
+        Ok(PageVersionSummary {
+            id: PageVersionId::from_uuid(self.id),
+            page_id: PageId::from_uuid(self.page_id),
+            user_id: UserId::from_uuid(self.user_id),
+            title: self.title.clone(),
+            revision: u32::try_from(self.revision)
+                .map_err(|_| AppError::internal("stored version revision is negative"))?,
+            reason: match self.reason.as_str() {
+                "autosave" => PageVersionReason::Autosave,
+                "pre_restore" => PageVersionReason::PreRestore,
+                other => {
+                    return Err(AppError::internal(format!(
+                        "unknown version reason {other:?}"
+                    )));
+                }
+            },
+            created_at: Timestamp::from(self.created_at),
+        })
+    }
+
+    fn into_version(self) -> Result<PageVersion, AppError> {
+        Ok(PageVersion {
+            summary: self.summary()?,
+            body: self.body,
+        })
+    }
+}
+
+/// Keeps the page's current title and body as a version, inside the transaction that is about to
+/// replace them. An `autosave` is kept only when none was kept in the last
+/// [`page::VERSION_INTERVAL_SECS`] seconds and the page differs from the latest one kept; a
+/// `pre_restore` is always kept. Then versions beyond [`page::MAX_VERSIONS`] are removed, oldest
+/// first. The caller holds the page's row.
+async fn keep_version(
+    conn: &mut PgConnection,
+    id: PageId,
+    reason: PageVersionReason,
+) -> Result<(), AppError> {
+    let reason = match reason {
+        PageVersionReason::Autosave => "autosave",
+        PageVersionReason::PreRestore => "pre_restore",
+    };
+    sqlx::query(
+        "INSERT INTO page_versions (id, page_id, user_id, title, body, revision, reason, created_at) \
+         SELECT $1, p.id, p.updated_by, p.title, p.body, p.revision, $3, clock_timestamp() \
+         FROM pages p \
+         WHERE p.id = $2 \
+           AND ($3 = 'pre_restore' OR ( \
+                NOT EXISTS (SELECT 1 FROM page_versions v WHERE v.page_id = p.id \
+                            AND v.created_at > clock_timestamp() - make_interval(secs => $4)) \
+                AND NOT EXISTS (SELECT 1 FROM page_versions v WHERE v.page_id = p.id \
+                                AND v.title = p.title AND v.body = p.body \
+                                AND v.created_at = (SELECT max(created_at) FROM page_versions \
+                                                    WHERE page_id = p.id))))",
+    )
+    .bind(PageVersionId::generate().as_uuid())
+    .bind(id.as_uuid())
+    .bind(reason)
+    .bind(page::VERSION_INTERVAL_SECS as f64)
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query(
+        "DELETE FROM page_versions WHERE page_id = $1 AND id NOT IN ( \
+             SELECT id FROM page_versions WHERE page_id = $1 \
+             ORDER BY created_at DESC, id DESC LIMIT $2)",
+    )
+    .bind(id.as_uuid())
+    .bind(page::MAX_VERSIONS)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// Lists a page's kept versions, newest first, to anyone who can read its channel.
+pub async fn list_versions(
+    pool: &PgPool,
+    actor: UserId,
+    id: PageId,
+) -> Result<PageVersionList, AppError> {
+    let (mut tx, _, _) = begin_page(pool, actor, id).await?;
+    let rows: Vec<VersionRow> = sqlx::query_as(concat!(
+        "SELECT ",
+        version_columns!(),
+        " FROM page_versions WHERE page_id = $1 ORDER BY created_at DESC, id DESC"
+    ))
+    .bind(id.as_uuid())
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let versions = rows
+        .iter()
+        .map(VersionRow::summary)
+        .collect::<Result<_, _>>()?;
+    Ok(PageVersionList { versions })
+}
+
+/// Returns one kept version, with its text. A version of another page is `not_found`.
+pub async fn get_version(
+    pool: &PgPool,
+    actor: UserId,
+    id: PageId,
+    version: PageVersionId,
+) -> Result<PageVersion, AppError> {
+    let (mut tx, _, _) = begin_page(pool, actor, id).await?;
+    let row = fetch_version(&mut tx, id, version).await?;
+    tx.commit().await?;
+    row.into_version()
+}
+
+async fn fetch_version(
+    conn: &mut PgConnection,
+    id: PageId,
+    version: PageVersionId,
+) -> Result<VersionRow, AppError> {
+    sqlx::query_as(concat!(
+        "SELECT ",
+        version_columns!(),
+        " FROM page_versions WHERE id = $1 AND page_id = $2"
+    ))
+    .bind(version.as_uuid())
+    .bind(id.as_uuid())
+    .fetch_optional(conn)
+    .await?
+    .ok_or_else(|| AppError::not_found("version not found"))
+}
+
+/// Makes a kept version the page's current title and body. See [`RestorePageVersionRequest`].
+pub async fn restore_version(
+    pool: &PgPool,
+    actor: UserId,
+    id: PageId,
+    version: PageVersionId,
+    request: RestorePageVersionRequest,
+) -> Result<Page, AppError> {
+    let (mut tx, loaded, _) = begin_page(pool, actor, id).await?;
+    let row = fetch_row(&mut tx, id, true).await?.ok_or_else(not_found)?;
+    let facts = row.facts(&loaded);
+    if row.trashed_at.is_some() {
+        return Err(AppError::forbidden("this page is in the trash"));
+    }
+    if !facts.can_edit() {
+        return Err(AppError::forbidden("you cannot edit this page"));
+    }
+    if row.last_operation_id == Some(request.operation_id.as_uuid()) {
+        tx.commit().await?;
+        return row.into_page();
+    }
+    let kept = fetch_version(&mut tx, id, version).await?;
+    let current = u32::try_from(row.revision)
+        .map_err(|_| AppError::internal("stored page revision is negative"))?;
+    if request.base_revision != current {
+        return Err(AppError::new(
+            ErrorCode::StaleRevision,
+            "the page has been changed since; fetch the current version",
+        ));
+    }
+    let changed = kept.title != row.title || kept.body != row.body;
+    if changed {
+        keep_version(&mut tx, id, PageVersionReason::PreRestore).await?;
+    }
+    let updated: PageRow = sqlx::query_as(concat!(
+        "UPDATE pages SET title = $2, body = $3, last_operation_id = $4, \
+                revision = revision + $5, \
+                updated_at = CASE WHEN $5 = 1 THEN clock_timestamp() ELSE updated_at END, \
+                updated_by = CASE WHEN $5 = 1 THEN $6 ELSE updated_by END \
+         WHERE id = $1 RETURNING ",
+        columns!()
+    ))
+    .bind(id.as_uuid())
+    .bind(&kept.title)
+    .bind(&kept.body)
+    .bind(request.operation_id.as_uuid())
+    .bind(i32::from(changed))
+    .bind(actor.as_uuid())
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    updated.into_page()
 }

@@ -8,8 +8,8 @@ use lazy_domain::workspace::WorkspaceSettings;
 use lazy_domain::{
     AttachmentId, ChannelName, ChannelVisibility, ConversationId, ConversationKind, DisplayName,
     EmojiId, EmojiName, EventSeq, GroupHandle, GroupId, InvitationId, MessageDocument, MessageId,
-    OperationId, PageId, ReactionEmoji, Timestamp, UserId, Username, WebhookId, WorkspaceId,
-    WorkspaceName, WorkspaceRole,
+    OperationId, PageId, PageVersionId, ReactionEmoji, Timestamp, UserId, Username, WebhookId,
+    WorkspaceId, WorkspaceName, WorkspaceRole,
 };
 use serde::{Deserialize, Serialize};
 
@@ -20,7 +20,7 @@ pub mod paths {
     use lazy_domain::connector::ConnectorProvider;
     use lazy_domain::{
         AttachmentId, ConversationId, EmojiId, GroupId, InvitationId, MessageId, OperationId,
-        PageId, UserId, WebhookId, WorkspaceId,
+        PageId, PageVersionId, UserId, WebhookId, WorkspaceId,
     };
 
     pub const HEALTH: &str = "/healthz";
@@ -48,6 +48,13 @@ pub mod paths {
     pub const PAGE_RESTORE_ROUTE: &str = "/v1/pages/{page_id}/restore";
     /// `DELETE` removes a trashed page for good.
     pub const PAGE_PURGE_ROUTE: &str = "/v1/pages/{page_id}/purge";
+    /// `GET` lists a page's kept earlier states, newest first.
+    pub const PAGE_VERSIONS_ROUTE: &str = "/v1/pages/{page_id}/versions";
+    /// `GET` returns one kept state, with its text.
+    pub const PAGE_VERSION_ROUTE: &str = "/v1/pages/{page_id}/versions/{version_id}";
+    /// `POST` makes a kept state the page's current one.
+    pub const PAGE_VERSION_RESTORE_ROUTE: &str =
+        "/v1/pages/{page_id}/versions/{version_id}/restore";
     /// `PUT` replaces the caller's notification settings for a workspace.
     pub const NOTIFICATION_SETTINGS_ROUTE: &str =
         "/v1/workspaces/{workspace_id}/notification-settings";
@@ -477,6 +484,18 @@ pub mod paths {
 
     pub fn page_restore(page_id: PageId) -> String {
         format!("/v1/pages/{page_id}/restore")
+    }
+
+    pub fn page_versions(page_id: PageId) -> String {
+        format!("/v1/pages/{page_id}/versions")
+    }
+
+    pub fn page_version(page_id: PageId, version_id: PageVersionId) -> String {
+        format!("/v1/pages/{page_id}/versions/{version_id}")
+    }
+
+    pub fn page_version_restore(page_id: PageId, version_id: PageVersionId) -> String {
+        format!("/v1/pages/{page_id}/versions/{version_id}/restore")
     }
 
     pub fn page_purge(page_id: PageId) -> String {
@@ -2258,6 +2277,65 @@ pub struct UpdatePageRequest {
     pub body: Option<String>,
     #[serde(default)]
     pub mode: PageBodyMode,
+}
+
+/// Why a version of a page was kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PageVersionReason {
+    /// Kept before an update, at most once in five minutes.
+    Autosave,
+    /// Kept before a restore replaced the page, so the restore can be undone.
+    PreRestore,
+}
+
+/// One kept earlier state of a page, without its text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageVersionSummary {
+    pub id: PageVersionId,
+    pub page_id: PageId,
+    /// Who wrote the title and body this version holds.
+    pub user_id: UserId,
+    pub title: String,
+    /// The page's revision when this was its current state.
+    pub revision: u32,
+    pub reason: PageVersionReason,
+    /// When it was kept, which is shortly before something replaced it.
+    pub created_at: Timestamp,
+}
+
+/// A kept earlier state of a page, with its text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageVersion {
+    #[serde(flatten)]
+    pub summary: PageVersionSummary,
+    pub body: String,
+}
+
+/// `GET /v1/pages/{id}/versions`: the page's kept versions, newest first. At most
+/// [`lazy_domain::page::MAX_VERSIONS`], so there is nothing to page through. Anyone who can read
+/// the page's channel may list them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageVersionList {
+    pub versions: Vec<PageVersionSummary>,
+}
+
+/// A single version.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageVersionResponse {
+    pub version: PageVersion,
+}
+
+/// `POST /v1/pages/{id}/versions/{version}/restore`: make a kept version the page's current title
+/// and body. Needs what editing the page needs. The page as it stood is kept first (as
+/// `pre_restore`), so a restore can itself be undone. Like a save it names `base_revision` and
+/// carries an operation id: a different current revision is `stale_revision`, and a repeat of the
+/// page's latest operation changes nothing. A version of another page is `not_found`. Restoring
+/// a version that equals the page makes no revision. The answer is the page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RestorePageVersionRequest {
+    pub operation_id: OperationId,
+    pub base_revision: u32,
 }
 
 /// Query string of `GET /v1/conversations/{id}/pages`.

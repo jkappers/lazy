@@ -13,6 +13,10 @@ pub const BODY_MAX: usize = 1_000_000;
 pub const UNTITLED: &str = "Untitled";
 /// How long a trashed page is kept before it is removed for good.
 pub const TRASH_RETENTION_DAYS: i64 = 30;
+/// The shortest time between two versions kept automatically, in seconds.
+pub const VERSION_INTERVAL_SECS: i64 = 300;
+/// Most versions kept per page; older ones are removed as new ones are kept.
+pub const MAX_VERSIONS: i64 = 100;
 /// Length of the excerpt shown in lists, in characters.
 pub const EXCERPT_CHARS: usize = 160;
 
