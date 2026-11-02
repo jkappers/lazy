@@ -1,0 +1,525 @@
+//! Pages (D42) on GPUI's test platform: the sidebar entry, the list, opening a page, typing into
+//! it, saving, a conflict and its reload, and the reader someone sees when they cannot write.
+//! The real views and the real core run; a recording effect sink stands in for the runtime.
+//!
+//! Keyboard claims use real key events and mouse claims real mouse events. The test platform
+//! gives every character the same width, so nothing here says how a page looks, and nothing
+//! exercises a real input method or screen reader.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use gpui::{
+    AppContext as _, Entity, Modifiers, TestAppContext, VisualTestContext, WindowAppearance,
+};
+use lazy_client_core::{Effect, Input, PageLoad, RequestError, SaveState, StartupState};
+use lazy_domain::notification::NotificationSettings;
+use lazy_domain::{
+    ChannelName, ChannelVisibility, ConversationId, ConversationKind, DisplayName, EventSeq,
+    PageId, Timestamp, UserId, Username, WorkspaceId, WorkspaceRole,
+};
+use lazy_protocol::{
+    ApiError, BootstrapResponse, Conversation, ConversationUserState, ErrorCode, HistoryPage,
+    PROTOCOL_VERSION, Page, PageList, PageSummary, User, Workspace, WorkspaceBootstrap,
+};
+use lazy_ui::app_model::{AppModel, EffectSink};
+use lazy_ui::root_view::RootView;
+
+#[derive(Default)]
+struct Recorder(RefCell<Vec<Effect>>);
+
+impl EffectSink for Recorder {
+    fn execute(&self, effects: Vec<Effect>) {
+        self.0.borrow_mut().extend(effects);
+    }
+}
+
+struct World {
+    model: Entity<AppModel>,
+    effects: Rc<Recorder>,
+    root: Entity<RootView>,
+    me: User,
+    workspace: WorkspaceId,
+    general: ConversationId,
+    /// Whether #general is archived, which leaves the person able to read but not write.
+    archived: bool,
+}
+
+fn person(name: &str, display: &str) -> User {
+    User {
+        is_bot: false,
+        deactivated: false,
+        avatar_version: 0,
+        status: None,
+        id: UserId::generate(),
+        username: Username::parse(name).unwrap(),
+        display_name: DisplayName::parse(display).unwrap(),
+    }
+}
+
+fn start(cx: &mut TestAppContext, archived: bool) -> (World, &mut VisualTestContext) {
+    cx.update(|cx| lazy_ui::init(cx, WindowAppearance::Light));
+    let effects = Rc::new(Recorder::default());
+    let model = cx.new(|_| AppModel::new(effects.clone()));
+    let (root, cx) = cx.add_window_view({
+        let model = model.clone();
+        move |window, cx| RootView::new(model, window, cx)
+    });
+    let world = World {
+        model,
+        effects,
+        root,
+        me: person("myself", "Me Myself"),
+        workspace: WorkspaceId::generate(),
+        general: ConversationId::generate(),
+        archived,
+    };
+    (world, cx)
+}
+
+fn draw(cx: &mut VisualTestContext) {
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+}
+
+fn at(seconds: i64) -> Timestamp {
+    Timestamp::from_offset_date_time(
+        time::OffsetDateTime::UNIX_EPOCH + time::Duration::seconds(seconds),
+    )
+}
+
+impl World {
+    fn bootstrap(&self) -> BootstrapResponse {
+        BootstrapResponse {
+            protocol_version: PROTOCOL_VERSION,
+            user: self.me.clone(),
+            workspaces: vec![WorkspaceBootstrap {
+                saved: Vec::new(),
+                notification_settings: NotificationSettings::default(),
+                conversation_notification_prefs: Vec::new(),
+                custom_emoji: Vec::new(),
+                threads: Vec::new(),
+                groups: Vec::new(),
+                workspace: Workspace {
+                    id: self.workspace,
+                    name: "Lazy".into(),
+                    settings: Default::default(),
+                },
+                role: WorkspaceRole::Member,
+                conversations: vec![Conversation {
+                    id: self.general,
+                    workspace_id: self.workspace,
+                    kind: ConversationKind::Channel,
+                    name: Some(ChannelName::parse("general").unwrap()),
+                    topic: None,
+                    description: None,
+                    visibility: ChannelVisibility::Public,
+                    archived: self.archived,
+                    is_default: true,
+                    created_by: None,
+                    participants: vec![],
+                    member_count: 1,
+                }],
+                user_state: vec![ConversationUserState {
+                    conversation_id: self.general,
+                    favorite: false,
+                    last_read: EventSeq::ZERO,
+                    unread_count: 0,
+                    mention_count: 0,
+                }],
+                members: vec![self.me.clone()],
+                head: EventSeq::ZERO,
+            }],
+        }
+    }
+
+    fn dispatch(&self, cx: &mut VisualTestContext, input: Input) {
+        self.model.update(cx, |model, cx| model.dispatch(input, cx));
+        cx.run_until_parked();
+    }
+
+    fn take_effects(&self) -> Vec<Effect> {
+        std::mem::take(&mut *self.effects.0.borrow_mut())
+    }
+
+    fn reach(&self, cx: &mut VisualTestContext) {
+        cx.simulate_resize(gpui::size(gpui::px(1500.), gpui::px(1200.)));
+        self.dispatch(
+            cx,
+            Input::Started(StartupState {
+                session_restored: true,
+                ..Default::default()
+            }),
+        );
+        self.dispatch(cx, Input::BootstrapLoaded(Box::new(self.bootstrap())));
+        self.dispatch(cx, Input::Clock(Timestamp::now()));
+        let generation = self
+            .take_effects()
+            .into_iter()
+            .find_map(|effect| match effect {
+                Effect::FetchHistory { generation, .. } => Some(generation),
+                _ => None,
+            })
+            .expect("loading #general fetches its history");
+        self.dispatch(
+            cx,
+            Input::HistoryLoaded {
+                conversation: self.general,
+                generation,
+                result: Ok(HistoryPage {
+                    messages: vec![],
+                    has_more: false,
+                }),
+            },
+        );
+        draw(cx);
+    }
+
+    fn page(&self, title: &str, body: &str, revision: u32) -> Page {
+        Page {
+            id: PageId::generate(),
+            conversation_id: self.general,
+            creator_id: self.me.id,
+            title: title.into(),
+            body: body.into(),
+            revision,
+            created_at: at(1_000),
+            updated_at: at(2_000 + i64::from(revision)),
+            trashed_at: None,
+        }
+    }
+
+    fn summary(page: &Page) -> PageSummary {
+        PageSummary {
+            id: page.id,
+            conversation_id: page.conversation_id,
+            creator_id: page.creator_id,
+            title: page.title.clone(),
+            excerpt: page.body.clone(),
+            revision: page.revision,
+            created_at: page.created_at,
+            updated_at: page.updated_at,
+            trashed_at: None,
+        }
+    }
+
+    fn on_screen(&self, cx: &mut VisualTestContext, selector: &'static str) -> bool {
+        draw(cx);
+        cx.debug_bounds(selector).is_some()
+    }
+
+    fn click(&self, cx: &mut VisualTestContext, selector: &'static str) {
+        draw(cx);
+        let bounds = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("nothing is labelled {selector:?} on screen"));
+        cx.simulate_click(bounds.center(), Modifiers::default());
+        cx.run_until_parked();
+    }
+
+    fn texts(&self, cx: &mut VisualTestContext) -> (String, String) {
+        let shell = self
+            .root
+            .read_with(cx, |root, _| root.shell().expect("the shell").clone());
+        let view = shell.read_with(cx, |shell, _| shell.pages_view().clone());
+        view.read_with(cx, |view, cx| view.input_texts(cx))
+    }
+
+    fn open_page(&self, cx: &mut VisualTestContext) -> Page {
+        let page = self.page("Plan", "# Plan\n\nShip it.", 1);
+        self.click(cx, "sidebar-pages");
+        self.dispatch(
+            cx,
+            Input::PagesLoaded {
+                conversation: self.general,
+                result: Ok(PageList {
+                    pages: vec![Self::summary(&page)],
+                }),
+            },
+        );
+        self.click(cx, "pages-row-0");
+        assert!(
+            self.take_effects()
+                .contains(&Effect::LoadPage { page: page.id }),
+            "a click on a row opens the page"
+        );
+        self.dispatch(
+            cx,
+            Input::PageLoaded {
+                page: page.id,
+                result: Ok(page.clone()),
+            },
+        );
+        draw(cx);
+        page
+    }
+
+    fn open_state<R>(
+        &self,
+        cx: &VisualTestContext,
+        read: impl FnOnce(&lazy_client_core::OpenPage) -> R,
+    ) -> R {
+        self.model.read_with(cx, |model, _| {
+            read(model.core().open_page().expect("a page is open"))
+        })
+    }
+}
+
+#[gpui::test]
+fn the_sidebar_entry_opens_the_list_and_escape_closes_it(cx: &mut TestAppContext) {
+    let (world, cx) = start(cx, false);
+    world.reach(cx);
+    assert!(!world.on_screen(cx, "pages-view"));
+
+    world.click(cx, "sidebar-pages");
+    assert!(world.on_screen(cx, "pages-view"));
+    assert!(
+        world.take_effects().contains(&Effect::LoadPages {
+            conversation: world.general
+        }),
+        "opening asks for the channel's pages"
+    );
+    assert!(world.on_screen(cx, "pages-loading"));
+
+    let (a, b) = (
+        world.page("Launch", "one", 3),
+        world.page("Handbook", "two", 1),
+    );
+    world.dispatch(
+        cx,
+        Input::PagesLoaded {
+            conversation: world.general,
+            result: Ok(PageList {
+                pages: vec![World::summary(&a), World::summary(&b)],
+            }),
+        },
+    );
+    assert!(world.on_screen(cx, "pages-row-0") && world.on_screen(cx, "pages-row-1"));
+    assert!(!world.on_screen(cx, "pages-row-2"));
+
+    cx.simulate_keystrokes("escape");
+    assert!(!world.on_screen(cx, "pages-view"));
+    assert!(world.model.read_with(cx, |model, _| !model.pages_open()));
+}
+
+#[gpui::test]
+fn an_empty_channel_says_so_and_a_failure_offers_another_try(cx: &mut TestAppContext) {
+    let (world, cx) = start(cx, false);
+    world.reach(cx);
+    world.click(cx, "sidebar-pages");
+    world.take_effects();
+    world.dispatch(
+        cx,
+        Input::PagesLoaded {
+            conversation: world.general,
+            result: Err(RequestError::Unknown("timed out".into())),
+        },
+    );
+    assert!(world.on_screen(cx, "pages-failed"));
+    world.click(cx, "pages-retry");
+    assert!(world.take_effects().contains(&Effect::LoadPages {
+        conversation: world.general
+    }));
+
+    world.dispatch(
+        cx,
+        Input::PagesLoaded {
+            conversation: world.general,
+            result: Ok(PageList { pages: vec![] }),
+        },
+    );
+    assert!(world.on_screen(cx, "pages-empty"));
+    assert!(!world.on_screen(cx, "pages-failed"));
+}
+
+#[gpui::test]
+fn new_page_asks_the_core_to_create_one_here(cx: &mut TestAppContext) {
+    let (world, cx) = start(cx, false);
+    world.reach(cx);
+    world.click(cx, "sidebar-pages");
+    world.take_effects();
+    world.dispatch(
+        cx,
+        Input::PagesLoaded {
+            conversation: world.general,
+            result: Ok(PageList { pages: vec![] }),
+        },
+    );
+    world.click(cx, "pages-new");
+    let creates: Vec<_> = world
+        .take_effects()
+        .into_iter()
+        .filter_map(|effect| match effect {
+            Effect::CreatePage {
+                conversation,
+                request,
+            } => Some((conversation, request)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(creates.len(), 1);
+    assert_eq!(creates[0].0, world.general);
+}
+
+#[gpui::test]
+fn an_opened_page_fills_the_inputs_and_shows_a_preview(cx: &mut TestAppContext) {
+    let (world, cx) = start(cx, false);
+    world.reach(cx);
+    let _page = world.open_page(cx);
+    assert_eq!(
+        world.texts(cx),
+        ("Plan".to_owned(), "# Plan\n\nShip it.".to_owned())
+    );
+    assert!(world.on_screen(cx, "pages-title-input"));
+    assert!(world.on_screen(cx, "pages-body-input"));
+    assert!(
+        world.on_screen(cx, "pages-preview"),
+        "the page, as it reads"
+    );
+    assert!(!world.on_screen(cx, "pages-reader"));
+    assert!(world.open_state(cx, |open| open.load == PageLoad::Ready
+        && !open.has_unsaved()));
+}
+
+#[gpui::test]
+fn typing_marks_the_page_unsaved_and_the_save_key_sends_the_text(cx: &mut TestAppContext) {
+    let (world, cx) = start(cx, false);
+    world.reach(cx);
+    let page = world.open_page(cx);
+
+    world.click(cx, "pages-body-input");
+    cx.simulate_input(" More.");
+    let body = world.open_state(cx, |open| open.body.clone());
+    assert!(body.contains(" More."), "body after typing: {body:?}");
+    assert!(world.open_state(cx, |open| open.has_unsaved()));
+    assert!(
+        world
+            .take_effects()
+            .iter()
+            .all(|e| !matches!(e, Effect::SavePage { .. })),
+        "typing alone does not save"
+    );
+
+    cx.simulate_keystrokes("ctrl-s");
+    let saves: Vec<_> = world
+        .take_effects()
+        .into_iter()
+        .filter_map(|effect| match effect {
+            Effect::SavePage { page, request } => Some((page, request)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(saves.len(), 1, "the save key sends one save");
+    assert_eq!(saves[0].0, page.id);
+    assert_eq!(saves[0].1.base_revision, 1);
+    assert!(saves[0].1.body.as_deref().unwrap().contains(" More."));
+    assert_eq!(
+        world.open_state(cx, |open| open.save.clone()),
+        SaveState::Saving
+    );
+
+    let saved = Page {
+        body: saves[0].1.body.clone().unwrap(),
+        revision: 2,
+        ..page
+    };
+    world.dispatch(
+        cx,
+        Input::PageSaved {
+            page: saved.id,
+            operation: saves[0].1.operation_id,
+            result: Ok(saved),
+        },
+    );
+    assert!(world.open_state(cx, |open| open.save == SaveState::Idle
+        && !open.has_unsaved()));
+}
+
+#[gpui::test]
+fn a_conflict_offers_reload_which_refills_the_inputs(cx: &mut TestAppContext) {
+    let (world, cx) = start(cx, false);
+    world.reach(cx);
+    let page = world.open_page(cx);
+    world.click(cx, "pages-body-input");
+    cx.simulate_input("mine");
+    cx.simulate_keystrokes("ctrl-s");
+    let operation = world
+        .take_effects()
+        .into_iter()
+        .find_map(|effect| match effect {
+            Effect::SavePage { request, .. } => Some(request.operation_id),
+            _ => None,
+        })
+        .expect("a save was sent");
+    world.dispatch(
+        cx,
+        Input::PageSaved {
+            page: page.id,
+            operation,
+            result: Err(RequestError::Rejected(ApiError {
+                code: ErrorCode::StaleRevision,
+                message: "changed".into(),
+            })),
+        },
+    );
+    assert!(world.on_screen(cx, "pages-reload"));
+    assert!(
+        world.texts(cx).1.contains("mine"),
+        "the person's words stay"
+    );
+
+    world.click(cx, "pages-reload");
+    assert!(
+        world
+            .take_effects()
+            .contains(&Effect::LoadPage { page: page.id })
+    );
+    let theirs = Page {
+        body: "theirs".into(),
+        revision: 5,
+        ..page
+    };
+    world.dispatch(
+        cx,
+        Input::PageLoaded {
+            page: theirs.id,
+            result: Ok(theirs),
+        },
+    );
+    draw(cx);
+    assert_eq!(world.texts(cx).1, "theirs");
+    assert!(!world.on_screen(cx, "pages-reload"));
+}
+
+#[gpui::test]
+fn someone_who_cannot_write_reads_the_page_without_its_source(cx: &mut TestAppContext) {
+    let (world, cx) = start(cx, true);
+    world.reach(cx);
+    let _page = world.open_page(cx);
+    assert!(world.on_screen(cx, "pages-reader"));
+    assert!(!world.on_screen(cx, "pages-body-input"));
+    assert!(!world.on_screen(cx, "pages-title-input"));
+    assert!(!world.on_screen(cx, "pages-save"));
+    assert!(!world.on_screen(cx, "pages-trash"));
+}
+
+#[gpui::test]
+fn back_closes_the_page_and_trash_asks_the_core(cx: &mut TestAppContext) {
+    let (world, cx) = start(cx, false);
+    world.reach(cx);
+    let page = world.open_page(cx);
+    world.click(cx, "pages-trash");
+    assert!(
+        world
+            .take_effects()
+            .contains(&Effect::TrashPage { page: page.id })
+    );
+
+    world.click(cx, "pages-back");
+    assert!(
+        world
+            .model
+            .read_with(cx, |model, _| model.core().open_page().is_none())
+    );
+    assert!(world.on_screen(cx, "pages-list"));
+}

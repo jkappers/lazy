@@ -1,0 +1,480 @@
+//! A page, drawn (D42): its markdown read into blocks by `lazy_domain::page_markdown` and shown
+//! as headings, text with marks and links, lists with tasks, tables, alerts, quotes, and code.
+//!
+//! Drawing only; nothing here changes the page. Pictures are not loaded yet (they need the
+//! files work of task 8.6), so one shows as its description in a muted box.
+
+use std::ops::Range;
+use std::rc::Rc;
+
+use gpui::{
+    AnyElement, ElementId, FontFeatures, FontStyle, FontWeight, Hsla, InteractiveText, IntoElement,
+    ParentElement, SharedString, StrikethroughStyle, Styled, StyledText, TextRun, UnderlineStyle,
+    div, font, prelude::*, px,
+};
+use lazy_domain::page_markdown::{self as md, AlertKind, Align, PageDocument};
+
+use crate::fonts::{FAMILY, MONO_FAMILY};
+use crate::rich_text::{LinkHandler, LinkTarget};
+use crate::theme::Theme;
+
+/// How far each level of a list or quote moves in.
+const INDENT: f32 = 20.0;
+const LINK_UNDERLINE_OPACITY: f32 = 0.6;
+
+/// One run of a line's text and how it is drawn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RunSpec {
+    pub len: usize,
+    pub style: md::Style,
+    /// A picture's description, drawn muted in place of the picture.
+    pub picture: bool,
+}
+
+/// The text of inline items, with the runs that style it and the places that link.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct Flat {
+    pub text: String,
+    pub runs: Vec<RunSpec>,
+    pub links: Vec<(Range<usize>, String)>,
+}
+
+/// Lays inline items out as one string with styled runs. Empty runs are left out.
+pub(crate) fn flatten(inlines: &[md::Inline]) -> Flat {
+    let mut flat = Flat::default();
+    let push = |flat: &mut Flat, text: &str, style: md::Style, picture: bool| {
+        if text.is_empty() {
+            return;
+        }
+        let start = flat.text.len();
+        flat.text.push_str(text);
+        if let Some(url) = &style.link {
+            match flat.links.last_mut() {
+                // One link written as several runs (bold inside it) stays one place to click.
+                Some((range, last)) if range.end == start && last == url => {
+                    range.end = flat.text.len();
+                }
+                _ => flat.links.push((start..flat.text.len(), url.clone())),
+            }
+        }
+        flat.runs.push(RunSpec {
+            len: text.len(),
+            style,
+            picture,
+        });
+    };
+    for inline in inlines {
+        match inline {
+            md::Inline::Text { text, style } => push(&mut flat, text, style.clone(), false),
+            md::Inline::LineBreak => push(&mut flat, "\n", md::Style::default(), false),
+            md::Inline::Image { alt, .. } => {
+                let label = if alt.is_empty() {
+                    "Image".to_owned()
+                } else {
+                    format!("Image: {alt}")
+                };
+                push(&mut flat, &label, md::Style::default(), true);
+            }
+        }
+    }
+    flat
+}
+
+fn text_runs(flat: &Flat, theme: &Theme, color: Hsla, bold_all: bool) -> Vec<TextRun> {
+    flat.runs
+        .iter()
+        .map(|run| {
+            let style = &run.style;
+            let mut face = font(if style.code { MONO_FAMILY } else { FAMILY });
+            if style.code {
+                face.features = FontFeatures::disable_ligatures();
+            }
+            face.weight = if style.bold || bold_all {
+                if style.code {
+                    FontWeight::BOLD
+                } else {
+                    FontWeight::SEMIBOLD
+                }
+            } else {
+                FontWeight::NORMAL
+            };
+            face.style = if style.italic {
+                FontStyle::Italic
+            } else {
+                FontStyle::Normal
+            };
+            let color = if style.link.is_some() {
+                theme.colors.accent
+            } else if run.picture {
+                theme.colors.text_muted
+            } else {
+                color
+            };
+            TextRun {
+                len: run.len,
+                font: face,
+                color,
+                background_color: (style.code || run.picture).then_some(theme.colors.code_surface),
+                underline: style.link.is_some().then_some(UnderlineStyle {
+                    thickness: px(1.),
+                    color: Some(color.opacity(LINK_UNDERLINE_OPACITY)),
+                    wavy: false,
+                }),
+                strikethrough: style.strike.then_some(StrikethroughStyle {
+                    thickness: px(1.),
+                    color: Some(color),
+                }),
+            }
+        })
+        .collect()
+}
+
+/// What a view hands the drawing: where to send a link that was clicked, and ids that keep one
+/// page's elements apart from another's.
+#[derive(Clone)]
+pub struct PreviewProps {
+    pub on_link: LinkHandler,
+    pub id: SharedString,
+}
+
+struct Ctx<'a> {
+    theme: &'a Theme,
+    props: &'a PreviewProps,
+    next: std::cell::Cell<usize>,
+}
+
+impl Ctx<'_> {
+    fn id(&self, what: &str) -> ElementId {
+        let n = self.next.get();
+        self.next.set(n + 1);
+        ElementId::Name(format!("{}-{what}-{n}", self.props.id).into())
+    }
+}
+
+/// Draws a page's blocks, one under another.
+pub fn render_page(document: &PageDocument, theme: &Theme, props: &PreviewProps) -> AnyElement {
+    let ctx = Ctx {
+        theme,
+        props,
+        next: std::cell::Cell::new(0),
+    };
+    let mut column = div().flex().flex_col().gap_3().w_full().min_w_0();
+    for block in &document.blocks {
+        column = column.child(block_el(block, &ctx, 0));
+    }
+    if document.truncated {
+        column = column.child(
+            div()
+                .text_size(theme.type_scale.small)
+                .text_color(theme.colors.text_muted)
+                .child("This page is too long to show in full."),
+        );
+    }
+    column.into_any_element()
+}
+
+fn text_el(
+    inlines: &[md::Inline],
+    ctx: &Ctx<'_>,
+    color: Hsla,
+    bold_all: bool,
+    what: &str,
+) -> AnyElement {
+    let flat = flatten(inlines);
+    let styled =
+        StyledText::new(flat.text.clone()).with_runs(text_runs(&flat, ctx.theme, color, bold_all));
+    if flat.links.is_empty() {
+        return styled.into_any_element();
+    }
+    let (ranges, urls): (Vec<_>, Vec<_>) = flat.links.into_iter().unzip();
+    let on_link = Rc::clone(&ctx.props.on_link);
+    InteractiveText::new(ctx.id(what), styled)
+        .on_click(ranges, move |index, window, cx| {
+            if let Some(target) = LinkTarget::classify(&urls[index]) {
+                on_link(target, window, cx);
+            }
+        })
+        .into_any_element()
+}
+
+fn blocks_el(blocks: &[md::Block], ctx: &Ctx<'_>, depth: usize) -> AnyElement {
+    let mut column = div().flex().flex_col().gap_2().min_w_0();
+    for block in blocks {
+        column = column.child(block_el(block, ctx, depth));
+    }
+    column.into_any_element()
+}
+
+fn block_el(block: &md::Block, ctx: &Ctx<'_>, depth: usize) -> AnyElement {
+    let theme = ctx.theme;
+    let colors = theme.colors;
+    let body = div()
+        .min_w_0()
+        .text_size(theme.type_scale.body)
+        .line_height(theme.type_scale.line_height_body)
+        .text_color(colors.text);
+    match block {
+        md::Block::Paragraph(inlines) => body
+            .child(text_el(inlines, ctx, colors.text, false, "p"))
+            .into_any_element(),
+        md::Block::Heading { level, inlines } => {
+            let size = match level {
+                1 => theme.type_scale.title * 1.25,
+                2 => theme.type_scale.title,
+                3 => theme.type_scale.heading,
+                _ => theme.type_scale.body,
+            };
+            crate::fonts::heading(div())
+                .min_w_0()
+                .mt_2()
+                .text_size(size)
+                .line_height(size * 1.3)
+                .text_color(colors.text)
+                .child(text_el(inlines, ctx, colors.text, true, "h"))
+                .into_any_element()
+        }
+        md::Block::Quote(blocks) => div()
+            .flex()
+            .gap_3()
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(3.))
+                    .rounded(px(2.))
+                    .bg(colors.quote_bar),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_color(colors.text_muted)
+                    .child(blocks_el(blocks, ctx, depth + 1)),
+            )
+            .into_any_element(),
+        md::Block::Alert { kind, blocks } => {
+            let (label, accent, wash) = match kind {
+                AlertKind::Note => ("Note", colors.accent, colors.accent_surface),
+                AlertKind::Tip => ("Tip", colors.success, colors.accent_surface),
+                AlertKind::Important => ("Important", colors.accent, colors.accent_surface),
+                AlertKind::Warning => ("Warning", colors.warning, colors.warning_surface),
+                AlertKind::Caution => ("Caution", colors.danger, colors.danger_surface),
+            };
+            div()
+                .flex()
+                .gap_3()
+                .p_3()
+                .rounded(theme.radii.medium)
+                .bg(wash)
+                .child(div().flex_none().w(px(3.)).rounded(px(2.)).bg(accent))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(accent)
+                                .child(label),
+                        )
+                        .child(blocks_el(blocks, ctx, depth + 1)),
+                )
+                .into_any_element()
+        }
+        md::Block::List { start, items } => {
+            let mut list = div().flex().flex_col().gap_1().min_w_0();
+            for (index, item) in items.iter().enumerate() {
+                let marker = match (item.task, start) {
+                    (Some(true), _) => "☑".to_owned(),
+                    (Some(false), _) => "☐".to_owned(),
+                    (None, Some(first)) => format!("{}.", first + index as u64),
+                    (None, None) => "•".to_owned(),
+                };
+                list = list.child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .pl(px(INDENT * (depth.min(4) as f32 + 0.0)))
+                        .child(
+                            div()
+                                .flex_none()
+                                .min_w(px(18.))
+                                .text_color(colors.text_muted)
+                                .child(marker),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .when(item.task == Some(true), |d| d.text_color(colors.text_muted))
+                                .child(blocks_el(&item.blocks, ctx, depth + 1)),
+                        ),
+                );
+            }
+            list.into_any_element()
+        }
+        md::Block::Code { language, text } => div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_3()
+            .rounded(theme.radii.medium)
+            .bg(colors.code_surface)
+            .children(language.as_ref().map(|language| {
+                div()
+                    .text_size(theme.type_scale.small)
+                    .text_color(colors.text_muted)
+                    .child(language.clone())
+            }))
+            .child(
+                div()
+                    .min_w_0()
+                    .font_family(MONO_FAMILY)
+                    .text_size(theme.type_scale.code)
+                    .line_height(theme.type_scale.line_height_code)
+                    .text_color(colors.text)
+                    .child(text.clone()),
+            )
+            .into_any_element(),
+        md::Block::Table { align, head, rows } => {
+            let cell = |inlines: &[md::Inline], column: usize, header: bool| {
+                let mut cell = div()
+                    .flex_1()
+                    .min_w_0()
+                    .px_2()
+                    .py_1()
+                    .border_1()
+                    .border_color(colors.border)
+                    .when(header, |d| d.bg(colors.surface_raised));
+                cell = match align.get(column) {
+                    Some(Align::Center) => cell.text_center(),
+                    Some(Align::Right) => cell.text_right(),
+                    _ => cell,
+                };
+                cell.child(text_el(inlines, ctx, colors.text, header, "c"))
+            };
+            let mut table = div().flex().flex_col().min_w_0();
+            table = table.child(
+                div()
+                    .flex()
+                    .children(head.iter().enumerate().map(|(i, c)| cell(c, i, true))),
+            );
+            for row in rows {
+                table = table.child(
+                    div()
+                        .flex()
+                        .children(row.iter().enumerate().map(|(i, c)| cell(c, i, false))),
+                );
+            }
+            body.child(table).into_any_element()
+        }
+        md::Block::Rule => div()
+            .h(px(1.))
+            .w_full()
+            .my_2()
+            .bg(colors.border_strong)
+            .into_any_element(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lazy_domain::page_markdown::{Inline, Style};
+
+    fn text(text: &str, style: Style) -> Inline {
+        Inline::Text {
+            text: text.to_owned(),
+            style,
+        }
+    }
+
+    #[test]
+    fn flatten_joins_text_and_keeps_run_lengths() {
+        let bold = Style {
+            bold: true,
+            ..Style::default()
+        };
+        let flat = flatten(&[
+            text("a ", Style::default()),
+            text("bé", bold.clone()),
+            text("", Style::default()),
+        ]);
+        assert_eq!(flat.text, "a bé");
+        assert_eq!(
+            flat.runs,
+            [
+                RunSpec {
+                    len: 2,
+                    style: Style::default(),
+                    picture: false
+                },
+                RunSpec {
+                    len: 3,
+                    style: bold,
+                    picture: false
+                },
+            ],
+            "lengths are bytes: é is two"
+        );
+        assert_eq!(
+            flat.runs.iter().map(|r| r.len).sum::<usize>(),
+            flat.text.len()
+        );
+    }
+
+    #[test]
+    fn a_link_written_as_several_runs_is_one_place_to_click() {
+        let link = Style {
+            link: Some("https://example.com".into()),
+            ..Style::default()
+        };
+        let bold_link = Style {
+            bold: true,
+            ..link.clone()
+        };
+        let flat = flatten(&[
+            text("see ", Style::default()),
+            text("the ", link.clone()),
+            text("docs", bold_link),
+            text(" and ", Style::default()),
+            text(
+                "more",
+                Style {
+                    link: Some("https://other.example".into()),
+                    ..Style::default()
+                },
+            ),
+        ]);
+        assert_eq!(flat.text, "see the docs and more");
+        assert_eq!(
+            flat.links,
+            [
+                (4..12, "https://example.com".to_owned()),
+                (17..21, "https://other.example".to_owned())
+            ]
+        );
+    }
+
+    #[test]
+    fn breaks_and_pictures_become_text() {
+        let flat = flatten(&[
+            text("a", Style::default()),
+            Inline::LineBreak,
+            Inline::Image {
+                url: "/x".into(),
+                alt: "a chart".into(),
+                layout: md::ImageLayout::default(),
+            },
+            Inline::Image {
+                url: "/y".into(),
+                alt: String::new(),
+                layout: md::ImageLayout::default(),
+            },
+        ]);
+        assert_eq!(flat.text, "a\nImage: a chartImage");
+        assert!(flat.runs[2].picture && flat.runs[3].picture && !flat.runs[0].picture);
+    }
+}

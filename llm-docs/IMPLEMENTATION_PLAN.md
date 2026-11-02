@@ -563,11 +563,11 @@ Goal: long-form markdown documents that live in a channel, with a rich editor, a
   - [X] End-to-end test (`lazy-e2e/tests/pages.rs`)
 - [ ] 8.2 Editor
   - [X] Read page markdown into blocks: headings, task lists, tables, five alert types, rules, code languages, images with layout (`lazy-domain::page_markdown`)
-  - [ ] Preview: draw those blocks beside the source editor
+  - [X] Preview: draw those blocks beside the source editor (`lazy-ui::page_preview`; pictures show as their description until 8.6)
   - [ ] Block editor view with the slash menu and the selection toolbar
   - [ ] Code blocks with highlighting, language picker, and copy
   - [ ] `@` page links
-  - [ ] Read-only view for people who cannot write
+  - [X] Read-only view for people who cannot write (the page, without its source)
   - [ ] IME, selection, and scaling checked by hand and recorded in `VERIFICATION.md`
 - [ ] 8.3 Autosave and conflicts
   - [ ] 800 ms autosave, save now, the status line, the quit guard, and flush on close

@@ -18,12 +18,14 @@ use gpui::{
 use jiff::Zoned;
 use jiff::tz::TimeZone;
 use lazy_client_core::{Change, ClientCore, Input, OpenPage, PageLoad, SaveState};
+use lazy_domain::page_markdown::PageDocument;
 use lazy_domain::{ConversationId, PageId};
 use lazy_protocol::PageSummary;
 
 use crate::app_model::{AppEvent, AppModel};
 use crate::form::{self, ButtonKind};
 use crate::inbox_view::note_block;
+use crate::page_preview::{PreviewProps, render_page};
 use crate::states;
 use crate::text_input::{TextInput, TextInputEvent, TextInputOptions};
 use crate::theme::Theme;
@@ -57,6 +59,10 @@ pub struct PagesView {
     /// The page whose text the inputs were last filled from; the inputs then belong to the
     /// person until the page changes or reloads.
     synced: Option<PageId>,
+    /// The body the preview was read from, and what was read, so a render that changes nothing
+    /// in the text does not read it again.
+    preview_text: String,
+    preview_doc: PageDocument,
     zone: TimeZone,
     new_focus: FocusHandle,
     close_focus: FocusHandle,
@@ -149,6 +155,8 @@ impl PagesView {
             title_input,
             body_input,
             synced: None,
+            preview_text: String::new(),
+            preview_doc: PageDocument::default(),
             zone: TimeZone::system(),
             new_focus: cx.focus_handle().tab_stop(true),
             close_focus: cx.focus_handle().tab_stop(true),
@@ -608,9 +616,65 @@ impl PagesView {
         self.body_input
             .update(cx, |input, cx| input.set_enabled(writable, cx));
 
-        let content = if editing {
+        if self.preview_text != open.body {
+            self.preview_doc = PageDocument::parse(&open.body);
+            self.preview_text = open.body.clone();
+        }
+        let preview = render_page(
+            &self.preview_doc,
+            theme,
+            &PreviewProps {
+                on_link: crate::rich_text::open_external_only(),
+                id: format!("page-{id}").into(),
+            },
+        );
+        let content = if editing && writable {
+            // The source on one side, the page as it will read on the other. They wrap under
+            // each other when the window is narrow.
             div()
                 .id("pages-editor")
+                .size_full()
+                .overflow_y_scroll()
+                .px_6()
+                .py_4()
+                .flex()
+                .flex_wrap()
+                .gap_6()
+                .items_start()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(320.))
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .child(
+                            div()
+                                .debug_selector(|| "pages-title-input".into())
+                                .child(self.title_input.clone()),
+                        )
+                        .child(
+                            div()
+                                .debug_selector(|| "pages-body-input".into())
+                                .child(self.body_input.clone()),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("pages-preview")
+                        .debug_selector(|| "pages-preview".into())
+                        .flex_1()
+                        .min_w(px(320.))
+                        .role(Role::Document)
+                        .aria_label("Preview")
+                        .child(preview),
+                )
+                .into_any_element()
+        } else if editing {
+            // Someone who cannot write reads the page, not its source.
+            div()
+                .id("pages-reader")
+                .debug_selector(|| "pages-reader".into())
                 .size_full()
                 .overflow_y_scroll()
                 .px_6()
@@ -619,14 +683,20 @@ impl PagesView {
                 .flex_col()
                 .gap_3()
                 .child(
-                    div()
-                        .debug_selector(|| "pages-title-input".into())
-                        .child(self.title_input.clone()),
+                    crate::fonts::heading(div())
+                        .text_size(theme.type_scale.title * 1.25)
+                        .text_color(colors.text)
+                        .child(if open.title.trim().is_empty() {
+                            "Untitled".to_owned()
+                        } else {
+                            open.title.clone()
+                        }),
                 )
                 .child(
                     div()
-                        .debug_selector(|| "pages-body-input".into())
-                        .child(self.body_input.clone()),
+                        .id("pages-reader-text")
+                        .role(Role::Document)
+                        .child(preview),
                 )
                 .into_any_element()
         } else if let PageLoad::Failed(reason) = &open.load {
