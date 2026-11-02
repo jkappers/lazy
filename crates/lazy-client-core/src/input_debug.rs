@@ -374,6 +374,16 @@ impl fmt::Debug for Input {
                 .field("workspace", workspace)
                 .field("ok", &result.is_ok())
                 .finish_non_exhaustive(),
+            Input::OpenPageAudit => f.write_str("OpenPageAudit"),
+            Input::ClosePageAudit => f.write_str("ClosePageAudit"),
+            Input::LoadMorePageAudit => f.write_str("LoadMorePageAudit"),
+            Input::PageAuditLoaded {
+                workspace, result, ..
+            } => f
+                .debug_struct("PageAuditLoaded")
+                .field("workspace", workspace)
+                .field("ok", &result.is_ok())
+                .finish_non_exhaustive(),
             Input::DeletePageFile(attachment) => {
                 f.debug_tuple("DeletePageFile").field(attachment).finish()
             }

@@ -42,6 +42,7 @@ mod mentions;
 mod messages;
 mod notify;
 mod onboarding;
+mod page_audit;
 mod page_files;
 mod page_notes;
 mod page_tools;
@@ -838,6 +839,14 @@ impl ClientCore {
                 kind,
                 result,
             } => self.files_loaded(workspace, query, kind, result, &mut out),
+            Input::OpenPageAudit => self.open_page_audit(&mut out),
+            Input::ClosePageAudit => self.close_page_audit(&mut out),
+            Input::LoadMorePageAudit => self.load_more_page_audit(&mut out),
+            Input::PageAuditLoaded {
+                workspace,
+                before,
+                result,
+            } => self.page_audit_loaded(workspace, before, result, &mut out),
             Input::DeletePageFile(attachment) => self.delete_page_file(attachment, &mut out),
             Input::PageFileDeleted { attachment, result } => {
                 self.page_file_deleted(attachment, result, &mut out)

@@ -161,6 +161,8 @@ pub enum Change {
     PageUploadsChanged,
     /// `ClientCore::page_files` changed.
     FilesChanged,
+    /// `ClientCore::page_audit` changed.
+    PageAuditChanged,
     /// `ClientCore::page_search` changed.
     PageSearchChanged,
     /// `ClientCore::page_notes` changed.

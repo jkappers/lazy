@@ -596,7 +596,12 @@ Goal: long-form markdown documents that live in a channel, with a rich editor, a
   - [X] Server: move a page to another channel (checked like a save, needs both channels), and a workspace search over titles and bodies (migration 0029)
   - [X] Client core, runtime, and an end-to-end test: the trash list, restore and purge, move, and search
   - [X] UI: a trash view with days left, Restore and Delete forever (after confirming), Move to a channel from the editor, and a search box on the list that finds pages across the workspace
-- [ ] 8.8 Audit and API: audit log, bot scopes, and MCP
+- [X] 8.8 Audit and API: audit log, bot scopes, and MCP
+  - [X] Server: the audit log (migration 0031; edits within ten minutes are one entry; admins and owners read it; pruned after a year)
+  - [X] Client core, runtime, UI, and an end-to-end test: an Activity view on the pages list for admins and owners, newest first, older on request
+  - [X] Apps: `pages:read` and `pages:write` scopes
+  - [X] MCP endpoint (`/v1/bot/mcp`, three protocol revisions, twelve tools) checked against the specification
+  - [ ] Not built: an audit retention setting (it is a constant), a plain REST page API for bots, MCP attachments, and an OAuth flow for MCP clients
 - [ ] 8.9 Phase gate
   - [ ] Two-client verification of saves, conflicts, and notes
   - [ ] Verification outcomes recorded

@@ -276,6 +276,18 @@ pub struct PageUpload {
     pub state: PageUploadState,
 }
 
+/// The record of what happened to the workspace's pages, newest first, for admins and owners.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuditView {
+    pub workspace: WorkspaceId,
+    pub load: NotesLoad,
+    pub entries: Vec<lazy_protocol::PageAuditEntry>,
+    /// The cursor for older entries; `None` at the end.
+    pub next: Option<i64>,
+    /// Older entries are being read.
+    pub loading_more: bool,
+}
+
 /// The files on the workspace's pages.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FilesView {

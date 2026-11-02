@@ -51,6 +51,7 @@ struct World {
     design: ConversationId,
     /// Whether #general is archived, which leaves the person able to read but not write.
     archived: bool,
+    role: WorkspaceRole,
 }
 
 fn person(name: &str, display: &str) -> User {
@@ -83,6 +84,7 @@ fn start(cx: &mut TestAppContext, archived: bool) -> (World, &mut VisualTestCont
         general: ConversationId::generate(),
         design: ConversationId::generate(),
         archived,
+        role: WorkspaceRole::Member,
     };
     (world, cx)
 }
@@ -115,7 +117,7 @@ impl World {
                     name: "Lazy".into(),
                     settings: Default::default(),
                 },
-                role: WorkspaceRole::Member,
+                role: self.role,
                 conversations: vec![
                     Conversation {
                         id: self.general,
@@ -2694,4 +2696,83 @@ fn a_library_that_failed_to_load_says_so(cx: &mut TestAppContext) {
         },
     );
     assert!(world.on_screen(cx, "pages-files-failed"));
+}
+
+// --- The audit log -----------------------------------------------------------------------------
+
+#[gpui::test]
+fn a_member_cannot_open_the_activity(cx: &mut TestAppContext) {
+    // A member cannot open it: the button is there but does nothing.
+    let (world, cx) = start(cx, false);
+    world.reach(cx);
+    world.click(cx, "sidebar-pages");
+    world.take_effects();
+    world.click(cx, "pages-audit-toggle");
+    assert!(!world.on_screen(cx, "pages-audit-loading"));
+    assert!(
+        world
+            .take_effects()
+            .iter()
+            .all(|e| !matches!(e, Effect::LoadPageAudit { .. }))
+    );
+}
+
+#[gpui::test]
+fn the_activity_lists_what_happened_with_older_ones_on_request(cx: &mut TestAppContext) {
+    let (mut world, cx) = start(cx, false);
+    world.role = WorkspaceRole::Admin;
+    world.reach(cx);
+    world.click(cx, "sidebar-pages");
+    world.take_effects();
+    world.click(cx, "pages-audit-toggle");
+    assert!(
+        world
+            .take_effects()
+            .iter()
+            .any(|e| matches!(e, Effect::LoadPageAudit { before: None, .. }))
+    );
+    assert!(world.on_screen(cx, "pages-audit-loading"));
+    assert!(
+        !world.on_screen(cx, "pages-search"),
+        "the search box is not for the log"
+    );
+
+    let entry = |id: i64, action| lazy_protocol::PageAuditEntry {
+        id,
+        page_id: lazy_domain::PageId::generate(),
+        page_title: format!("Plan {id}"),
+        actor_id: world.me.id,
+        action,
+        at: at(1_000),
+    };
+    world.dispatch(
+        cx,
+        Input::PageAuditLoaded {
+            workspace: world.workspace,
+            before: None,
+            result: Ok(lazy_protocol::PageAuditList {
+                entries: vec![
+                    entry(3, lazy_protocol::PageAuditAction::Purged),
+                    entry(2, lazy_protocol::PageAuditAction::Updated),
+                ],
+                next: Some(2),
+            }),
+        },
+    );
+    assert!(world.on_screen(cx, "pages-audit-0"));
+    assert!(world.on_screen(cx, "pages-audit-1"));
+    world.take_effects();
+    world.click(cx, "pages-audit-more");
+    assert!(world.take_effects().iter().any(|e| matches!(
+        e,
+        Effect::LoadPageAudit {
+            before: Some(2),
+            ..
+        }
+    )));
+
+    // The toggle goes back to the pages and closes the log.
+    world.click(cx, "pages-audit-toggle");
+    assert!(!world.on_screen(cx, "pages-audit-list"));
+    assert!(world.on_screen(cx, "pages-search"));
 }

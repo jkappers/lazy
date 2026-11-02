@@ -144,6 +144,9 @@ pub struct PagesView {
     showing_trash: bool,
     /// The library of the workspace's files is showing instead of the pages.
     showing_files: bool,
+    /// The record of what happened to pages is showing (admins and owners).
+    showing_audit: bool,
+    audit_toggle_focus: FocusHandle,
     /// The name to look for among the files.
     files_input: Entity<TextInput>,
     files_epoch: u64,
@@ -382,6 +385,8 @@ impl PagesView {
             link_cancel_focus: cx.focus_handle().tab_stop(true),
             showing_trash: false,
             showing_files: false,
+            showing_audit: false,
+            audit_toggle_focus: cx.focus_handle().tab_stop(true),
             files_input,
             files_epoch: 0,
             files_toggle_focus: cx.focus_handle().tab_stop(true),
@@ -1178,6 +1183,7 @@ impl PagesView {
 
     /// Leaves the open page (saving what is unsaved) for the library of the pages' files.
     fn show_library(&mut self, cx: &mut Context<Self>) {
+        self.leave_audit(cx);
         self.dispatch(Input::ClosePage, cx);
         self.showing_trash = false;
         self.showing_files = true;
@@ -1277,7 +1283,30 @@ impl PagesView {
         self.dispatch(Input::SearchFiles { query, kind }, cx);
     }
 
+    fn leave_audit(&mut self, cx: &mut Context<Self>) {
+        if self.showing_audit {
+            self.showing_audit = false;
+            self.dispatch(Input::ClosePageAudit, cx);
+        }
+    }
+
+    fn toggle_audit(&mut self, cx: &mut Context<Self>) {
+        if self.showing_audit {
+            self.leave_audit(cx);
+        } else {
+            if self.showing_files {
+                self.showing_files = false;
+                self.dispatch(Input::CloseFiles, cx);
+            }
+            self.showing_trash = false;
+            self.showing_audit = true;
+            self.dispatch(Input::OpenPageAudit, cx);
+        }
+        cx.notify();
+    }
+
     fn toggle_files(&mut self, cx: &mut Context<Self>) {
+        self.leave_audit(cx);
         self.showing_trash = false;
         self.confirming_file = None;
         if self.showing_files {
@@ -1291,6 +1320,7 @@ impl PagesView {
     }
 
     fn toggle_trash(&mut self, cx: &mut Context<Self>) {
+        self.leave_audit(cx);
         if self.showing_files {
             self.showing_files = false;
             self.dispatch(Input::CloseFiles, cx);
@@ -1511,11 +1541,26 @@ impl PagesView {
         let trash_to = this.clone();
         let showing_trash = self.showing_trash;
         let showing_files = self.showing_files;
+        let showing_audit = self.showing_audit;
         let files_to = this.clone();
+        let audit_to = this.clone();
+        let can_audit = self.model.read(cx).core().can_view_page_audit();
         let header = self.header(
             theme,
             self.place(cx),
             vec![
+                form::button(
+                    theme,
+                    "pages-audit-toggle",
+                    if showing_audit { "Pages" } else { "Activity" },
+                    ButtonKind::Secondary,
+                    can_audit,
+                    &self.audit_toggle_focus,
+                    move |_, cx| {
+                        audit_to.update(cx, |view, cx| view.toggle_audit(cx)).ok();
+                    },
+                )
+                .into_any_element(),
                 form::button(
                     theme,
                     "pages-files-toggle",
@@ -1675,7 +1720,9 @@ impl PagesView {
         };
 
         let searching = self.model.read(cx).core().page_search().is_some();
-        let body = if showing_files {
+        let body = if showing_audit {
+            self.audit_body(theme, cx)
+        } else if showing_files {
             self.files_body(theme, cx)
         } else if searching {
             self.search_body(theme, cx)
@@ -1701,7 +1748,7 @@ impl PagesView {
             .flex()
             .flex_col()
             .child(header)
-            .child(search_row)
+            .when(!showing_audit, |d| d.child(search_row))
             .child(div().flex_1().min_h_0().child(body))
             .into_any_element()
     }
@@ -2273,6 +2320,123 @@ impl PagesView {
             .child(kinds)
             .child(div().flex_1().min_h_0().child(content))
             .into_any_element()
+    }
+
+    /// The record of what happened to pages, newest first.
+    fn audit_body(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        use lazy_protocol::PageAuditAction as A;
+        let colors = theme.colors;
+        let this = cx.entity().downgrade();
+        let Some(view) = self.model.read(cx).core().page_audit().cloned() else {
+            return div().into_any_element();
+        };
+        if let NotesLoad::Failed(reason) = &view.load {
+            return note_block(
+                theme,
+                "pages-audit-failed",
+                Some("The activity didn't load"),
+                states::sentence(reason),
+                None,
+            );
+        }
+        if view.load != NotesLoad::Ready {
+            return div()
+                .debug_selector(|| "pages-audit-loading".into())
+                .p_4()
+                .text_color(colors.text_muted)
+                .child("Loading activity…")
+                .into_any_element();
+        }
+        if view.entries.is_empty() {
+            return note_block(
+                theme,
+                "pages-audit-empty",
+                Some("Nothing yet"),
+                "What happens to pages is recorded here for a year.".to_owned(),
+                None,
+            );
+        }
+        let now = Zoned::now();
+        let mut list = div()
+            .id("pages-audit-list")
+            .debug_selector(|| "pages-audit-list".into())
+            .role(Role::List)
+            .aria_label("Activity on pages")
+            .size_full()
+            .overflow_y_scroll()
+            .p_2()
+            .flex()
+            .flex_col()
+            .gap_1();
+        for (index, entry) in view.entries.iter().enumerate() {
+            let verb = match entry.action {
+                A::Created => "created",
+                A::Updated => "edited",
+                A::Moved => "moved",
+                A::Trashed => "trashed",
+                A::Restored => "restored",
+                A::Purged => "deleted for good",
+                A::VersionRestored => "restored an earlier version of",
+                A::FileAdded => "added a file to",
+                A::FileRemoved => "removed a file from",
+            };
+            let who = self
+                .model
+                .read(cx)
+                .core()
+                .display_name(entry.actor_id)
+                .to_owned();
+            let when = ago_label(&to_zoned(entry.at, &self.zone), &now);
+            list = list.child(
+                div()
+                    .id(("pages-audit", index))
+                    .debug_selector(move || format!("pages-audit-{index}"))
+                    .role(Role::ListItem)
+                    .aria_label(format!("{who} {verb} {}, {when}", entry.page_title))
+                    .px_3()
+                    .py_2()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(colors.text)
+                            .child(format!("{who} {verb} “{}”", entry.page_title)),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(theme.type_scale.small)
+                            .text_color(colors.text_muted)
+                            .child(when),
+                    ),
+            );
+        }
+        if view.next.is_some() {
+            let more_to = this.clone();
+            let focus = self.row_handle(0, cx);
+            list = list.child(div().p_2().child(form::button(
+                theme,
+                "pages-audit-more",
+                if view.loading_more {
+                    "Loading…"
+                } else {
+                    "Older"
+                },
+                ButtonKind::Secondary,
+                !view.loading_more,
+                &focus,
+                move |_, cx| {
+                    more_to
+                        .update(cx, |view, cx| view.dispatch(Input::LoadMorePageAudit, cx))
+                        .ok();
+                },
+            )));
+        }
+        list.into_any_element()
     }
 
     fn trash_body(&mut self, theme: &Theme, writable: bool, cx: &mut Context<Self>) -> AnyElement {

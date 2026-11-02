@@ -35,6 +35,8 @@ pub(super) struct PagesState {
     pub(super) upload_sends: HashMap<lazy_domain::AttachmentId, (crate::effect::Effect, u32)>,
     /// The library of files on the workspace's pages, while it is showing.
     pub(super) library: Option<crate::pages::FilesView>,
+    /// The page audit log, while it is showing (task 8.8).
+    pub(super) audit: Option<crate::pages::AuditView>,
 }
 
 fn summary_of(page: &Page) -> PageSummary {

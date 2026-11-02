@@ -1918,6 +1918,31 @@ impl Inner {
                         .await;
                 });
             }
+            Effect::LoadPageAudit { workspace, before } => {
+                let inner = self.clone();
+                self.spawn(async move {
+                    let path = paths::workspace_page_audit(workspace);
+                    let asked = lazy_protocol::PageAuditQuery {
+                        page: None,
+                        before,
+                        limit: None,
+                    };
+                    let result = inner
+                        .retry_read(|| {
+                            inner
+                                .api
+                                .get_query::<lazy_protocol::PageAuditList, _>(&path, &asked)
+                        })
+                        .await;
+                    inner
+                        .emit(Input::PageAuditLoaded {
+                            workspace,
+                            before,
+                            result,
+                        })
+                        .await;
+                });
+            }
             Effect::DeletePageFile { attachment } => {
                 let inner = self.clone();
                 self.spawn(async move {

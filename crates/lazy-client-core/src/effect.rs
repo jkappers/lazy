@@ -376,6 +376,12 @@ pub enum Effect {
         query: String,
         kind: lazy_protocol::PageFileKind,
     },
+    /// Read the page audit log, from the newest or older than `before`. Answered with
+    /// `Input::PageAuditLoaded`.
+    LoadPageAudit {
+        workspace: lazy_domain::WorkspaceId,
+        before: Option<i64>,
+    },
     /// Remove a file from its page. Answered with `Input::PageFileDeleted`.
     DeletePageFile {
         attachment: lazy_domain::AttachmentId,

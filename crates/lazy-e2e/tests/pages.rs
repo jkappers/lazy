@@ -612,3 +612,64 @@ async fn a_file_is_added_to_a_page_listed_in_the_library_seen_by_another_and_rem
     alice.stop().await;
     bob.stop().await;
 }
+
+#[sqlx::test(migrations = "../lazy-server/migrations")]
+async fn the_owner_reads_what_happened_to_pages_and_a_member_is_not_offered_it(pool: PgPool) {
+    use lazy_protocol::PageAuditAction;
+    let world = World::start(pool).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (alice, bob) = (
+        start(&world, dir.path(), "alice"),
+        start(&world, dir.path(), "bob"),
+    );
+    alice.register("alice").await;
+    bob.register("bob").await;
+    let channel = alice.read(|core| core.selected_conversation().expect("a channel"));
+
+    alice.act(Input::CreatePage {
+        conversation: channel,
+        title: "Plan".into(),
+    });
+    alice
+        .wait_until("the new page open", |core| {
+            core.open_page()
+                .is_some_and(|open| open.load == PageLoad::Ready)
+        })
+        .await;
+    alice.act(Input::EditPage {
+        title: None,
+        body: Some("text".into()),
+    });
+    alice.act(Input::SavePage);
+    alice
+        .wait_until("the save to settle", |core| {
+            let open = core.open_page().unwrap();
+            open.save == SaveState::Idle && !open.has_unsaved()
+        })
+        .await;
+
+    alice.act(Input::OpenPageAudit);
+    alice
+        .wait_until("the log", |core| {
+            core.page_audit()
+                .is_some_and(|view| view.load == NotesLoad::Ready && view.entries.len() >= 2)
+        })
+        .await;
+    let actions = alice.read(|core| {
+        core.page_audit()
+            .unwrap()
+            .entries
+            .iter()
+            .map(|entry| entry.action)
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(
+        actions,
+        [PageAuditAction::Updated, PageAuditAction::Created]
+    );
+
+    // A member is not offered it, and asking does nothing.
+    assert!(!bob.read(|core| core.can_view_page_audit()));
+    bob.act(Input::OpenPageAudit);
+    assert!(bob.read(|core| core.page_audit().is_none()));
+}

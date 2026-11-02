@@ -342,6 +342,11 @@ impl fmt::Debug for Effect {
                 .field("workspace", workspace)
                 .field("kind", kind)
                 .finish_non_exhaustive(),
+            Effect::LoadPageAudit { workspace, before } => f
+                .debug_struct("LoadPageAudit")
+                .field("workspace", workspace)
+                .field("before", before)
+                .finish(),
             Effect::DeletePageFile { attachment } => f
                 .debug_struct("DeletePageFile")
                 .field("attachment", attachment)

@@ -463,6 +463,16 @@ pub enum Input {
         kind: lazy_protocol::PageFileKind,
         result: Result<lazy_protocol::PageFileList, RequestError>,
     },
+    /// Show the page audit log (admins and owners; the server decides).
+    OpenPageAudit,
+    ClosePageAudit,
+    /// Read the next older entries.
+    LoadMorePageAudit,
+    PageAuditLoaded {
+        workspace: WorkspaceId,
+        before: Option<i64>,
+        result: Result<lazy_protocol::PageAuditList, RequestError>,
+    },
     /// Remove a file from its page.
     DeletePageFile(lazy_domain::AttachmentId),
     PageFileDeleted {
