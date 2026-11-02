@@ -153,6 +153,12 @@ pub enum Change {
     DownloadChanged {
         attachment: AttachmentId,
     },
+    /// `ClientCore::page_list` of this channel changed.
+    PagesChanged {
+        conversation: ConversationId,
+    },
+    /// `ClientCore::open_page` changed: it opened, closed, arrived, was edited, or its save moved.
+    OpenPageChanged,
     /// `ClientCore::link_previews` of this message arrived.
     PreviewsChanged {
         message: MessageId,

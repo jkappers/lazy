@@ -1,0 +1,391 @@
+//! Pages (D42): a channel's list and one open page that is edited and saved.
+//!
+//! Pages are asked for, not pushed. A save names the revision it started from; the answer to a
+//! save of a revision someone else has changed is a conflict, never an overwrite. A save whose
+//! outcome is unknown is sent again with the **same** operation id, which the server answers
+//! with the page as it now stands if it already applied it.
+
+use lazy_domain::{ConversationId, OperationId, PageId};
+use lazy_protocol::{
+    CreatePageRequest, ErrorCode, Page, PageBodyMode, PageList, PageSummary, UpdatePageRequest,
+};
+
+use super::*;
+use crate::pages::{OpenPage, PageListView, PageLoad, SaveInFlight, SaveState};
+
+/// Everything held about pages.
+#[derive(Debug, Default)]
+pub(super) struct PagesState {
+    lists: HashMap<ConversationId, PageListView>,
+    open: Option<OpenPage>,
+    in_flight: Option<SaveInFlight>,
+    /// Creates on their way, by page id, with the number of times each was sent again.
+    creating: HashMap<PageId, (ConversationId, CreatePageRequest, u32)>,
+}
+
+fn summary_of(page: &Page) -> PageSummary {
+    PageSummary {
+        id: page.id,
+        conversation_id: page.conversation_id,
+        creator_id: page.creator_id,
+        title: page.title.clone(),
+        excerpt: lazy_domain::page::excerpt(&page.body),
+        revision: page.revision,
+        created_at: page.created_at,
+        updated_at: page.updated_at,
+        trashed_at: page.trashed_at,
+    }
+}
+
+impl ClientCore {
+    /// A channel's pages, as last asked for.
+    pub fn page_list(&self, conversation: ConversationId) -> Option<&PageListView> {
+        self.pages.lists.get(&conversation)
+    }
+
+    /// The page that is open, if any.
+    pub fn open_page(&self) -> Option<&OpenPage> {
+        self.pages.open.as_ref()
+    }
+
+    /// Forgets everything held about pages (the session ended).
+    pub(super) fn clear_pages(&mut self) {
+        self.pages = PagesState::default();
+    }
+
+    pub(super) fn load_pages(&mut self, conversation: ConversationId, out: &mut Output) {
+        if !self.ready() {
+            return;
+        }
+        out.effects.push(Effect::LoadPages { conversation });
+    }
+
+    pub(super) fn pages_loaded(
+        &mut self,
+        conversation: ConversationId,
+        result: Result<PageList, RequestError>,
+        out: &mut Output,
+    ) {
+        let view = self.pages.lists.entry(conversation).or_default();
+        match result {
+            Ok(list) => {
+                view.pages = list.pages;
+                view.loaded = true;
+                view.error = None;
+            }
+            Err(error) => view.error = Some(error.message()),
+        }
+        out.changes.push(Change::PagesChanged { conversation });
+    }
+
+    /// Makes a page and opens it. The core chooses the id, so a send that is repeated is the same
+    /// create.
+    pub(super) fn create_page(
+        &mut self,
+        conversation: ConversationId,
+        title: String,
+        out: &mut Output,
+    ) {
+        if !self.ready() {
+            return;
+        }
+        let request = CreatePageRequest {
+            page_id: PageId::generate(),
+            title,
+            body: String::new(),
+        };
+        self.pages
+            .creating
+            .insert(request.page_id, (conversation, request.clone(), 0));
+        out.effects.push(Effect::CreatePage {
+            conversation,
+            request,
+        });
+    }
+
+    pub(super) fn page_created(
+        &mut self,
+        page_id: PageId,
+        result: Result<Page, RequestError>,
+        out: &mut Output,
+    ) {
+        let Some((conversation, request, resends)) = self.pages.creating.remove(&page_id) else {
+            return;
+        };
+        match result {
+            Ok(page) => {
+                self.put_summary(&page);
+                out.changes.push(Change::PagesChanged { conversation });
+                self.show_page(page, out);
+            }
+            Err(RequestError::Unknown(_)) if resends < MAX_RESENDS => {
+                self.pages
+                    .creating
+                    .insert(page_id, (conversation, request.clone(), resends + 1));
+                out.effects.push(Effect::CreatePage {
+                    conversation,
+                    request,
+                });
+            }
+            Err(error) => {
+                self.pages.lists.entry(conversation).or_default().error = Some(error.message());
+                out.changes.push(Change::PagesChanged { conversation });
+            }
+        }
+    }
+
+    pub(super) fn open_page_by_id(&mut self, id: PageId, out: &mut Output) {
+        if !self.ready() {
+            return;
+        }
+        if self.pages.open.as_ref().is_some_and(|open| open.id == id) {
+            return;
+        }
+        self.pages.in_flight = None;
+        self.pages.open = Some(OpenPage {
+            id,
+            load: PageLoad::Loading,
+            page: None,
+            title: String::new(),
+            body: String::new(),
+            save: SaveState::Idle,
+        });
+        out.changes.push(Change::OpenPageChanged);
+        out.effects.push(Effect::LoadPage { page: id });
+    }
+
+    /// Shows `page` as the open page, replacing whatever was open.
+    fn show_page(&mut self, page: Page, out: &mut Output) {
+        self.pages.in_flight = None;
+        self.pages.open = Some(OpenPage {
+            id: page.id,
+            load: PageLoad::Ready,
+            title: page.title.clone(),
+            body: page.body.clone(),
+            page: Some(page),
+            save: SaveState::Idle,
+        });
+        out.changes.push(Change::OpenPageChanged);
+    }
+
+    pub(super) fn page_loaded(
+        &mut self,
+        id: PageId,
+        result: Result<Page, RequestError>,
+        out: &mut Output,
+    ) {
+        let Some(open) = self.pages.open.as_mut().filter(|open| open.id == id) else {
+            return;
+        };
+        match result {
+            Ok(page) => {
+                self.put_summary(&page);
+                let conversation = page.conversation_id;
+                self.show_page(page, out);
+                out.changes.push(Change::PagesChanged { conversation });
+            }
+            Err(error) => {
+                open.load = PageLoad::Failed(error.message());
+                out.changes.push(Change::OpenPageChanged);
+            }
+        }
+    }
+
+    /// Closes the open page. Edits that were not saved are dropped.
+    pub(super) fn close_page(&mut self, out: &mut Output) {
+        if self.pages.open.take().is_some() {
+            self.pages.in_flight = None;
+            out.changes.push(Change::OpenPageChanged);
+        }
+    }
+
+    /// The person changed the title and/or body of the open page.
+    pub(super) fn edit_page(
+        &mut self,
+        title: Option<String>,
+        body: Option<String>,
+        out: &mut Output,
+    ) {
+        let Some(open) = self.pages.open.as_mut() else {
+            return;
+        };
+        let editable = open.load == PageLoad::Ready
+            && open
+                .page
+                .as_ref()
+                .is_some_and(|page| page.trashed_at.is_none());
+        if !editable {
+            return;
+        }
+        let mut changed = false;
+        if let Some(title) = title.filter(|title| *title != open.title) {
+            open.title = title;
+            changed = true;
+        }
+        if let Some(body) = body.filter(|body| *body != open.body) {
+            open.body = body;
+            changed = true;
+        }
+        if changed {
+            // A new edit makes an earlier failure or conflict stale news only for failures; a
+            // conflict stays until the person reloads.
+            if matches!(open.save, SaveState::Failed(_)) {
+                open.save = SaveState::Idle;
+            }
+            out.changes.push(Change::OpenPageChanged);
+        }
+    }
+
+    /// Sends the open page's edits, unless a save is already on its way or nothing changed.
+    pub(super) fn save_page(&mut self, out: &mut Output) {
+        if !self.ready() || self.pages.in_flight.is_some() {
+            return;
+        }
+        let Some(open) = self.pages.open.as_mut() else {
+            return;
+        };
+        if open.load != PageLoad::Ready || open.save == SaveState::Conflict || !open.has_unsaved() {
+            return;
+        }
+        let Some(base_revision) = open.page.as_ref().map(|page| page.revision) else {
+            return;
+        };
+        let in_flight = SaveInFlight {
+            operation: OperationId::generate(),
+            base_revision,
+            title: open.title.clone(),
+            body: open.body.clone(),
+            resends: 0,
+        };
+        open.save = SaveState::Saving;
+        let effect = save_effect(open.id, &in_flight);
+        self.pages.in_flight = Some(in_flight);
+        out.effects.push(effect);
+        out.changes.push(Change::OpenPageChanged);
+    }
+
+    pub(super) fn page_saved(
+        &mut self,
+        id: PageId,
+        operation: OperationId,
+        result: Result<Page, RequestError>,
+        out: &mut Output,
+    ) {
+        let Some(in_flight) = self
+            .pages
+            .in_flight
+            .take_if(|sent| sent.operation == operation)
+        else {
+            return;
+        };
+        if self.pages.open.as_ref().is_none_or(|open| open.id != id) {
+            return;
+        }
+        match result {
+            Ok(page) => {
+                self.put_summary(&page);
+                let conversation = page.conversation_id;
+                if let Some(open) = self.pages.open.as_mut() {
+                    // Edits made while the save was on its way stay; they are saved next.
+                    open.page = Some(page);
+                    open.save = SaveState::Idle;
+                }
+                out.changes.push(Change::PagesChanged { conversation });
+                out.changes.push(Change::OpenPageChanged);
+            }
+            Err(RequestError::Unknown(_)) if in_flight.resends < MAX_RESENDS => {
+                // The same save again: the server recognizes its operation id.
+                let resent = SaveInFlight {
+                    resends: in_flight.resends + 1,
+                    ..in_flight
+                };
+                out.effects.push(save_effect(id, &resent));
+                self.pages.in_flight = Some(resent);
+            }
+            Err(error) => {
+                let state = match &error {
+                    RequestError::Rejected(api) if api.code == ErrorCode::StaleRevision => {
+                        SaveState::Conflict
+                    }
+                    other => SaveState::Failed(other.message()),
+                };
+                if let Some(open) = self.pages.open.as_mut() {
+                    open.save = state;
+                }
+                out.changes.push(Change::OpenPageChanged);
+            }
+        }
+    }
+
+    /// Throws away the open page's edits and fetches the current page (the answer to a conflict).
+    pub(super) fn reload_page(&mut self, out: &mut Output) {
+        let Some(id) = self.pages.open.as_ref().map(|open| open.id) else {
+            return;
+        };
+        self.pages.in_flight = None;
+        self.pages.open = None;
+        self.open_page_by_id(id, out);
+    }
+
+    pub(super) fn trash_page(&mut self, id: PageId, out: &mut Output) {
+        if !self.ready() {
+            return;
+        }
+        out.effects.push(Effect::TrashPage { page: id });
+    }
+
+    pub(super) fn page_trashed(
+        &mut self,
+        id: PageId,
+        result: Result<Page, RequestError>,
+        out: &mut Output,
+    ) {
+        match result {
+            Ok(page) => {
+                let conversation = page.conversation_id;
+                if let Some(view) = self.pages.lists.get_mut(&conversation) {
+                    view.pages.retain(|summary| summary.id != id);
+                }
+                if self.pages.open.as_ref().is_some_and(|open| open.id == id) {
+                    self.close_page(out);
+                }
+                out.changes.push(Change::PagesChanged { conversation });
+            }
+            Err(error) => {
+                if let Some(open) = self.pages.open.as_mut().filter(|open| open.id == id) {
+                    open.save = SaveState::Failed(error.message());
+                    out.changes.push(Change::OpenPageChanged);
+                }
+            }
+        }
+    }
+
+    /// Records `page` in its channel's list, newest change first.
+    fn put_summary(&mut self, page: &Page) {
+        let view = self.pages.lists.entry(page.conversation_id).or_default();
+        let summary = summary_of(page);
+        match view
+            .pages
+            .iter_mut()
+            .find(|existing| existing.id == page.id)
+        {
+            Some(existing) => *existing = summary,
+            None => view.pages.push(summary),
+        }
+        view.pages
+            .sort_by_key(|page| std::cmp::Reverse((page.updated_at, page.id)));
+    }
+}
+
+fn save_effect(page: PageId, save: &SaveInFlight) -> Effect {
+    Effect::SavePage {
+        page,
+        request: UpdatePageRequest {
+            operation_id: save.operation,
+            base_revision: save.base_revision,
+            title: Some(save.title.clone()),
+            body: Some(save.body.clone()),
+            mode: PageBodyMode::Replace,
+        },
+    }
+}

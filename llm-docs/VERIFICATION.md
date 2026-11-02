@@ -487,3 +487,15 @@ Built and checked on the Coolify host with a user-local Rust 1.99.0 toolchain an
 - *Measured:* with it, `lazy-domain`, `lazy-protocol`, and `lazy-server` pass 764 tests with 0 failures (the migration count pinned in `upgrade.rs` and `log_server.rs` moved to 26).
 - *Unverified:* any client, editor, or UI behavior (none exists yet).
 
+## Pages, client core (D42, 2026-11-02)
+
+- *Measured:* `lazy-client-core/tests/pages.rs` passes 11 scenario tests, and the crate passes 839 tests in all. They cover:
+  - a channel's list kept, and a failed refresh keeping what was shown;
+  - a create repeated with the same page id after an unknown outcome (at most 3 times), and a rejected create shown and not repeated;
+  - opening, a failed open, and a late answer for another page dropped;
+  - edits unsaved until a save succeeds, one save at a time, and edits made while saving kept and saved next with a new operation;
+  - a save of unknown outcome resent with the **same** operation id up to 3 times, then failed with the edits kept;
+  - a stale save becoming a conflict that blocks saving until the person reloads;
+  - trashing, signing out, and a late answer for a closed page.
+- *Unverified:* unsaved edits do not survive a crash or quit yet (open subtask in 8.1).
+

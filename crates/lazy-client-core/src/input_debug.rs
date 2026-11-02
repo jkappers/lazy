@@ -345,6 +345,53 @@ impl fmt::Debug for Input {
                 .field("block", block)
                 .field("action_id", action_id)
                 .finish_non_exhaustive(),
+            Input::LoadPages { conversation } => f
+                .debug_struct("LoadPages")
+                .field("conversation", conversation)
+                .finish(),
+            Input::PagesLoaded {
+                conversation,
+                result,
+            } => f
+                .debug_struct("PagesLoaded")
+                .field("conversation", conversation)
+                .field("ok", &result.is_ok())
+                .finish(),
+            Input::CreatePage { conversation, .. } => f
+                .debug_struct("CreatePage")
+                .field("conversation", conversation)
+                .finish_non_exhaustive(),
+            Input::PageCreated { page, result } => f
+                .debug_struct("PageCreated")
+                .field("page", page)
+                .field("ok", &result.is_ok())
+                .finish(),
+            Input::OpenPage { page } => f.debug_struct("OpenPage").field("page", page).finish(),
+            Input::PageLoaded { page, result } => f
+                .debug_struct("PageLoaded")
+                .field("page", page)
+                .field("ok", &result.is_ok())
+                .finish(),
+            Input::ClosePage => f.write_str("ClosePage"),
+            Input::EditPage { .. } => f.debug_struct("EditPage").finish_non_exhaustive(),
+            Input::SavePage => f.write_str("SavePage"),
+            Input::PageSaved {
+                page,
+                operation,
+                result,
+            } => f
+                .debug_struct("PageSaved")
+                .field("page", page)
+                .field("operation", operation)
+                .field("ok", &result.is_ok())
+                .finish(),
+            Input::ReloadPage => f.write_str("ReloadPage"),
+            Input::TrashPage { page } => f.debug_struct("TrashPage").field("page", page).finish(),
+            Input::PageTrashed { page, result } => f
+                .debug_struct("PageTrashed")
+                .field("page", page)
+                .field("ok", &result.is_ok())
+                .finish(),
             Input::LoadPreviews { message, revision } => f
                 .debug_struct("LoadPreviews")
                 .field("message", message)

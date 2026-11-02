@@ -269,6 +269,7 @@ impl ClientCore {
         self.slash_commands.clear();
         self.command_replies.clear();
         self.previews.clear();
+        self.clear_pages();
         self.webhook_lists.clear();
         self.workspace_webhooks.clear();
         self.webhook_deliveries.clear();

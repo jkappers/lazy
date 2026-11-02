@@ -42,6 +42,7 @@ mod mentions;
 mod messages;
 mod notify;
 mod onboarding;
+mod pages;
 mod permalink;
 mod previews;
 mod reactions;
@@ -271,6 +272,8 @@ pub struct ClientCore {
     pressed: HashMap<ConversationId, (MessageId, u32, String)>,
     /// Link previews asked for, by message (D41).
     previews: HashMap<MessageId, previews::PreviewEntry>,
+    /// Pages: each channel's list and the open page (D42).
+    pages: pages::PagesState,
     /// A token just made, for its app, until dismissed. Never cached or saved.
     app_token: Option<(lazy_domain::AppId, crate::model::SecretUrl)>,
     /// A signing secret Lazy just made, for its provider, until dismissed. Never cached or saved.
@@ -432,6 +435,7 @@ impl ClientCore {
             last_command: HashMap::new(),
             pressed: HashMap::new(),
             previews: HashMap::new(),
+            pages: pages::PagesState::default(),
             created_webhook: None,
             draft_selections: HashMap::new(),
             thread_selections: HashMap::new(),
@@ -788,6 +792,29 @@ impl ClientCore {
             Input::SetAppInteractivity { app, url } => {
                 self.set_app_interactivity(app, &url, &mut out)
             }
+            Input::LoadPages { conversation } => self.load_pages(conversation, &mut out),
+            Input::PagesLoaded {
+                conversation,
+                result,
+            } => self.pages_loaded(conversation, result, &mut out),
+            Input::CreatePage {
+                conversation,
+                title,
+            } => self.create_page(conversation, title, &mut out),
+            Input::PageCreated { page, result } => self.page_created(page, result, &mut out),
+            Input::OpenPage { page } => self.open_page_by_id(page, &mut out),
+            Input::PageLoaded { page, result } => self.page_loaded(page, result, &mut out),
+            Input::ClosePage => self.close_page(&mut out),
+            Input::EditPage { title, body } => self.edit_page(title, body, &mut out),
+            Input::SavePage => self.save_page(&mut out),
+            Input::PageSaved {
+                page,
+                operation,
+                result,
+            } => self.page_saved(page, operation, result, &mut out),
+            Input::ReloadPage => self.reload_page(&mut out),
+            Input::TrashPage { page } => self.trash_page(page, &mut out),
+            Input::PageTrashed { page, result } => self.page_trashed(page, result, &mut out),
             Input::LoadPreviews { message, revision } => {
                 self.load_previews(message, revision, &mut out)
             }

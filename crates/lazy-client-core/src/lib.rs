@@ -22,6 +22,7 @@ mod input_debug;
 mod model;
 mod notify;
 mod onboarding;
+mod pages;
 mod redact;
 mod search;
 mod server;
@@ -64,6 +65,7 @@ pub use notify::{
     MAX_NOTIFICATION_BODY,
 };
 pub use onboarding::{InvitationCheck, PreviewFailure};
+pub use pages::{OpenPage, PageListView, PageLoad, SaveState};
 pub use search::{MAX_RECENT_SEARCHES, SEARCH_PAGE, SearchStatus, SearchView};
 pub use server::{
     DEFAULT_SERVER_URL, MAX_SERVER_URL_CHARS, ServerCheck, ServerFacts, ServerInfo, ServerSource,

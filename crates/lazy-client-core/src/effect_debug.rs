@@ -328,6 +328,26 @@ impl fmt::Debug for Effect {
                 .field("block", &request.block)
                 .field("action_id", &request.action_id)
                 .finish_non_exhaustive(),
+            Effect::LoadPages { conversation } => f
+                .debug_struct("LoadPages")
+                .field("conversation", conversation)
+                .finish(),
+            Effect::CreatePage {
+                conversation,
+                request,
+            } => f
+                .debug_struct("CreatePage")
+                .field("conversation", conversation)
+                .field("page", &request.page_id)
+                .finish_non_exhaustive(),
+            Effect::LoadPage { page } => f.debug_struct("LoadPage").field("page", page).finish(),
+            Effect::SavePage { page, request } => f
+                .debug_struct("SavePage")
+                .field("page", page)
+                .field("operation", &request.operation_id)
+                .field("base_revision", &request.base_revision)
+                .finish_non_exhaustive(),
+            Effect::TrashPage { page } => f.debug_struct("TrashPage").field("page", page).finish(),
             Effect::LoadPreviews { message, revision } => f
                 .debug_struct("LoadPreviews")
                 .field("message", message)

@@ -338,6 +338,30 @@ pub enum Effect {
         message: lazy_domain::MessageId,
         request: lazy_protocol::PressButtonRequest,
     },
+    /// List a channel's pages. Answered with `Input::PagesLoaded`.
+    LoadPages {
+        conversation: ConversationId,
+    },
+    /// Create a page. Answered with `Input::PageCreated`. The id is the client's, so the core
+    /// repeats the same request after an unknown outcome.
+    CreatePage {
+        conversation: ConversationId,
+        request: lazy_protocol::CreatePageRequest,
+    },
+    /// Fetch a page. Answered with `Input::PageLoaded`.
+    LoadPage {
+        page: lazy_domain::PageId,
+    },
+    /// Save a page. Answered with `Input::PageSaved` naming the request's operation. The core
+    /// repeats it, with the same operation id, after an unknown outcome.
+    SavePage {
+        page: lazy_domain::PageId,
+        request: lazy_protocol::UpdatePageRequest,
+    },
+    /// Put a page in the trash. Answered with `Input::PageTrashed`.
+    TrashPage {
+        page: lazy_domain::PageId,
+    },
     /// Ask for a message's link previews. Answered with `Input::PreviewsLoaded`.
     LoadPreviews {
         message: MessageId,

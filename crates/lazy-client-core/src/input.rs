@@ -378,6 +378,61 @@ pub enum Input {
         action_id: String,
         label: String,
     },
+    // ----- Pages (D42) -----
+    /// Ask for a channel's pages. Answered with `PagesLoaded`.
+    LoadPages {
+        conversation: ConversationId,
+    },
+    /// A channel's pages arrived (or could not be read).
+    PagesLoaded {
+        conversation: ConversationId,
+        result: Result<lazy_protocol::PageList, RequestError>,
+    },
+    /// Make a page in a channel and open it. A blank title becomes "Untitled".
+    CreatePage {
+        conversation: ConversationId,
+        title: String,
+    },
+    /// A create was answered.
+    PageCreated {
+        page: lazy_domain::PageId,
+        result: Result<lazy_protocol::Page, RequestError>,
+    },
+    /// Open a page, replacing the open one (whose unsaved edits are dropped).
+    OpenPage {
+        page: lazy_domain::PageId,
+    },
+    /// A page asked for by `OpenPage` arrived (or could not be read).
+    PageLoaded {
+        page: lazy_domain::PageId,
+        result: Result<lazy_protocol::Page, RequestError>,
+    },
+    /// Close the open page, dropping edits that were not saved.
+    ClosePage,
+    /// Change the open page's title and/or body to these texts.
+    EditPage {
+        title: Option<String>,
+        body: Option<String>,
+    },
+    /// Send the open page's edits.
+    SavePage,
+    /// A save was answered.
+    PageSaved {
+        page: lazy_domain::PageId,
+        operation: OperationId,
+        result: Result<lazy_protocol::Page, RequestError>,
+    },
+    /// Drop the open page's edits and fetch the current page (the way out of a conflict).
+    ReloadPage,
+    /// Put a page in the trash.
+    TrashPage {
+        page: lazy_domain::PageId,
+    },
+    /// A trash request was answered.
+    PageTrashed {
+        page: lazy_domain::PageId,
+        result: Result<lazy_protocol::Page, RequestError>,
+    },
     /// Ask for the link previews of a message at this revision, if not asked yet (D41).
     LoadPreviews {
         message: MessageId,

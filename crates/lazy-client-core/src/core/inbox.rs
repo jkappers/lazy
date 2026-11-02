@@ -87,7 +87,7 @@ impl ClientCore {
         }
     }
 
-    fn ready(&self) -> bool {
+    pub(super) fn ready(&self) -> bool {
         matches!(self.phase, SessionPhase::Ready)
     }
 
