@@ -433,6 +433,43 @@ pub enum Input {
         page: lazy_domain::PageId,
         result: Result<lazy_protocol::Page, RequestError>,
     },
+    // ----- Files on pages (D42, task 8.6) -----
+    /// Add a file to the open page. `name` is what the person calls it (a path's file name, or a
+    /// name made for pasted bytes).
+    AttachFile {
+        name: String,
+        source: crate::FileSource,
+    },
+    /// A file's upload to a page was answered.
+    PageFileUploaded {
+        page: lazy_domain::PageId,
+        attachment: lazy_domain::AttachmentId,
+        result: Result<lazy_protocol::Attachment, crate::TransferError>,
+    },
+    /// Forget a finished or failed upload.
+    DismissPageUpload(lazy_domain::AttachmentId),
+    /// Show the library of files on the workspace's pages.
+    OpenFiles,
+    CloseFiles,
+    /// Look for files by part of a name and by kind.
+    SearchFiles {
+        query: String,
+        kind: lazy_protocol::PageFileKind,
+    },
+    /// A list of files arrived (or could not be read), for the search it was asked with.
+    FilesLoaded {
+        workspace: WorkspaceId,
+        query: String,
+        kind: lazy_protocol::PageFileKind,
+        result: Result<lazy_protocol::PageFileList, RequestError>,
+    },
+    /// Remove a file from its page.
+    DeletePageFile(lazy_domain::AttachmentId),
+    PageFileDeleted {
+        attachment: lazy_domain::AttachmentId,
+        result: Result<(), RequestError>,
+    },
+
     // ----- The trash, moving, and searching pages (D42, task 8.7) -----
     /// Ask for a channel's trash.
     LoadTrash {

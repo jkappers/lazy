@@ -362,6 +362,24 @@ pub enum Effect {
     TrashPage {
         page: lazy_domain::PageId,
     },
+    /// Send a file to a page. Answered with `Input::PageFileUploaded`. The id is the client's, so
+    /// the core repeats the same effect after an unknown outcome.
+    UploadPageFile {
+        page: lazy_domain::PageId,
+        attachment: lazy_domain::AttachmentId,
+        name: String,
+        source: crate::FileSource,
+    },
+    /// List files on a workspace's pages. Answered with `Input::FilesLoaded`, echoing the search.
+    LoadFiles {
+        workspace: lazy_domain::WorkspaceId,
+        query: String,
+        kind: lazy_protocol::PageFileKind,
+    },
+    /// Remove a file from its page. Answered with `Input::PageFileDeleted`.
+    DeletePageFile {
+        attachment: lazy_domain::AttachmentId,
+    },
     /// List a channel's trash. Answered with `Input::TrashLoaded`.
     LoadTrash {
         conversation: lazy_domain::ConversationId,

@@ -328,6 +328,24 @@ impl fmt::Debug for Effect {
                 .field("block", &request.block)
                 .field("action_id", &request.action_id)
                 .finish_non_exhaustive(),
+            Effect::UploadPageFile {
+                page, attachment, ..
+            } => f
+                .debug_struct("UploadPageFile")
+                .field("page", page)
+                .field("attachment", attachment)
+                .finish_non_exhaustive(),
+            Effect::LoadFiles {
+                workspace, kind, ..
+            } => f
+                .debug_struct("LoadFiles")
+                .field("workspace", workspace)
+                .field("kind", kind)
+                .finish_non_exhaustive(),
+            Effect::DeletePageFile { attachment } => f
+                .debug_struct("DeletePageFile")
+                .field("attachment", attachment)
+                .finish(),
             Effect::LoadTrash { conversation } => f
                 .debug_struct("LoadTrash")
                 .field("conversation", conversation)

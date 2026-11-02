@@ -29,6 +29,12 @@ pub(super) struct PagesState {
     pub(super) moving: Option<crate::pages::MoveInFlight>,
     /// The search over the workspace's pages, while there is text.
     pub(super) search: Option<crate::pages::PageSearchView>,
+    /// Files being added to the open page, and each one's send (with how many times it was sent
+    /// again) while it is on its way.
+    pub(super) uploads: Vec<crate::pages::PageUpload>,
+    pub(super) upload_sends: HashMap<lazy_domain::AttachmentId, (crate::effect::Effect, u32)>,
+    /// The library of files on the workspace's pages, while it is showing.
+    pub(super) library: Option<crate::pages::FilesView>,
 }
 
 fn summary_of(page: &Page) -> PageSummary {
@@ -155,6 +161,7 @@ impl ClientCore {
         self.reset_move();
         self.close_versions(out);
         self.end_notes(out);
+        self.end_uploads(out);
         self.pages.open = Some(OpenPage {
             id,
             load: PageLoad::Loading,
@@ -215,6 +222,7 @@ impl ClientCore {
         };
         self.close_versions(out);
         self.end_notes(out);
+        self.end_uploads(out);
         self.reset_move();
         let sendable = self.pages.in_flight.is_none()
             && open.load == PageLoad::Ready
@@ -388,6 +396,7 @@ impl ClientCore {
                     self.pages.in_flight = None;
                     self.close_versions(out);
                     self.end_notes(out);
+                    self.end_uploads(out);
                     self.reset_move();
                     out.changes.push(Change::OpenPageChanged);
                 }

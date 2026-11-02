@@ -42,6 +42,7 @@ mod mentions;
 mod messages;
 mod notify;
 mod onboarding;
+mod page_files;
 mod page_notes;
 mod page_tools;
 mod page_versions;
@@ -821,6 +822,26 @@ impl ClientCore {
             Input::ReloadPage => self.reload_page(&mut out),
             Input::TrashPage { page } => self.trash_page(page, &mut out),
             Input::PageTrashed { page, result } => self.page_trashed(page, result, &mut out),
+            Input::AttachFile { name, source } => self.attach_file(name, source, &mut out),
+            Input::PageFileUploaded {
+                page,
+                attachment,
+                result,
+            } => self.page_file_uploaded(page, attachment, result, &mut out),
+            Input::DismissPageUpload(attachment) => self.dismiss_page_upload(attachment, &mut out),
+            Input::OpenFiles => self.open_files(&mut out),
+            Input::CloseFiles => self.close_files(&mut out),
+            Input::SearchFiles { query, kind } => self.search_files(query, kind, &mut out),
+            Input::FilesLoaded {
+                workspace,
+                query,
+                kind,
+                result,
+            } => self.files_loaded(workspace, query, kind, result, &mut out),
+            Input::DeletePageFile(attachment) => self.delete_page_file(attachment, &mut out),
+            Input::PageFileDeleted { attachment, result } => {
+                self.page_file_deleted(attachment, result, &mut out)
+            }
             Input::LoadTrash { conversation } => self.load_trash(conversation, &mut out),
             Input::TrashLoaded {
                 conversation,

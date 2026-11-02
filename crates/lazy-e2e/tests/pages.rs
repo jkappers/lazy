@@ -3,7 +3,8 @@
 mod support;
 
 use lazy_client_core::{
-    Input, MoveState, NotesLoad, PageLoad, RestoreState, SaveState, VersionPreview, VersionsLoad,
+    FileBytes, FileSource, Input, MoveState, NotesLoad, PageLoad, PageUploadState, RestoreState,
+    SaveState, VersionPreview, VersionsLoad,
 };
 use lazy_client_runtime::MemoryStorage;
 use sqlx::PgPool;
@@ -499,4 +500,115 @@ async fn the_trash_restores_and_purges_a_page_moves_and_is_found(pool: PgPool) {
     assert_eq!(rows, 0);
     let _ = workspace;
     alice.stop().await;
+}
+
+#[sqlx::test(migrations = "../lazy-server/migrations")]
+async fn a_file_is_added_to_a_page_listed_in_the_library_seen_by_another_and_removed(pool: PgPool) {
+    let world = World::start(pool).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (alice, bob) = (
+        start(&world, dir.path(), "alice"),
+        start(&world, dir.path(), "bob"),
+    );
+    alice.register("alice").await;
+    bob.register("bob").await;
+    let channel = alice.read(|core| core.selected_conversation().expect("a channel"));
+    alice.act(Input::CreatePage {
+        conversation: channel,
+        title: "Docs".into(),
+    });
+    alice
+        .wait_until("the page open", |core| core.open_page().is_some())
+        .await;
+
+    // One file from disk, one from pasted bytes.
+    let path = dir.path().join("report.txt");
+    std::fs::write(&path, b"quarterly numbers").unwrap();
+    alice.act(Input::AttachFile {
+        name: "report.txt".into(),
+        source: FileSource::Path(path),
+    });
+    alice.act(Input::AttachFile {
+        name: "pasted.png".into(),
+        source: FileSource::Bytes(FileBytes::new(b"not really a png".to_vec())),
+    });
+    alice
+        .wait_until("both uploads settled", |core| {
+            let uploads = core.page_uploads();
+            uploads.len() == 2
+                && uploads
+                    .iter()
+                    .all(|u| !matches!(u.state, PageUploadState::Uploading))
+        })
+        .await;
+    let uploads: Vec<_> = alice.read(|core| core.page_uploads().to_vec());
+    // Both are stored: the server decides what a file is from its bytes, so the "png" that is not a
+    // picture is kept as plain data rather than refused.
+    let stored_of = |name: &str| match &uploads.iter().find(|u| u.name == name).unwrap().state {
+        PageUploadState::Done(stored) => stored.clone(),
+        other => panic!("{name}: {other:?}"),
+    };
+    let stored = stored_of("report.txt");
+    assert_eq!((stored.name.as_str(), stored.size), ("report.txt", 17));
+    assert_eq!(stored.media_type, "text/plain");
+    assert_eq!(
+        stored_of("pasted.png").media_type,
+        "application/octet-stream"
+    );
+    let id = stored.id;
+
+    // Bob sees it in the library, searches it by name, and cannot find what is not there.
+    bob.act(Input::OpenFiles);
+    bob.wait_until("the library", move |core| {
+        core.page_files().is_some_and(|view| {
+            view.load == NotesLoad::Ready && view.files.iter().any(|f| f.attachment.id == id)
+        })
+    })
+    .await;
+    bob.act(Input::SearchFiles {
+        query: "REPORT".into(),
+        kind: lazy_protocol::PageFileKind::Document,
+    });
+    bob.wait_until("the document search", move |core| {
+        core.page_files().is_some_and(|view| {
+            view.load == NotesLoad::Ready
+                && view.files.len() == 1
+                && view.files[0].attachment.id == id
+        })
+    })
+    .await;
+    bob.act(Input::SearchFiles {
+        query: "report".into(),
+        kind: lazy_protocol::PageFileKind::Image,
+    });
+    bob.wait_until("no pictures", |core| {
+        core.page_files()
+            .is_some_and(|view| view.load == NotesLoad::Ready && view.files.is_empty())
+    })
+    .await;
+
+    // Alice removes it, and it is gone from the library and the store.
+    alice.act(Input::OpenFiles);
+    alice
+        .wait_until("alice's library", move |core| {
+            core.page_files()
+                .is_some_and(|view| view.files.iter().any(|f| f.attachment.id == id))
+        })
+        .await;
+    alice.act(Input::DeletePageFile(id));
+    alice
+        .wait_until("the removal", move |core| {
+            core.page_files()
+                .is_some_and(|view| view.files.iter().all(|f| f.attachment.id != id))
+        })
+        .await;
+    let live: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM attachments WHERE id = $1 AND deleted_at IS NULL")
+            .bind(id.as_uuid())
+            .fetch_one(&world.pool)
+            .await
+            .unwrap();
+    assert_eq!(live, 0);
+    alice.stop().await;
+    bob.stop().await;
 }

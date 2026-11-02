@@ -311,6 +311,61 @@ impl Drop for Runtime {
 }
 
 impl Inner {
+    /// Reads a chosen file (or takes pasted bytes) and sends it to a page (D42, task 8.6). The file
+    /// is read whole, since a page's files are at most [`lazy_domain::attachment::MAX_ATTACHMENT_BYTES`]
+    /// and a repeat after an unknown outcome needs the same bytes again.
+    async fn upload_page_file(
+        &self,
+        page: lazy_domain::PageId,
+        attachment: lazy_domain::AttachmentId,
+        name: &str,
+        source: lazy_client_core::FileSource,
+    ) -> Result<lazy_protocol::Attachment, lazy_client_core::TransferError> {
+        use lazy_client_core::{FileSource, TransferError};
+        let limit = lazy_domain::attachment::MAX_ATTACHMENT_BYTES;
+        let data: Vec<u8> = match source {
+            FileSource::Bytes(bytes) => {
+                if bytes.len() as u64 > limit {
+                    return Err(TransferError::TooLarge {
+                        size: bytes.len() as u64,
+                    });
+                }
+                bytes.as_slice().to_vec()
+            }
+            FileSource::Path(path) => {
+                let read = tokio::task::spawn_blocking(move || {
+                    let size = std::fs::metadata(&path)?.len();
+                    if size > limit {
+                        return Ok(Err(size));
+                    }
+                    std::fs::read(&path).map(Ok)
+                })
+                .await
+                .map_err(|e| TransferError::Unreadable(e.to_string()))?
+                .map_err(|e: std::io::Error| TransferError::Unreadable(e.to_string()))?;
+                match read {
+                    Ok(data) => data,
+                    Err(size) => return Err(TransferError::TooLarge { size }),
+                }
+            }
+        };
+        let length = data.len() as u64;
+        // As long as a message's file gets: a base, and more for what is slow to send.
+        let timeout = Duration::from_secs(30) + Duration::from_secs(length / (16 * 1024));
+        self.api
+            .put_attachment(
+                &paths::page_file_upload(page, attachment),
+                name,
+                lazy_client_core::guess_media_type(name),
+                length,
+                reqwest::Body::from(data),
+                timeout,
+            )
+            .await
+            .map(|response| response.attachment)
+            .map_err(TransferError::Request)
+    }
+
     /// Sends one change to a note and says what it came to (D42, task 8.5).
     async fn note_request(
         &self,
@@ -1811,6 +1866,67 @@ impl Inner {
                         .await
                         .map(|response| response.page);
                     inner.emit(Input::PageTrashed { page, result }).await;
+                });
+            }
+            Effect::UploadPageFile {
+                page,
+                attachment,
+                name,
+                source,
+            } => {
+                let inner = self.clone();
+                self.spawn(async move {
+                    // One attempt: the core repeats an unknown outcome with the same id.
+                    let result = inner
+                        .upload_page_file(page, attachment, &name, source)
+                        .await;
+                    inner
+                        .emit(Input::PageFileUploaded {
+                            page,
+                            attachment,
+                            result,
+                        })
+                        .await;
+                });
+            }
+            Effect::LoadFiles {
+                workspace,
+                query,
+                kind,
+            } => {
+                let inner = self.clone();
+                self.spawn(async move {
+                    let path = paths::workspace_page_files(workspace);
+                    let asked = lazy_protocol::PageFilesQuery {
+                        q: query.clone(),
+                        kind,
+                    };
+                    let result = inner
+                        .retry_read(|| {
+                            inner
+                                .api
+                                .get_query::<lazy_protocol::PageFileList, _>(&path, &asked)
+                        })
+                        .await;
+                    inner
+                        .emit(Input::FilesLoaded {
+                            workspace,
+                            query,
+                            kind,
+                            result,
+                        })
+                        .await;
+                });
+            }
+            Effect::DeletePageFile { attachment } => {
+                let inner = self.clone();
+                self.spawn(async move {
+                    let path = paths::page_file(attachment);
+                    // Removing what is already gone changes nothing, so a repeat is safe.
+                    let result = inner.retry_read(|| inner.api.delete_unit(&path)).await;
+                    inner
+                        .emit(Input::PageFileDeleted { attachment, result })
+                        .await;
                 });
             }
             Effect::LoadTrash { conversation } => {

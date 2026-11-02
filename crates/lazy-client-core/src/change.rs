@@ -157,6 +157,10 @@ pub enum Change {
     PagesChanged {
         conversation: ConversationId,
     },
+    /// `ClientCore::page_uploads` changed.
+    PageUploadsChanged,
+    /// `ClientCore::page_files` changed.
+    FilesChanged,
     /// `ClientCore::page_search` changed.
     PageSearchChanged,
     /// `ClientCore::page_notes` changed.

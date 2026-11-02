@@ -1,9 +1,11 @@
 //! What the client shows of pages (D42): a channel's list and the one page that is open.
 
-use lazy_domain::{OperationId, PageId, PageNoteId, PageNoteReplyId, PageVersionId, WorkspaceId};
+use lazy_domain::{
+    AttachmentId, OperationId, PageId, PageNoteId, PageNoteReplyId, PageVersionId, WorkspaceId,
+};
 use lazy_protocol::{
-    CreatePageNoteReplyRequest, CreatePageNoteRequest, InboxNote, Page, PageNote, PageSummary,
-    PageVersion, PageVersionSummary, UpdatePageNoteRequest,
+    Attachment, CreatePageNoteReplyRequest, CreatePageNoteRequest, InboxNote, Page, PageFile,
+    PageFileKind, PageNote, PageSummary, PageVersion, PageVersionSummary, UpdatePageNoteRequest,
 };
 
 /// A channel's pages, as last asked for.
@@ -254,4 +256,36 @@ pub struct PageSearchView {
     pub text: String,
     pub load: NotesLoad,
     pub results: Vec<PageSummary>,
+}
+
+/// Where a file being added to the open page has got to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PageUploadState {
+    Uploading,
+    /// The server has it; this is what it decided about it.
+    Done(Attachment),
+    /// It was refused or could not be sent; the text is why, for a person.
+    Failed(String),
+}
+
+/// A file being added to the open page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageUpload {
+    pub attachment: AttachmentId,
+    pub name: String,
+    pub state: PageUploadState,
+}
+
+/// The files on the workspace's pages.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FilesView {
+    pub workspace: WorkspaceId,
+    /// Part of a file's name, as asked for.
+    pub query: String,
+    pub kind: PageFileKind,
+    pub load: NotesLoad,
+    /// Newest first.
+    pub files: Vec<PageFile>,
+    /// Why the last removal failed.
+    pub error: Option<String>,
 }

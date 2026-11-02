@@ -345,6 +345,43 @@ impl fmt::Debug for Input {
                 .field("block", block)
                 .field("action_id", action_id)
                 .finish_non_exhaustive(),
+            // A file's name and path are the person's: never logged.
+            Input::AttachFile { .. } => f.debug_struct("AttachFile").finish_non_exhaustive(),
+            Input::PageFileUploaded {
+                page,
+                attachment,
+                result,
+            } => f
+                .debug_struct("PageFileUploaded")
+                .field("page", page)
+                .field("attachment", attachment)
+                .field("ok", &result.is_ok())
+                .finish(),
+            Input::DismissPageUpload(attachment) => f
+                .debug_tuple("DismissPageUpload")
+                .field(attachment)
+                .finish(),
+            Input::OpenFiles => f.write_str("OpenFiles"),
+            Input::CloseFiles => f.write_str("CloseFiles"),
+            Input::SearchFiles { kind, .. } => f
+                .debug_struct("SearchFiles")
+                .field("kind", kind)
+                .finish_non_exhaustive(),
+            Input::FilesLoaded {
+                workspace, result, ..
+            } => f
+                .debug_struct("FilesLoaded")
+                .field("workspace", workspace)
+                .field("ok", &result.is_ok())
+                .finish_non_exhaustive(),
+            Input::DeletePageFile(attachment) => {
+                f.debug_tuple("DeletePageFile").field(attachment).finish()
+            }
+            Input::PageFileDeleted { attachment, result } => f
+                .debug_struct("PageFileDeleted")
+                .field("attachment", attachment)
+                .field("ok", &result.is_ok())
+                .finish(),
             Input::LoadTrash { conversation } => f
                 .debug_struct("LoadTrash")
                 .field("conversation", conversation)
