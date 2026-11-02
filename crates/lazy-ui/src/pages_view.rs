@@ -161,6 +161,9 @@ pub struct PagesView {
     search_epoch: u64,
     /// The channels a page can be moved to are showing.
     move_menu_open: bool,
+    /// The list of languages for a code block is showing, and the hint when none is at the caret.
+    language_menu_open: bool,
+    language_hint: bool,
     trash_toggle_focus: FocusHandle,
     move_focus: FocusHandle,
     /// Tab stops of the buttons on rows, handed out in order on each draw.
@@ -294,6 +297,8 @@ impl PagesView {
                         },
                         cx,
                     );
+                    this.language_menu_open = false;
+                    this.language_hint = false;
                     this.refresh_menus(cx);
                 }
                 TextInputEvent::Suggestion(key) => this.menu_key(*key, window, cx),
@@ -395,6 +400,8 @@ impl PagesView {
             search_input,
             search_epoch: 0,
             move_menu_open: false,
+            language_menu_open: false,
+            language_hint: false,
             trash_toggle_focus: cx.focus_handle().tab_stop(true),
             move_focus: cx.focus_handle().tab_stop(true),
             row_focus: Vec::new(),
@@ -923,6 +930,55 @@ impl PagesView {
         });
     }
 
+    /// The language button: opens the list for the code block at the caret, or says there is none.
+    fn toggle_language_menu(&mut self, cx: &mut Context<Self>) {
+        let (text, caret) = {
+            let input = self.body_input.read(cx);
+            (input.text().to_owned(), input.cursor())
+        };
+        if page_commands::fence_at(&text, caret).is_some() {
+            self.language_menu_open = !self.language_menu_open;
+            self.language_hint = false;
+        } else {
+            self.language_menu_open = false;
+            self.language_hint = true;
+        }
+        cx.notify();
+    }
+
+    /// Sets the language of the code block at the caret by rewriting its opening line.
+    fn choose_language(
+        &mut self,
+        language: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.language_menu_open = false;
+        let (text, caret) = {
+            let input = self.body_input.read(cx);
+            (input.text().to_owned(), input.cursor())
+        };
+        if let Some(fence) = page_commands::fence_at(&text, caret) {
+            let line = format!(
+                "{}{}{}",
+                " ".repeat(fence.indent),
+                "`".repeat(fence.ticks),
+                language
+            );
+            let after = if caret >= fence.open.end {
+                caret + line.len() - fence.open.len()
+            } else {
+                caret.min(fence.open.start + line.len())
+            };
+            self.body_input.update(cx, |input, cx| {
+                input.replace_range(fence.open.clone(), &line, window, cx);
+                input.set_selection(after, after, cx);
+                input.focus(window, cx);
+            });
+        }
+        cx.notify();
+    }
+
     /// The row of buttons over the body that do what the formatting keys do.
     fn format_bar(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let colors = theme.colors;
@@ -965,6 +1021,12 @@ impl PagesView {
                 Box::new(|v, w, cx| v.start_link(w, cx)),
             ),
             (
+                "pages-format-language",
+                "Language of the code block",
+                "Language",
+                Box::new(|v, _, cx| v.toggle_language_menu(cx)),
+            ),
+            (
                 "pages-format-file",
                 "Add a file or picture",
                 "File",
@@ -998,12 +1060,74 @@ impl PagesView {
                 })
                 .child(text)
         });
+        let menu =
+            self.language_menu_open.then(|| {
+                let current = {
+                    let input = self.body_input.read(cx);
+                    page_commands::fence_at(input.text(), input.cursor())
+                        .map(|fence| fence.language.to_ascii_lowercase())
+                        .unwrap_or_default()
+                };
+                let rows = page_commands::CODE_LANGUAGES.iter().enumerate().map(
+                    |(index, (label, name))| {
+                        let to = this.clone();
+                        let name: &'static str = name;
+                        let chosen = !name.is_empty() && name == current
+                            || (name.is_empty() && current.is_empty());
+                        div()
+                            .id(("pages-language", index))
+                            .debug_selector(move || format!("pages-language-{index}"))
+                            .role(Role::ListItem)
+                            .aria_label(*label)
+                            .px_2()
+                            .py_1()
+                            .rounded(theme.radii.small)
+                            .cursor_pointer()
+                            .text_color(colors.text)
+                            .when(chosen, |d| d.bg(colors.selection))
+                            .when(!chosen, |d| d.hover(move |s| s.bg(colors.surface_hover)))
+                            .on_click(move |_, window, cx| {
+                                to.update(cx, |view, cx| view.choose_language(name, window, cx))
+                                    .ok();
+                            })
+                            .child(*label)
+                    },
+                );
+                div()
+                    .id("pages-language-menu")
+                    .debug_selector(|| "pages-language-menu".into())
+                    .role(Role::List)
+                    .aria_label("Code language")
+                    .max_h(px(320.))
+                    .overflow_y_scroll()
+                    .p_1()
+                    .rounded(theme.radii.medium)
+                    .border_1()
+                    .border_color(colors.border_strong)
+                    .bg(colors.surface_raised)
+                    .children(rows)
+            });
+        let hint = self.language_hint.then(|| {
+            div()
+                .debug_selector(|| "pages-language-hint".into())
+                .text_size(theme.type_scale.small)
+                .text_color(colors.text_muted)
+                .child("Put the caret in a code block first.")
+        });
         div()
-            .debug_selector(|| "pages-format-bar".into())
             .flex()
-            .flex_wrap()
+            .flex_col()
             .gap_1()
-            .children(buttons)
+            .child(
+                div()
+                    .debug_selector(|| "pages-format-bar".into())
+                    .flex()
+                    .flex_wrap()
+                    .gap_1()
+                    .children(buttons),
+            )
+            .children(menu)
+            .children(hint)
             .into_any_element()
     }
 

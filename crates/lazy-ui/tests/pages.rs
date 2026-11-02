@@ -175,8 +175,13 @@ impl World {
         cx.run_until_parked();
     }
 
+    /// The effects since the last call, without those that only keep things on disk (what the
+    /// screens do is what the tests are about).
     fn take_effects(&self) -> Vec<Effect> {
         std::mem::take(&mut *self.effects.0.borrow_mut())
+            .into_iter()
+            .filter(|effect| !matches!(effect, Effect::PersistPageDrafts(_)))
+            .collect()
     }
 
     fn reach(&self, cx: &mut VisualTestContext) {
@@ -2775,4 +2780,54 @@ fn the_activity_lists_what_happened_with_older_ones_on_request(cx: &mut TestAppC
     world.click(cx, "pages-audit-toggle");
     assert!(!world.on_screen(cx, "pages-audit-list"));
     assert!(world.on_screen(cx, "pages-search"));
+}
+
+// --- The language of a code block --------------------------------------------------------------
+
+#[gpui::test]
+fn the_language_button_sets_the_code_block_at_the_caret(cx: &mut TestAppContext) {
+    let (world, cx) = start(cx, false);
+    world.reach(cx);
+    let _page = world.open_empty_page(cx);
+    assert!(world.on_screen(cx, "pages-format-language"));
+
+    // Outside a code block it says so, and shows no list.
+    cx.simulate_input("intro");
+    world.click(cx, "pages-format-language");
+    assert!(world.on_screen(cx, "pages-language-hint"));
+    assert!(!world.on_screen(cx, "pages-language-menu"));
+
+    // Inside one it lists the languages; choosing one rewrites the opening line.
+    cx.simulate_input("\n```\nlet a = 1;");
+    assert!(
+        !world.on_screen(cx, "pages-language-hint"),
+        "typing clears the hint"
+    );
+    world.click(cx, "pages-format-language");
+    assert!(world.on_screen(cx, "pages-language-menu"));
+    world.click(cx, "pages-language-1");
+    assert_eq!(world.texts(cx).1, "intro\n```rust\nlet a = 1;");
+    assert!(!world.on_screen(cx, "pages-language-menu"));
+    assert!(
+        world
+            .model
+            .read_with(cx, |m, _| m.core().open_page().unwrap().body.clone())
+            == "intro\n```rust\nlet a = 1;",
+        "the core has it too, so it is saved"
+    );
+
+    // Another language replaces it; plain text takes it out; typing goes on at the caret.
+    world.click(cx, "pages-format-language");
+    assert!(
+        world.on_screen(cx, "pages-language-menu"),
+        "second open: {:?}",
+        world.texts(cx)
+    );
+    world.click(cx, "pages-language-7");
+    assert_eq!(world.texts(cx).1, "intro\n```python\nlet a = 1;");
+    world.click(cx, "pages-format-language");
+    world.click(cx, "pages-language-0");
+    assert_eq!(world.texts(cx).1, "intro\n```\nlet a = 1;");
+    cx.simulate_input(" ok");
+    assert_eq!(world.texts(cx).1, "intro\n```\nlet a = 1; ok");
 }

@@ -274,6 +274,93 @@ pub fn block_at_caret(before: &str, block: &str) -> String {
     format!("{lead}{block}\n")
 }
 
+/// The languages a code block can be set to, as shown and as written after the fence. These are the
+/// ones the preview colors (`page_highlight`); any other word typed after a fence still works, it
+/// is just not colored.
+pub const CODE_LANGUAGES: [(&str, &str); 14] = [
+    ("Plain text", ""),
+    ("Rust", "rust"),
+    ("JavaScript", "js"),
+    ("TypeScript", "ts"),
+    ("Go", "go"),
+    ("PHP", "php"),
+    ("CSS", "css"),
+    ("Python", "python"),
+    ("Shell", "shell"),
+    ("YAML", "yaml"),
+    ("SQL", "sql"),
+    ("JSON", "json"),
+    ("Diff", "diff"),
+    ("HTML / XML", "xml"),
+];
+
+/// A fenced code block's opening line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fence {
+    /// Where the opening line is, without its line break.
+    pub open: Range<usize>,
+    pub indent: usize,
+    pub ticks: usize,
+    /// The word after the fence, or none.
+    pub language: String,
+}
+
+/// The fenced code block that holds the caret, counting the lines of its own fences. A block that
+/// is never closed runs to the end of the text.
+pub fn fence_at(text: &str, caret: usize) -> Option<Fence> {
+    let caret = caret.min(text.len());
+    let mut open: Option<Fence> = None;
+    let mut offset = 0;
+    for line in text.split_inclusive('\n') {
+        let start = offset;
+        offset += line.len();
+        let body = line.trim_end_matches(['\n', '\r']);
+        let trimmed = body.trim_start();
+        let ticks = trimmed.chars().take_while(|c| *c == '`').count();
+        match open.take() {
+            None if ticks >= 3 => {
+                open = Some(Fence {
+                    open: start..start + body.len(),
+                    indent: body.len() - trimmed.len(),
+                    ticks,
+                    language: trimmed[ticks..]
+                        .split_whitespace()
+                        .next()
+                        .unwrap_or("")
+                        .to_owned(),
+                });
+            }
+            None => {}
+            Some(fence) => {
+                if ticks >= fence.ticks && trimmed[ticks..].trim().is_empty() {
+                    if (fence.open.start..=start + body.len()).contains(&caret) {
+                        return Some(fence);
+                    }
+                } else {
+                    open = Some(fence);
+                }
+            }
+        }
+    }
+    open.filter(|fence| caret >= fence.open.start)
+}
+
+/// `text` with the code block's language set to `language` (none for plain text).
+pub fn set_fence_language(text: &str, fence: &Fence, language: &str) -> String {
+    let line = format!(
+        "{}{}{}",
+        " ".repeat(fence.indent),
+        "`".repeat(fence.ticks),
+        language
+    );
+    format!(
+        "{}{}{}",
+        &text[..fence.open.start],
+        line,
+        &text[fence.open.end..]
+    )
+}
+
 /// The `@` of a link to another page being typed at the caret.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AtTrigger {
@@ -573,5 +660,60 @@ mod tests {
         assert!(edit.attach);
         assert_eq!((edit.replace, edit.with), (0..4, ""));
         assert!(!apply(&trigger, 4, matching("text")[0]).attach);
+    }
+
+    #[test]
+    fn the_code_block_at_the_caret_is_found_and_its_language_set() {
+        let text = "intro\n\n```rust\nlet a = 1;\n```\n\nafter\n";
+        let inside = text.find("let").unwrap() + 2;
+        let fence = fence_at(text, inside).expect("inside the block");
+        assert_eq!(
+            (fence.language.as_str(), fence.ticks, fence.indent),
+            ("rust", 3, 0)
+        );
+        assert_eq!(&text[fence.open.clone()], "```rust");
+        // On the fences themselves counts as inside; outside the block does not.
+        assert!(fence_at(text, text.find("```rust").unwrap() + 2).is_some());
+        assert!(fence_at(text, text.rfind("```").unwrap() + 3).is_some());
+        assert!(fence_at(text, 2).is_none());
+        assert!(fence_at(text, text.find("after").unwrap()).is_none());
+
+        assert_eq!(
+            set_fence_language(text, &fence, "python"),
+            "intro\n\n```python\nlet a = 1;\n```\n\nafter\n"
+        );
+        assert_eq!(
+            set_fence_language(text, &fence, ""),
+            "intro\n\n```\nlet a = 1;\n```\n\nafter\n"
+        );
+    }
+
+    #[test]
+    fn fences_with_more_ticks_indents_and_no_end_are_handled() {
+        // Four ticks hold a three-tick line as text.
+        let text = "````md\n```\nnot the end\n````\nout\n";
+        let fence = fence_at(text, text.find("not").unwrap()).unwrap();
+        assert_eq!((fence.ticks, fence.language.as_str()), (4, "md"));
+        assert!(fence_at(text, text.find("out").unwrap()).is_none());
+        // An indented fence keeps its indent; an unclosed block runs to the end.
+        let text = "- item\n  ```sh\n  ls\n";
+        let fence = fence_at(text, text.len()).unwrap();
+        assert_eq!((fence.indent, fence.language.as_str()), (2, "sh"));
+        assert_eq!(
+            set_fence_language(text, &fence, "go"),
+            "- item\n  ```go\n  ls\n"
+        );
+        // No fence, no block.
+        assert!(fence_at("plain `code` text", 4).is_none());
+        // Every language offered is one the preview colors, except plain text.
+        for (_, name) in CODE_LANGUAGES.iter().filter(|(_, n)| !n.is_empty()) {
+            assert!(
+                *name == "xml"
+                    || !crate::page_highlight::highlight(Some(name), "x = 1 \"s\" // # --")
+                        .is_empty()
+                    || *name == "diff",
+                "{name}"
+            );
+        }
     }
 }

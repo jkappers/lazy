@@ -569,7 +569,7 @@ Goal: long-form markdown documents that live in a channel, with a rich editor, a
   - [X] Slash menu ("/" at the start of a line, filtered by label or keyword; text, three headings, three kinds of list, quote, table, five alerts, code block, divider)
   - [X] A format bar over the body (Bold, Italic, Strike, Code, Link, Note) that does what the keys do (a row above the body, not a floating toolbar at the selection)
   - [X] Code blocks with highlighting (rust, js, ts, go, php, css, python, shell, yaml, sql, json, diff, xml) and a Copy button
-  - [ ] A language picker for a code block (the language is the word after the opening fence, typed in the source)
+  - [X] A language picker for a code block (a Language button in the format bar lists fourteen choices and rewrites the word after the opening fence; typing the word still works)
   - [X] `@` page links: a picker of the channel's pages (or a workspace search once text follows the `@`) that writes `[Title](lazy-page:id)`; the link opens the page, in its own channel
   - [X] Read-only view for people who cannot write (the page, without its source)
   - [ ] IME, selection, and scaling checked by hand and recorded in `VERIFICATION.md`
