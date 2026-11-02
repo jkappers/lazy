@@ -673,3 +673,96 @@ async fn the_owner_reads_what_happened_to_pages_and_a_member_is_not_offered_it(p
     bob.act(Input::OpenPageAudit);
     assert!(bob.read(|core| core.page_audit().is_none()));
 }
+
+#[sqlx::test(migrations = "../lazy-server/migrations")]
+async fn unsaved_edits_survive_a_quit_and_meet_a_page_that_changed_meanwhile_as_a_conflict(
+    pool: PgPool,
+) {
+    let world = World::start(pool).await;
+    let dir = tempfile::tempdir().unwrap();
+    let secrets = MemoryStorage::new();
+    let profile = dir.path().join("alice");
+    let alice = Client::start("alice", &world.server.base_url, &profile, secrets.clone());
+    let bob = start(&world, dir.path(), "bob");
+    alice.register("alice").await;
+    bob.register("bob").await;
+    let channel = alice.read(|core| core.selected_conversation().expect("a channel"));
+
+    alice.act(Input::CreatePage {
+        conversation: channel,
+        title: "Plan".into(),
+    });
+    alice
+        .wait_until("the new page open", |core| {
+            core.open_page()
+                .is_some_and(|open| open.load == PageLoad::Ready)
+        })
+        .await;
+    let id = alice.read(|core| core.open_page().unwrap().id);
+    alice.act(Input::EditPage {
+        title: None,
+        body: Some("typed and never saved".into()),
+    });
+    // The app is quit with the edits unsaved and the page still open.
+    alice.stop().await;
+
+    // Opened again, the words are back as unsaved edits, over the same revision.
+    let alice = Client::start("alice", &world.server.base_url, &profile, secrets.clone());
+    alice.wait_until_ready().await;
+    alice.act(Input::OpenPage { page: id });
+    alice
+        .wait_until("the page", |core| {
+            core.open_page()
+                .is_some_and(|open| open.load == PageLoad::Ready)
+        })
+        .await;
+    let (body, unsaved, save) = alice.read(|core| {
+        let open = core.open_page().unwrap();
+        (open.body.clone(), open.has_unsaved(), open.save.clone())
+    });
+    assert_eq!(
+        (body.as_str(), unsaved, save),
+        ("typed and never saved", true, SaveState::Idle)
+    );
+    alice.stop().await;
+
+    // While alice is away bob changes the page. Her words are not lost, and do not overwrite his.
+    bob.act(Input::OpenPage { page: id });
+    bob.wait_until("the page", |core| {
+        core.open_page()
+            .is_some_and(|open| open.load == PageLoad::Ready)
+    })
+    .await;
+    bob.act(Input::EditPage {
+        title: None,
+        body: Some("bob was here".into()),
+    });
+    bob.act(Input::SavePage);
+    bob.wait_until("bob's save", |core| {
+        let open = core.open_page().unwrap();
+        open.save == SaveState::Idle && !open.has_unsaved()
+    })
+    .await;
+
+    let alice = Client::start("alice", &world.server.base_url, &profile, secrets);
+    alice.wait_until_ready().await;
+    alice.act(Input::OpenPage { page: id });
+    alice
+        .wait_until("the page", |core| {
+            core.open_page()
+                .is_some_and(|open| open.load == PageLoad::Ready)
+        })
+        .await;
+    let (body, save, theirs) = alice.read(|core| {
+        let open = core.open_page().unwrap();
+        (
+            open.body.clone(),
+            open.save.clone(),
+            open.page.as_ref().unwrap().body.clone(),
+        )
+    });
+    assert_eq!(body, "typed and never saved");
+    assert_eq!(save, SaveState::Conflict);
+    assert_eq!(theirs, "bob was here");
+    alice.stop().await;
+}

@@ -357,7 +357,14 @@ fn a_stale_save_is_a_conflict_that_keeps_the_edits_until_reloaded() {
     );
 
     let out = driver.send(Input::ReloadPage);
-    assert_eq!(out.effects, [Effect::LoadPage { page: page.id }]);
+    // The edits are let go of on disk too, then the current page is asked for.
+    assert_eq!(
+        out.effects,
+        [
+            Effect::PersistPageDrafts(Vec::new()),
+            Effect::LoadPage { page: page.id }
+        ]
+    );
     driver.send(Input::PageLoaded {
         page: page.id,
         result: Ok(self::page(

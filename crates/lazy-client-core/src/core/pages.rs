@@ -35,6 +35,8 @@ pub(super) struct PagesState {
     pub(super) upload_sends: HashMap<lazy_domain::AttachmentId, (crate::effect::Effect, u32)>,
     /// The library of files on the workspace's pages, while it is showing.
     pub(super) library: Option<crate::pages::FilesView>,
+    /// Edits that are not saved, by page, as last handed to the runtime to keep (task 8.1).
+    pub(super) drafts: HashMap<PageId, crate::model::PageDraft>,
     /// The page audit log, while it is showing (task 8.8).
     pub(super) audit: Option<crate::pages::AuditView>,
 }
@@ -179,15 +181,78 @@ impl ClientCore {
     /// Shows `page` as the open page, replacing whatever was open.
     pub(super) fn show_page(&mut self, page: Page, out: &mut Output) {
         self.pages.in_flight = None;
-        self.pages.open = Some(OpenPage {
+        let mut open = OpenPage {
             id: page.id,
             load: PageLoad::Ready,
             title: page.title.clone(),
             body: page.body.clone(),
-            page: Some(page),
+            page: Some(page.clone()),
             save: SaveState::Idle,
-        });
+        };
+        // Edits kept from before a crash or quit come back, as unsaved edits; over a page that has
+        // changed since they started they come back as a conflict, so nothing is overwritten.
+        if let Some(draft) = self.pages.drafts.get(&page.id).cloned() {
+            if draft.title == page.title && draft.body == page.body {
+                self.pages.drafts.remove(&page.id);
+                self.persist_page_drafts(out);
+            } else {
+                open.title = draft.title;
+                open.body = draft.body;
+                if draft.base_revision != page.revision {
+                    open.save = SaveState::Conflict;
+                }
+            }
+        }
+        self.pages.open = Some(open);
         out.changes.push(Change::OpenPageChanged);
+    }
+
+    fn persist_page_drafts(&self, out: &mut Output) {
+        let mut drafts: Vec<crate::model::PageDraft> =
+            self.pages.drafts.values().cloned().collect();
+        drafts.sort_by_key(|draft| draft.page.as_uuid());
+        out.effects.push(Effect::PersistPageDrafts(drafts));
+    }
+
+    /// Keeps the open page's unsaved edits on disk, and lets go of them once they are saved.
+    /// Called after every input; it does nothing unless the edits changed.
+    pub(super) fn sync_page_draft(&mut self, out: &mut Output) {
+        let Some(open) = self.pages.open.as_ref() else {
+            return;
+        };
+        let (PageLoad::Ready, Some(page)) = (&open.load, &open.page) else {
+            return;
+        };
+        let id = open.id;
+        let existing = self.pages.drafts.get(&id);
+        if !open.has_unsaved() {
+            if existing.is_some() {
+                self.pages.drafts.remove(&id);
+                self.persist_page_drafts(out);
+            }
+            return;
+        }
+        // While in conflict the edits still started from the revision they started from.
+        let base_revision = match (&open.save, existing) {
+            (SaveState::Conflict, Some(draft)) => draft.base_revision,
+            _ => page.revision,
+        };
+        if existing.is_some_and(|draft| {
+            draft.base_revision == base_revision
+                && draft.title == open.title
+                && draft.body == open.body
+        }) {
+            return;
+        }
+        let draft = crate::model::PageDraft {
+            page: id,
+            conversation: page.conversation_id,
+            base_revision,
+            title: open.title.clone(),
+            body: open.body.clone(),
+        };
+        self.pages.drafts.insert(id, draft);
+        self.persist_page_drafts(out);
     }
 
     pub(super) fn page_loaded(
@@ -317,6 +382,17 @@ impl ClientCore {
         result: Result<Page, RequestError>,
         out: &mut Output,
     ) {
+        // A save whose page was closed meanwhile still settles the edits it carried.
+        if let Ok(saved) = &result
+            && self
+                .pages
+                .drafts
+                .get(&id)
+                .is_some_and(|draft| draft.title == saved.title && draft.body == saved.body)
+        {
+            self.pages.drafts.remove(&id);
+            self.persist_page_drafts(out);
+        }
         let Some(in_flight) = self
             .pages
             .in_flight
@@ -370,6 +446,9 @@ impl ClientCore {
         };
         self.pages.in_flight = None;
         self.pages.open = None;
+        if self.pages.drafts.remove(&id).is_some() {
+            self.persist_page_drafts(out);
+        }
         self.open_page_by_id(id, out);
     }
 

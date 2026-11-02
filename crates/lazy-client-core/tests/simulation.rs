@@ -1127,6 +1127,7 @@ impl Sim {
                 // timeline invariant depends on.
                 Effect::PersistDrafts(_)
                 | Effect::PersistThreadDrafts(_)
+                | Effect::PersistPageDrafts(_)
                 | Effect::PersistEmojiPrefs(_)
                 | Effect::LoadNoteInbox { .. } => {}
                 Effect::PersistView(view) => self.view_disk.push(view),

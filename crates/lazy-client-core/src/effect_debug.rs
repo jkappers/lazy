@@ -448,6 +448,10 @@ impl fmt::Debug for Effect {
                 .field("provider", provider)
                 .finish(),
             Effect::PersistView(v0) => f.debug_tuple("PersistView").field(v0).finish(),
+            Effect::PersistPageDrafts(v0) => f
+                .debug_tuple("PersistPageDrafts")
+                .field(&Count("drafts", v0.len()))
+                .finish(),
             Effect::PersistThreadDrafts(v0) => f
                 .debug_tuple("PersistThreadDrafts")
                 .field(&Count("drafts", v0.len()))

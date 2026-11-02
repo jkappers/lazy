@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
-use lazy_client_core::{ContentCache, JournalEntry, ThreadDraft, ViewState};
+use lazy_client_core::{ContentCache, JournalEntry, PageDraft, ThreadDraft, ViewState};
 use lazy_domain::{ConversationId, OperationId};
 use serde::{Deserialize, Serialize};
 
@@ -22,6 +22,11 @@ pub(crate) const MAX_JOURNAL_ENTRIES: usize = 256;
 pub(crate) const MAX_DRAFTS: usize = 200;
 /// Most thread drafts kept.
 pub(crate) const MAX_THREAD_DRAFTS: usize = 200;
+/// Most unsaved pages kept, and the most their text may add up to. A page can be a million
+/// characters, so the file must stay well under its own limit; a page that does not fit is left
+/// out (the edits are still on screen and are saved to the server as usual).
+pub(crate) const MAX_PAGE_DRAFTS: usize = 20;
+pub(crate) const MAX_PAGE_DRAFT_BYTES: usize = 3 * 1024 * 1024;
 /// Most workspaces whose last open conversation is remembered.
 pub(crate) const MAX_REMEMBERED_WORKSPACES: usize = 50;
 /// Longest saved draft, in bytes.
@@ -38,6 +43,9 @@ struct DraftsFile {
     /// Reply composer texts. Absent in files written before threads.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     thread_drafts: Vec<ThreadDraft>,
+    /// Unsaved edits to pages. Absent in files written before pages.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    page_drafts: Vec<PageDraft>,
     /// The last open conversation per workspace and the caret of each draft. Absent in files
     /// written before they were kept.
     #[serde(default, skip_serializing_if = "ViewState::is_empty")]
@@ -83,6 +91,7 @@ pub(crate) struct Recovered {
     pub(crate) journal: Vec<JournalEntry>,
     pub(crate) drafts: HashMap<ConversationId, String>,
     pub(crate) thread_drafts: Vec<ThreadDraft>,
+    pub(crate) page_drafts: Vec<PageDraft>,
     pub(crate) view: ViewState,
     /// The saved content cache, normalized and bounded, if one could be read.
     pub(crate) cache: Option<ContentCache>,
@@ -94,6 +103,7 @@ pub(crate) struct StateStore {
     journal: Vec<JournalEntry>,
     drafts: BTreeMap<ConversationId, String>,
     thread_drafts: Vec<ThreadDraft>,
+    page_drafts: Vec<PageDraft>,
     view: ViewState,
     /// Kinds that must not be written because the file on disk cannot be safely replaced.
     locked: Vec<FileKind>,
@@ -139,11 +149,13 @@ impl StateStore {
 
         let mut drafts = BTreeMap::new();
         let mut thread_drafts = Vec::new();
+        let mut page_drafts = Vec::new();
         let mut view = ViewState::default();
         match files.load::<DraftsFile>(FileKind::Drafts) {
             Loaded::Value(file) => {
                 drafts.extend(file.drafts.into_iter().take(MAX_DRAFTS));
                 thread_drafts.extend(file.thread_drafts.into_iter().take(MAX_THREAD_DRAFTS));
+                page_drafts = bounded_page_drafts(&file.page_drafts);
                 view = file.view;
                 view.last_selected.truncate(MAX_REMEMBERED_WORKSPACES);
                 view.draft_selections.truncate(MAX_DRAFTS);
@@ -224,6 +236,7 @@ impl StateStore {
         recovered.journal = journal.clone();
         recovered.drafts = drafts.iter().map(|(k, v)| (*k, v.clone())).collect();
         recovered.thread_drafts = thread_drafts.clone();
+        recovered.page_drafts = page_drafts.clone();
         recovered.view = view.clone();
         (
             Self {
@@ -231,6 +244,7 @@ impl StateStore {
                 journal,
                 drafts,
                 thread_drafts,
+                page_drafts,
                 view,
                 locked,
             },
@@ -329,6 +343,14 @@ impl StateStore {
         self.write_drafts()
     }
 
+    /// Replaces the saved unsaved-page edits, bounded (see [`MAX_PAGE_DRAFT_BYTES`]). They share a
+    /// file with the other drafts, which is rewritten whole.
+    pub(crate) fn save_page_drafts(&mut self, drafts: &[PageDraft]) -> Result<(), StoreError> {
+        self.check_writable(FileKind::Drafts)?;
+        self.page_drafts = bounded_page_drafts(drafts);
+        self.write_drafts()
+    }
+
     /// Replaces what was saved of what the person was looking at, beside the drafts.
     pub(crate) fn save_view(&mut self, view: &ViewState) -> Result<(), StoreError> {
         self.check_writable(FileKind::Drafts)?;
@@ -343,6 +365,7 @@ impl StateStore {
         let file = DraftsFile {
             drafts: self.drafts.iter().map(|(k, v)| (*k, v.clone())).collect(),
             thread_drafts: self.thread_drafts.clone(),
+            page_drafts: self.page_drafts.clone(),
             view: self.view.clone(),
         };
         Ok(self.files.save(FileKind::Drafts, &file)?)
@@ -399,6 +422,21 @@ impl StateStore {
         self.drafts.clear();
         self.locked.clear();
     }
+}
+
+/// The drafts that fit: at most [`MAX_PAGE_DRAFTS`], and no more text than the limit allows. One
+/// that would not fit is skipped, never cut short, since half a page is worse than none.
+fn bounded_page_drafts(drafts: &[PageDraft]) -> Vec<PageDraft> {
+    let mut total = 0usize;
+    let mut kept = Vec::new();
+    for draft in drafts {
+        let size = draft.title.len() + draft.body.len();
+        if kept.len() < MAX_PAGE_DRAFTS && total + size <= MAX_PAGE_DRAFT_BYTES {
+            total += size;
+            kept.push(draft.clone());
+        }
+    }
+    kept
 }
 
 fn truncate_to(text: &str, max_bytes: usize) -> &str {
@@ -1551,6 +1589,80 @@ mod tests {
             1,
             "the reply draft is still there"
         );
+    }
+
+    #[test]
+    fn a_drafts_file_from_before_pages_loads_and_unsaved_page_edits_are_kept_beside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let conversation = ConversationId::generate();
+        let root = lazy_domain::MessageId::generate();
+        // The file exactly as the previous version wrote it: no page edits at all.
+        {
+            let files = FileStore::new(dir.path().to_owned(), &KEY);
+            files
+                .save(
+                    FileKind::Drafts,
+                    &serde_json::json!({
+                        "drafts": [[conversation, "a draft"]],
+                        "thread_drafts": [{ "root": root, "conversation": conversation, "text": "a reply" }],
+                    }),
+                )
+                .unwrap();
+        }
+        let page = PageDraft {
+            page: lazy_domain::PageId::generate(),
+            conversation,
+            base_revision: 4,
+            title: "Plan".into(),
+            body: "unsaved words".into(),
+        };
+        {
+            let (mut store, recovered) = StateStore::open(dir.path().to_owned(), &KEY);
+            assert_eq!(recovered.drafts[&conversation], "a draft");
+            assert!(recovered.page_drafts.is_empty());
+            store.save_page_drafts(std::slice::from_ref(&page)).unwrap();
+            // Saving the conversation drafts keeps the page edits, and the other way round.
+            store
+                .save_drafts(&[(conversation, "a newer draft".into())])
+                .unwrap();
+        }
+        let (_, recovered) = StateStore::open(dir.path().to_owned(), &KEY);
+        assert_eq!(recovered.drafts[&conversation], "a newer draft");
+        assert_eq!(recovered.page_drafts, vec![page]);
+        assert_eq!(recovered.thread_drafts.len(), 1);
+    }
+
+    #[test]
+    fn unsaved_page_edits_are_bounded_and_a_page_that_does_not_fit_is_left_out_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let conversation = ConversationId::generate();
+        let draft = |body: String| PageDraft {
+            page: lazy_domain::PageId::generate(),
+            conversation,
+            base_revision: 1,
+            title: "T".into(),
+            body,
+        };
+        let big = draft("é".repeat(MAX_PAGE_DRAFT_BYTES));
+        let small = draft("a small page".into());
+        let many: Vec<PageDraft> = (0..MAX_PAGE_DRAFTS + 5)
+            .map(|_| draft("x".into()))
+            .collect();
+        {
+            let (mut store, _) = StateStore::open(dir.path().to_owned(), &KEY);
+            store
+                .save_page_drafts(&[big.clone(), small.clone()])
+                .unwrap();
+        }
+        let (mut store, recovered) = StateStore::open(dir.path().to_owned(), &KEY);
+        assert_eq!(
+            recovered.page_drafts,
+            vec![small],
+            "the large page is not cut short, it is left out"
+        );
+        store.save_page_drafts(&many).unwrap();
+        let (_, recovered) = StateStore::open(dir.path().to_owned(), &KEY);
+        assert_eq!(recovered.page_drafts.len(), MAX_PAGE_DRAFTS);
     }
 
     #[test]

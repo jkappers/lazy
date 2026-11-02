@@ -56,7 +56,7 @@ pub use model::{
     ActionKind, ActionOutcome, ActionState, CommandReply, ConnectionState, CreatedWebhook,
     Delivery, DraftSelection, EditState, EmojiPrefs, HistoryStatus, ItemKey, JournalEntry,
     JournalKind, JumpTarget, MAX_RECENT_EMOJI, MAX_SKIN_TONE, MentionCandidate, MentionKind,
-    MessageExcerpt, OpenThread, PERMALINK_MAX_PAGES, RequestError, RetryKind, SecretUrl,
+    MessageExcerpt, OpenThread, PERMALINK_MAX_PAGES, PageDraft, RequestError, RetryKind, SecretUrl,
     SessionPhase, Sidebar, StartupState, TextSelection, ThreadDraft, ThreadView, TimelineItem,
     UNKNOWN_MEMBER_NAME, ViewState, WorkspaceInfo,
 };

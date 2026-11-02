@@ -766,6 +766,7 @@ impl Inner {
                 state.journal = recovered.journal;
                 state.drafts = recovered.drafts;
                 state.thread_drafts = recovered.thread_drafts;
+                state.page_drafts = recovered.page_drafts;
                 state.view = recovered.view;
                 state.cache = recovered.cache;
                 state.problems.extend(recovered.problems);
@@ -1172,6 +1173,11 @@ impl Inner {
                         })
                         .await;
                 });
+            }
+            Effect::PersistPageDrafts(drafts) => {
+                if let Some(persistence) = self.persistence() {
+                    persistence.queue_page_drafts(drafts);
+                }
             }
             Effect::PersistThreadDrafts(drafts) => {
                 if let Some(persistence) = self.persistence() {
@@ -2942,6 +2948,7 @@ enum JournalCommand {
 struct PendingSaves {
     drafts: Option<Vec<(ConversationId, String)>>,
     thread_drafts: Option<Vec<ThreadDraft>>,
+    page_drafts: Option<Vec<lazy_client_core::PageDraft>>,
     view: Option<ViewState>,
     cache: Option<ContentCache>,
 }
@@ -3009,6 +3016,14 @@ impl Persistence {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .thread_drafts = Some(drafts);
+        self.dirty.notify_one();
+    }
+
+    fn queue_page_drafts(&self, drafts: Vec<lazy_client_core::PageDraft>) {
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .page_drafts = Some(drafts);
         self.dirty.notify_one();
     }
 
@@ -3110,16 +3125,22 @@ impl Persistence {
 
     async fn flush_pending(self: &Arc<Self>) {
         let epoch = self.epoch.load(std::sync::atomic::Ordering::SeqCst);
-        let (drafts, thread_drafts, view, cache) = {
+        let (drafts, thread_drafts, page_drafts, view, cache) = {
             let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
             (
                 pending.drafts.take(),
                 pending.thread_drafts.take(),
+                pending.page_drafts.take(),
                 pending.view.take(),
                 pending.cache.take(),
             )
         };
-        if drafts.is_none() && thread_drafts.is_none() && view.is_none() && cache.is_none() {
+        if drafts.is_none()
+            && thread_drafts.is_none()
+            && page_drafts.is_none()
+            && view.is_none()
+            && cache.is_none()
+        {
             return;
         }
         let this = self.clone();
@@ -3134,6 +3155,9 @@ impl Persistence {
             }
             if let Some(thread_drafts) = thread_drafts {
                 store.save_thread_drafts(&thread_drafts)?;
+            }
+            if let Some(page_drafts) = page_drafts {
+                store.save_page_drafts(&page_drafts)?;
             }
             if let Some(view) = view {
                 store.save_view(&view)?;
@@ -3175,6 +3199,7 @@ pub fn inspect_state(profile_dir: &Path, key: &[u8; 32]) -> StartupState {
         journal: recovered.journal,
         drafts: recovered.drafts,
         thread_drafts: recovered.thread_drafts,
+        page_drafts: recovered.page_drafts,
         view: recovered.view,
         cache: recovered.cache,
         emoji_prefs: prefs::load(profile_dir),

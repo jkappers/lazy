@@ -557,7 +557,7 @@ Goal: long-form markdown documents that live in a channel, with a rich editor, a
   - [X] Server: migration 0026, `pages.rs`, routes, revisions with `stale_revision`, repeat-safe saves, 30-day trash pruning
   - [X] Server tests (`lazy-server/tests/pages.rs`)
   - [X] Client core: `Input`, `Effect`, and `Change` for pages (list, create, open, edit, save, conflict, reload, trash)
-  - [ ] Unsaved page edits kept on disk across a crash or quit (the in-memory core resends an unknown outcome with the same operation id)
+  - [X] Unsaved page edits kept on disk across a crash or quit (the encrypted drafts file; they come back as unsaved edits, or as a conflict if the page moved on; the in-memory core resends an unknown outcome with the same operation id)
   - [X] Client runtime: execute the page effects
   - [X] UI: a channel's page list, opening a page, plain title and body (sidebar entry, pages view, save status, conflict and reload)
   - [X] End-to-end test (`lazy-e2e/tests/pages.rs`)

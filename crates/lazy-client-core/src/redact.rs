@@ -226,6 +226,7 @@ impl Debug for crate::model::StartupState {
             .field("journal", &Count("entries", self.journal.len()))
             .field("drafts", &Count("drafts", self.drafts.len()))
             .field("thread_drafts", &Count("drafts", self.thread_drafts.len()))
+            .field("page_drafts", &Count("drafts", self.page_drafts.len()))
             .field("view", &self.view)
             .field("cache", &OptNamed(&self.cache, "ContentCache"))
             .field(

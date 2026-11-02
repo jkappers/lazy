@@ -333,6 +333,8 @@ pub struct StartupState {
     pub drafts: HashMap<ConversationId, String>,
     /// Reply composer texts saved for threads.
     pub thread_drafts: Vec<ThreadDraft>,
+    /// Unsaved edits to pages.
+    pub page_drafts: Vec<PageDraft>,
     /// The conversation last open in each workspace, and the caret of each draft.
     pub view: ViewState,
     /// The content cache saved by a previous run, if it was readable. With a restored session it
@@ -534,6 +536,28 @@ pub struct MessageExcerpt {
     pub author: UserId,
     /// The start of the message as plain text.
     pub text: String,
+}
+
+/// Edits to a page that were not saved yet, kept on disk so a crash or a quit does not lose
+/// them (D42, task 8.1). `base_revision` is the revision the edits started from: when the page
+/// has moved on by the time it opens again, the edits come back as a conflict, not over it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageDraft {
+    pub page: lazy_domain::PageId,
+    pub conversation: ConversationId,
+    pub base_revision: u32,
+    pub title: String,
+    pub body: String,
+}
+
+impl std::fmt::Debug for PageDraft {
+    // Never the text.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PageDraft")
+            .field("page", &self.page)
+            .field("base_revision", &self.base_revision)
+            .finish_non_exhaustive()
+    }
 }
 
 /// A reply composer's saved text, with where it belongs so it goes when the conversation does.

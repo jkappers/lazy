@@ -465,6 +465,8 @@ pub enum Effect {
     /// Save the reply composer texts, replacing the previous save (the conversation drafts are
     /// saved by `PersistDrafts` and kept alongside). The runtime may debounce.
     PersistThreadDrafts(Vec<ThreadDraft>),
+    /// Save the unsaved edits to pages, replacing the previous save. The runtime may debounce.
+    PersistPageDrafts(Vec<crate::model::PageDraft>),
     /// Edit a message. Answered by `EditResult`. The runtime does not retry mutations; the core
     /// reconciles an unknown outcome with `QueryOperationStatus` and resends the same request.
     EditMessage {

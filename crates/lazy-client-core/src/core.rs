@@ -592,6 +592,7 @@ impl ClientCore {
         self.sync_inbox_states(&mut out);
         self.sync_attention(&mut out);
         self.sync_rail(&mut out);
+        self.sync_page_draft(&mut out);
         self.flush_cache(&mut out);
         out
     }
@@ -1351,6 +1352,11 @@ impl ClientCore {
         self.server = state.server.clone();
         out.changes.push(Change::ServerChanged);
         self.drafts = state.drafts;
+        self.pages.drafts = state
+            .page_drafts
+            .into_iter()
+            .map(|draft| (draft.page, draft))
+            .collect();
         self.thread_selections = state
             .thread_drafts
             .iter()
@@ -1400,6 +1406,7 @@ impl ClientCore {
         self.clear_session_data(out);
         self.drafts.clear();
         self.thread_drafts.clear();
+        self.pages.drafts.clear();
         self.draft_selections.clear();
         self.thread_selections.clear();
         self.last_selected.clear();
