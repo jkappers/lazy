@@ -1616,6 +1616,155 @@ fn saved_scene(
     draw(cx, win);
 }
 
+/// A channel's pages, and optionally one of them open (D42).
+fn pages_scene(
+    cx: &mut HeadlessAppContext,
+    model: &Entity<AppModel>,
+    cast: &Cast,
+    rec: &Recorder,
+    win: &WindowHandle<RootView>,
+    stage: PagesStage,
+) {
+    reach_chat(cx, model, cast, rec, true);
+    draw(cx, win);
+    window_shell_do(cx, win, |shell, window, cx| shell.open_pages(window, cx));
+    let conversation = cast.general;
+    let page = |title: &str, body: &str, revision: u32, ago: i64| lazy_protocol::Page {
+        id: lazy_domain::PageId::generate(),
+        conversation_id: conversation,
+        creator_id: cast.bob.id,
+        title: title.into(),
+        body: body.into(),
+        revision,
+        created_at: minutes(-(ago + 600)),
+        updated_at: minutes(-ago),
+        trashed_at: None,
+    };
+    let pages = [
+        page(
+            "Launch checklist",
+            "# Launch checklist\n\n- [ ] Final QA pass\n- [ ] Update the status page\n- [ ] Tell support",
+            4,
+            12,
+        ),
+        page(
+            "On-call handbook",
+            "How we handle a page at 3am: who to wake, what to check first, and when to call it.",
+            9,
+            180,
+        ),
+        page(
+            "Design review notes",
+            "Notes from Tuesday's review of the new sidebar.",
+            2,
+            2_900,
+        ),
+    ];
+    let summary = |page: &lazy_protocol::Page| lazy_protocol::PageSummary {
+        id: page.id,
+        conversation_id: page.conversation_id,
+        creator_id: page.creator_id,
+        title: page.title.clone(),
+        excerpt: lazy_domain::page::excerpt(&page.body),
+        revision: page.revision,
+        created_at: page.created_at,
+        updated_at: page.updated_at,
+        trashed_at: None,
+    };
+    match stage {
+        PagesStage::Empty => dispatch(
+            cx,
+            model,
+            Input::PagesLoaded {
+                conversation,
+                result: Ok(lazy_protocol::PageList { pages: Vec::new() }),
+            },
+        ),
+        PagesStage::List => dispatch(
+            cx,
+            model,
+            Input::PagesLoaded {
+                conversation,
+                result: Ok(lazy_protocol::PageList {
+                    pages: pages.iter().map(summary).collect(),
+                }),
+            },
+        ),
+        PagesStage::Editing | PagesStage::Conflict => {
+            dispatch(
+                cx,
+                model,
+                Input::PagesLoaded {
+                    conversation,
+                    result: Ok(lazy_protocol::PageList {
+                        pages: pages.iter().map(summary).collect(),
+                    }),
+                },
+            );
+            let open = pages[0].clone();
+            dispatch(cx, model, Input::OpenPage { page: open.id });
+            dispatch(
+                cx,
+                model,
+                Input::PageLoaded {
+                    page: open.id,
+                    result: Ok(open.clone()),
+                },
+            );
+            draw(cx, win);
+            // Typing goes to the input, which tells the core; the scene does both.
+            let edited = format!("{}\n- [ ] Post the changelog", open.body);
+            let text = edited.clone();
+            window_shell_do(cx, win, move |shell, _, cx| {
+                let (_, body) = shell.pages_view().read(cx).inputs();
+                body.update(cx, |input, cx| input.set_text(&text, cx));
+            });
+            dispatch(
+                cx,
+                model,
+                Input::EditPage {
+                    title: None,
+                    body: Some(edited),
+                },
+            );
+            if matches!(stage, PagesStage::Conflict) {
+                dispatch(cx, model, Input::SavePage);
+                let operation = rec
+                    .0
+                    .borrow()
+                    .iter()
+                    .rev()
+                    .find_map(|effect| match effect {
+                        Effect::SavePage { request, .. } => Some(request.operation_id),
+                        _ => None,
+                    })
+                    .expect("a save was asked for");
+                dispatch(
+                    cx,
+                    model,
+                    Input::PageSaved {
+                        page: open.id,
+                        operation,
+                        result: Err(RequestError::Rejected(lazy_protocol::ApiError {
+                            code: lazy_protocol::ErrorCode::StaleRevision,
+                            message: "the page has been changed since".into(),
+                        })),
+                    },
+                );
+            }
+        }
+    }
+    draw(cx, win);
+}
+
+#[derive(Clone, Copy)]
+enum PagesStage {
+    Empty,
+    List,
+    Editing,
+    Conflict,
+}
+
 /// Opens the people directory and answers the first page.
 fn people_scene(
     cx: &mut HeadlessAppContext,
@@ -9358,6 +9507,51 @@ fn main() {
             height: 900.0,
             appearance: WindowAppearance::Light,
             build: &|model, cast, cx, rec, win| link_previews_scene(cx, model, cast, rec, win),
+        },
+        Scene {
+            name: "8a-01-pages-list-light",
+            width: 1100.0,
+            height: 700.0,
+            appearance: WindowAppearance::Light,
+            build: &|model, cast, cx, rec, win| {
+                pages_scene(cx, model, cast, rec, win, PagesStage::List)
+            },
+        },
+        Scene {
+            name: "8a-02-pages-empty-dark",
+            width: 1100.0,
+            height: 700.0,
+            appearance: WindowAppearance::Dark,
+            build: &|model, cast, cx, rec, win| {
+                pages_scene(cx, model, cast, rec, win, PagesStage::Empty)
+            },
+        },
+        Scene {
+            name: "8a-03-page-editing-light",
+            width: 1100.0,
+            height: 700.0,
+            appearance: WindowAppearance::Light,
+            build: &|model, cast, cx, rec, win| {
+                pages_scene(cx, model, cast, rec, win, PagesStage::Editing)
+            },
+        },
+        Scene {
+            name: "8a-04-page-conflict-dark",
+            width: 1100.0,
+            height: 700.0,
+            appearance: WindowAppearance::Dark,
+            build: &|model, cast, cx, rec, win| {
+                pages_scene(cx, model, cast, rec, win, PagesStage::Conflict)
+            },
+        },
+        Scene {
+            name: "8a-05-pages-list-narrow-light",
+            width: 640.0,
+            height: 700.0,
+            appearance: WindowAppearance::Light,
+            build: &|model, cast, cx, rec, win| {
+                pages_scene(cx, model, cast, rec, win, PagesStage::List)
+            },
         },
         Scene {
             name: "4c-01-github-feed-dark",

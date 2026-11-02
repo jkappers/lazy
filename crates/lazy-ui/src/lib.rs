@@ -29,6 +29,7 @@ pub mod message_row;
 pub mod modal;
 pub mod notification_form;
 pub mod onboarding;
+pub mod pages_view;
 pub mod people_picker;
 pub mod people_view;
 pub mod rail;

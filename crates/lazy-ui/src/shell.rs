@@ -37,6 +37,7 @@ use crate::inbox_view::{InboxEvent, ThreadInboxView};
 use crate::keyboard::{self, FocusNextControl, FocusPrevControl};
 use crate::menu::{Menu, MenuEvent, MenuItem};
 use crate::modal::{DialogDismiss, DialogEvent};
+use crate::pages_view::{PagesEvent, PagesView};
 use crate::people_view::{PeopleDirectoryView, PeopleEvent};
 use crate::rail::{self, RailEvent, RailView};
 use crate::saved_view::{SavedEvent, SavedMessagesView};
@@ -168,6 +169,10 @@ pub struct ShellView {
     saved_selected_at_open: Option<ConversationId>,
     /// A chosen saved message the core is still finding: the view stays up, saying so.
     saved_opening: Option<MessageId>,
+    /// The selected channel's pages, shown in place of the conversation while they are open.
+    pages: Entity<PagesView>,
+    pages_return_focus: Option<FocusHandle>,
+    pages_selected_at_open: Option<ConversationId>,
     /// The people directory, shown in place of the conversation while it is open.
     people: Entity<PeopleDirectoryView>,
     people_return_focus: Option<FocusHandle>,
@@ -216,6 +221,7 @@ impl ShellView {
         let search = cx.new(|cx| SearchResultsView::new(model.clone(), window, cx));
         let inbox = cx.new(|cx| ThreadInboxView::new(model.clone(), window, cx));
         let saved = cx.new(|cx| SavedMessagesView::new(model.clone(), window, cx));
+        let pages = cx.new(|cx| PagesView::new(model.clone(), window, cx));
         let people = cx.new(|cx| PeopleDirectoryView::new(model.clone(), window, cx));
         let thread_timeline = thread_pane.read(cx).timeline().clone();
         let thread_composer = thread_pane.read(cx).composer().clone();
@@ -257,6 +263,12 @@ impl ShellView {
                 {
                     this.close_people(false, window, cx);
                 }
+                if this.model.read(cx).pages_open()
+                    && this.model.read(cx).core().selected_conversation()
+                        != this.pages_selected_at_open
+                {
+                    this.close_pages(false, window, cx);
+                }
             }
             cx.notify();
         }));
@@ -287,6 +299,13 @@ impl ShellView {
                     conversation,
                     message,
                 } => this.open_saved_message(*conversation, *message, window, cx),
+            },
+        ));
+        subscriptions.push(cx.subscribe_in(
+            &pages,
+            window,
+            |this, _pages, event: &PagesEvent, window, cx| match event {
+                PagesEvent::Close => this.close_pages(true, window, cx),
             },
         ));
         subscriptions.push(cx.subscribe_in(
@@ -341,6 +360,7 @@ impl ShellView {
                     SidebarEvent::Search => CommandId::Search,
                     SidebarEvent::Inbox => CommandId::Threads,
                     SidebarEvent::Saved => CommandId::Saved,
+                    SidebarEvent::Pages => return this.open_pages(window, cx),
                     SidebarEvent::People => CommandId::People,
                     SidebarEvent::QuickSwitcher => CommandId::QuickSwitcher,
                     SidebarEvent::Preferences => CommandId::Preferences,
@@ -495,6 +515,9 @@ impl ShellView {
             saved_return_focus: None,
             saved_selected_at_open: None,
             saved_opening: None,
+            pages,
+            pages_return_focus: None,
+            pages_selected_at_open: None,
             people,
             people_return_focus: None,
             people_selected_at_open: None,
@@ -635,6 +658,7 @@ impl ShellView {
         self.close_inbox(false, window, cx);
         self.close_saved(false, window, cx);
         self.close_people(false, window, cx);
+        self.close_pages(false, window, cx);
         self.search_return_focus = window.focused(cx);
         self.search_selected_at_open = self.model.read(cx).core().selected_conversation();
         self.picker = None;
@@ -755,6 +779,7 @@ impl ShellView {
         self.close_search(false, window, cx);
         self.close_saved(false, window, cx);
         self.close_people(false, window, cx);
+        self.close_pages(false, window, cx);
         self.inbox_return_focus = window.focused(cx);
         self.inbox_selected_at_open = self.model.read(cx).core().selected_conversation();
         self.picker = None;
@@ -772,6 +797,61 @@ impl ShellView {
         self.model
             .update(cx, |model, cx| model.dispatch(Input::CloseInbox, cx));
         let previous = self.inbox_return_focus.take();
+        if restore {
+            match previous {
+                Some(previous) => window.focus(&previous, cx),
+                None => self
+                    .composer
+                    .update(cx, |composer, cx| composer.focus_input(window, cx)),
+            }
+        }
+        cx.notify();
+    }
+
+    // ----- Pages -----
+
+    /// The selected channel's pages, for tests.
+    pub fn pages_view(&self) -> &Entity<PagesView> {
+        &self.pages
+    }
+
+    /// Opens the selected channel's pages in place of the conversation.
+    pub fn open_pages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.overlay.is_some() {
+            return;
+        }
+        let Some(conversation) = self.model.read(cx).core().selected_conversation() else {
+            return;
+        };
+        if self.model.read(cx).pages_open() {
+            self.pages
+                .update(cx, |pages, cx| pages.reset(conversation, window, cx));
+            return;
+        }
+        self.close_search(false, window, cx);
+        self.close_inbox(false, window, cx);
+        self.close_saved(false, window, cx);
+        self.close_people(false, window, cx);
+        self.pages_return_focus = window.focused(cx);
+        self.pages_selected_at_open = Some(conversation);
+        self.picker = None;
+        self.model
+            .update(cx, |model, cx| model.set_pages_open(true, cx));
+        self.pages
+            .update(cx, |pages, cx| pages.reset(conversation, window, cx));
+        cx.notify();
+    }
+
+    /// Closes the pages. With `restore`, the keyboard goes back to where it was.
+    fn close_pages(&mut self, restore: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.model.read(cx).pages_open() {
+            return;
+        }
+        self.model
+            .update(cx, |model, cx| model.dispatch(Input::ClosePage, cx));
+        self.model
+            .update(cx, |model, cx| model.set_pages_open(false, cx));
+        let previous = self.pages_return_focus.take();
         if restore {
             match previous {
                 Some(previous) => window.focus(&previous, cx),
@@ -802,6 +882,7 @@ impl ShellView {
         self.close_search(false, window, cx);
         self.close_inbox(false, window, cx);
         self.close_people(false, window, cx);
+        self.close_pages(false, window, cx);
         self.saved_return_focus = window.focused(cx);
         self.saved_selected_at_open = self.model.read(cx).core().selected_conversation();
         self.picker = None;
@@ -921,6 +1002,7 @@ impl ShellView {
         self.close_search(false, window, cx);
         self.close_inbox(false, window, cx);
         self.close_saved(false, window, cx);
+        self.close_pages(false, window, cx);
         self.people_return_focus = window.focused(cx);
         self.people_selected_at_open = self.model.read(cx).core().selected_conversation();
         self.picker = None;
@@ -1406,6 +1488,7 @@ impl ShellView {
         self.close_inbox(false, window, cx);
         self.close_saved(false, window, cx);
         self.close_people(false, window, cx);
+        self.close_pages(false, window, cx);
     }
 
     /// Goes where a quick switcher result says.
@@ -2412,8 +2495,15 @@ impl Render for ShellView {
         let searching = self.model.read(cx).core().search().is_some();
         let inbox_open = self.model.read(cx).core().inbox().is_some();
         let saved_open = self.model.read(cx).core().saved().open;
+        let pages_open = self.model.read(cx).pages_open();
         let people_open = self.model.read(cx).core().people().open;
         match selected {
+            _ if pages_open => {
+                if let Some(banner) = self.banner(&theme, cx) {
+                    main = main.child(banner);
+                }
+                main = main.child(div().flex_1().min_h_0().child(self.pages.clone()));
+            }
             _ if saved_open => {
                 if let Some(banner) = self.banner(&theme, cx) {
                     main = main.child(banner);

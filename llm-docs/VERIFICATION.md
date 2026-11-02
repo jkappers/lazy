@@ -503,3 +503,10 @@ Built and checked on the Coolify host with a user-local Rust 1.99.0 toolchain an
 
 - *Measured:* `lazy-e2e/tests/pages.rs` passes 3 tests with real clients, a real server and Postgres: create, edit, save and see it from a second person; a stale save becoming a conflict that keeps the edits and `ReloadPage` recovering; and trashing removing a page from the list and closing it.
 
+## Pages, first view (D42, 2026-11-02)
+
+- *Observed:* five offscreen screens (`8a-01` to `8a-05`: list, empty, editing, conflict, narrow) rendered and read. The list, the empty state, the unsaved status, and the conflict state with Reload and a disabled Save look as intended in light and dark.
+- *Measured:* with this view added, the same 151 `lazy-ui` tests fail as without it (compared test by test), so none is caused by it. They include 6 in `text_input` and 2 in `tests/administration.rs`, and the `3c-06` scene of the screens example panics ("a search was asked for"); all three were already there.
+- *Unverified:* typing, IME, selection, and scaling in the page title and body inputs (the same `TextInput` the composer uses, but not tried in a window); keyboard order in the view; a screen reader.
+- *Known rough:* the header cuts the page title short when the status is long, and the title and body inputs have no field look. Both belong to task 8.2.
+

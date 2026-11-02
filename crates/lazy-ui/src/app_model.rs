@@ -29,6 +29,9 @@ pub struct AppModel {
     /// The width the person last dragged the thread pane to, kept for the session. A wish, not
     /// the drawn width: see [`crate::thread_layout::pane_width`].
     thread_pane_width: f32,
+    /// Whether the selected channel's pages stand in place of the conversation (D42). A view
+    /// choice, kept here so the sidebar can show it and the shell can draw it.
+    pages_open: bool,
 }
 
 impl EventEmitter<AppEvent> for AppModel {}
@@ -39,6 +42,20 @@ impl AppModel {
             core: ClientCore::new(),
             sink,
             thread_pane_width: crate::thread_layout::DEFAULT_PANE_WIDTH,
+            pages_open: false,
+        }
+    }
+
+    /// Whether the selected channel's pages are showing.
+    pub fn pages_open(&self) -> bool {
+        self.pages_open
+    }
+
+    /// Shows or hides the selected channel's pages.
+    pub fn set_pages_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        if self.pages_open != open {
+            self.pages_open = open;
+            cx.notify();
         }
     }
 
