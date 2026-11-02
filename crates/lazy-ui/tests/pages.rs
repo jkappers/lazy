@@ -16,11 +16,12 @@ use lazy_client_core::{Effect, Input, PageLoad, RequestError, SaveState, Startup
 use lazy_domain::notification::NotificationSettings;
 use lazy_domain::{
     ChannelName, ChannelVisibility, ConversationId, ConversationKind, DisplayName, EventSeq,
-    PageId, Timestamp, UserId, Username, WorkspaceId, WorkspaceRole,
+    PageId, PageVersionId, Timestamp, UserId, Username, WorkspaceId, WorkspaceRole,
 };
 use lazy_protocol::{
     ApiError, BootstrapResponse, Conversation, ConversationUserState, ErrorCode, HistoryPage,
-    PROTOCOL_VERSION, Page, PageList, PageSummary, User, Workspace, WorkspaceBootstrap,
+    PROTOCOL_VERSION, Page, PageList, PageSummary, PageVersion, PageVersionList, PageVersionReason,
+    PageVersionSummary, User, Workspace, WorkspaceBootstrap,
 };
 use lazy_ui::app_model::{AppModel, EffectSink};
 use lazy_ui::root_view::RootView;
@@ -699,4 +700,273 @@ fn the_formatting_keys_wrap_the_selection_in_page_markers(cx: &mut TestAppContex
     assert_eq!(body(&world, cx), "~~word~~");
     // What the person typed is what the core holds, so it is what is saved.
     assert!(world.open_state(cx, |open| open.body == "~~word~~"));
+}
+
+// --- History -----------------------------------------------------------------------------------
+
+impl World {
+    fn version(&self, page: &Page, revision: u32, minutes_ago: i64) -> PageVersionSummary {
+        PageVersionSummary {
+            id: PageVersionId::generate(),
+            page_id: page.id,
+            user_id: self.me.id,
+            title: page.title.clone(),
+            revision,
+            reason: PageVersionReason::Autosave,
+            created_at: Timestamp::from_offset_date_time(
+                time::OffsetDateTime::now_utc() - time::Duration::minutes(minutes_ago),
+            ),
+        }
+    }
+
+    /// Opens the history of the open page and answers with two versions, newest first.
+    fn open_history(&self, cx: &mut VisualTestContext, page: &Page) -> Vec<PageVersionSummary> {
+        self.click(cx, "pages-history");
+        assert!(
+            self.take_effects()
+                .contains(&Effect::LoadVersions { page: page.id }),
+            "the History button asks for the versions"
+        );
+        assert!(self.on_screen(cx, "pages-history-loading"));
+        let versions = vec![self.version(page, 2, 5), self.version(page, 1, 90)];
+        self.dispatch(
+            cx,
+            Input::VersionsLoaded {
+                page: page.id,
+                result: Ok(PageVersionList {
+                    versions: versions.clone(),
+                }),
+            },
+        );
+        draw(cx);
+        versions
+    }
+
+    fn choose_version(
+        &self,
+        cx: &mut VisualTestContext,
+        page: &Page,
+        version: &PageVersionSummary,
+        selector: &'static str,
+        body: &str,
+    ) {
+        self.click(cx, selector);
+        assert!(
+            self.take_effects().contains(&Effect::LoadVersion {
+                page: page.id,
+                version: version.id
+            }),
+            "a click on a version asks for its text"
+        );
+        self.dispatch(
+            cx,
+            Input::VersionLoaded {
+                page: page.id,
+                version: version.id,
+                result: Ok(PageVersion {
+                    summary: version.clone(),
+                    body: body.into(),
+                }),
+            },
+        );
+        draw(cx);
+    }
+}
+
+#[gpui::test]
+fn the_history_lists_versions_and_a_click_shows_one_read_only(cx: &mut TestAppContext) {
+    let (world, cx) = start(cx, false);
+    world.reach(cx);
+    let page = world.open_page(cx);
+    assert!(world.on_screen(cx, "pages-history"), "the button");
+    assert!(!world.on_screen(cx, "pages-history-panel"));
+    let versions = world.open_history(cx, &page);
+    assert!(world.on_screen(cx, "pages-history-panel"));
+    // A row per version.
+    assert!(world.on_screen(cx, "pages-version-0") && world.on_screen(cx, "pages-version-1"));
+    assert!(
+        !world.on_screen(cx, "pages-version-banner"),
+        "nothing chosen yet"
+    );
+    assert!(
+        world.on_screen(cx, "pages-body-input"),
+        "the page is still being edited"
+    );
+
+    world.choose_version(
+        cx,
+        &page,
+        &versions[1],
+        "pages-version-1",
+        "# Old\n\nolder words",
+    );
+    assert!(world.on_screen(cx, "pages-version-banner"));
+    assert!(
+        world.on_screen(cx, "pages-version-text"),
+        "the version is drawn"
+    );
+    assert!(
+        !world.on_screen(cx, "pages-body-input"),
+        "and is not editable"
+    );
+
+    // Back to current returns to the page.
+    world.click(cx, "pages-version-back");
+    assert!(!world.on_screen(cx, "pages-version-banner"));
+    assert!(world.on_screen(cx, "pages-body-input"));
+    // The history itself closes with its button.
+    world.click(cx, "pages-history");
+    assert!(!world.on_screen(cx, "pages-history-panel"));
+    assert!(!world.on_screen(cx, "pages-version-0"));
+}
+
+#[gpui::test]
+fn escape_peels_a_chosen_version_then_the_history_then_the_page(cx: &mut TestAppContext) {
+    let (world, cx) = start(cx, false);
+    world.reach(cx);
+    let page = world.open_page(cx);
+    let versions = world.open_history(cx, &page);
+    world.choose_version(cx, &page, &versions[0], "pages-version-0", "newer");
+
+    cx.simulate_keystrokes("escape");
+    assert!(!world.on_screen(cx, "pages-version-banner"));
+    assert!(
+        world.on_screen(cx, "pages-version-0"),
+        "the history is still showing"
+    );
+    cx.simulate_keystrokes("escape");
+    assert!(!world.on_screen(cx, "pages-version-0"));
+    assert!(
+        world.on_screen(cx, "pages-body-input"),
+        "the page is still open"
+    );
+    cx.simulate_keystrokes("escape");
+    assert!(world.on_screen(cx, "pages-list"), "then the list");
+}
+
+#[gpui::test]
+fn restoring_asks_to_confirm_and_cancel_changes_nothing(cx: &mut TestAppContext) {
+    let (world, cx) = start(cx, false);
+    world.reach(cx);
+    let page = world.open_page(cx);
+    let versions = world.open_history(cx, &page);
+    world.choose_version(cx, &page, &versions[0], "pages-version-0", "older words");
+    world.take_effects();
+
+    world.click(cx, "pages-restore");
+    assert!(
+        world.on_screen(cx, "pages-restore-confirm"),
+        "it asks first"
+    );
+    assert!(
+        world
+            .take_effects()
+            .iter()
+            .all(|e| !matches!(e, Effect::RestoreVersion { .. })),
+        "nothing is sent by asking"
+    );
+    world.click(cx, "pages-restore-no");
+    assert!(!world.on_screen(cx, "pages-restore-confirm"));
+    assert!(world.on_screen(cx, "pages-restore"));
+    assert!(world.take_effects().is_empty());
+
+    world.click(cx, "pages-restore");
+    world.click(cx, "pages-restore-yes");
+    let restores: Vec<_> = world
+        .take_effects()
+        .into_iter()
+        .filter_map(|effect| match effect {
+            Effect::RestoreVersion {
+                page: p,
+                version,
+                request,
+            } => Some((p, version, request)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(restores.len(), 1);
+    assert_eq!((restores[0].0, restores[0].1), (page.id, versions[0].id));
+    assert_eq!(restores[0].2.base_revision, 1);
+
+    // The answer replaces the page and closes the chosen version.
+    let restored = Page {
+        body: "older words".into(),
+        revision: 2,
+        ..page.clone()
+    };
+    world.dispatch(
+        cx,
+        Input::VersionRestored {
+            page: page.id,
+            operation: restores[0].2.operation_id,
+            result: Ok(restored),
+        },
+    );
+    draw(cx);
+    assert!(!world.on_screen(cx, "pages-version-banner"));
+    assert_eq!(world.texts(cx).1, "older words");
+}
+
+#[gpui::test]
+fn restoring_waits_for_unsaved_edits_to_be_saved(cx: &mut TestAppContext) {
+    let (world, cx) = start(cx, false);
+    world.reach(cx);
+    let page = world.open_page(cx);
+    let versions = world.open_history(cx, &page);
+    world.click(cx, "pages-body-input");
+    cx.simulate_input("x");
+    world.choose_version(cx, &page, &versions[0], "pages-version-0", "older");
+    world.take_effects();
+
+    assert!(world.on_screen(cx, "pages-restore-note"), "it says why");
+    world.click(cx, "pages-restore");
+    assert!(
+        !world.on_screen(cx, "pages-restore-confirm"),
+        "a disabled button does not ask"
+    );
+    assert!(
+        world
+            .take_effects()
+            .iter()
+            .all(|e| !matches!(e, Effect::RestoreVersion { .. }))
+    );
+}
+
+#[gpui::test]
+fn someone_who_cannot_write_can_read_the_history_but_not_restore(cx: &mut TestAppContext) {
+    let (world, cx) = start(cx, true);
+    world.reach(cx);
+    let page = world.open_page(cx);
+    let versions = world.open_history(cx, &page);
+    world.choose_version(cx, &page, &versions[0], "pages-version-0", "older");
+    assert!(world.on_screen(cx, "pages-version-banner"));
+    assert!(world.on_screen(cx, "pages-version-text"));
+    assert!(!world.on_screen(cx, "pages-restore"));
+}
+
+#[gpui::test]
+fn a_failed_history_says_so(cx: &mut TestAppContext) {
+    let (world, cx) = start(cx, false);
+    world.reach(cx);
+    let page = world.open_page(cx);
+    world.click(cx, "pages-history");
+    world.take_effects();
+    world.dispatch(
+        cx,
+        Input::VersionsLoaded {
+            page: page.id,
+            result: Err(RequestError::Unknown("timed out".into())),
+        },
+    );
+    assert!(world.on_screen(cx, "pages-history-failed"));
+    world.dispatch(cx, Input::CloseVersions);
+    world.click(cx, "pages-history");
+    world.dispatch(
+        cx,
+        Input::VersionsLoaded {
+            page: page.id,
+            result: Ok(PageVersionList { versions: vec![] }),
+        },
+    );
+    assert!(world.on_screen(cx, "pages-history-empty"));
 }

@@ -19,19 +19,23 @@ use gpui::{
 };
 use jiff::Zoned;
 use jiff::tz::TimeZone;
-use lazy_client_core::{Change, ClientCore, Input, OpenPage, PageLoad, SaveState};
+use lazy_client_core::{
+    Change, ClientCore, Input, OpenPage, PageLoad, RestoreState, SaveState, VersionPreview,
+    VersionsLoad, VersionsView,
+};
 use lazy_domain::page_markdown::PageDocument;
-use lazy_domain::{ConversationId, PageId};
+use lazy_domain::{ConversationId, PageId, PageVersionId};
 use lazy_protocol::PageSummary;
 
 use crate::app_model::{AppEvent, AppModel};
 use crate::form::{self, ButtonKind};
 use crate::inbox_view::note_block;
+use crate::page_history::{group_by_day, reason_label};
 use crate::page_preview::{PreviewProps, render_page};
 use crate::states;
 use crate::text_input::{FormatMarkers, TextInput, TextInputEvent, TextInputOptions};
 use crate::theme::Theme;
-use crate::time_fmt::{ago_label, to_zoned};
+use crate::time_fmt::{ago_label, clock_label, day_label, to_zoned};
 
 /// How long after the last edit the page is saved by itself.
 pub const AUTOSAVE_DELAY: Duration = Duration::from_millis(800);
@@ -61,15 +65,17 @@ pub struct PagesView {
     conversation: Option<ConversationId>,
     title_input: Entity<TextInput>,
     body_input: Entity<TextInput>,
-    /// The page whose text the inputs were last filled from; the inputs then belong to the
-    /// person until the page changes or reloads.
-    synced: Option<PageId>,
     /// The body the preview was read from, and what was read, so a render that changes nothing
     /// in the text does not read it again.
     preview_text: String,
     preview_doc: PageDocument,
     /// Counts edits that want saving; a timer saves only if no later edit has come.
     autosave_epoch: u64,
+    /// The chosen version's text, read into blocks, so a render that changes nothing does not
+    /// read it again.
+    version_doc: Option<(PageVersionId, PageDocument)>,
+    /// The person pressed Restore and is being asked to confirm.
+    confirming_restore: bool,
     zone: TimeZone,
     new_focus: FocusHandle,
     close_focus: FocusHandle,
@@ -78,6 +84,10 @@ pub struct PagesView {
     reload_focus: FocusHandle,
     trash_focus: FocusHandle,
     retry_focus: FocusHandle,
+    history_focus: FocusHandle,
+    restore_focus: FocusHandle,
+    cancel_focus: FocusHandle,
+    version_back_focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -126,6 +136,20 @@ impl PagesView {
                 {
                     this.autosave_if_wanted(cx);
                 }
+                if changes
+                    .iter()
+                    .any(|change| matches!(change, Change::VersionsChanged))
+                {
+                    let chosen = this
+                        .model
+                        .read(cx)
+                        .core()
+                        .page_versions()
+                        .is_some_and(|view| view.selected.is_some());
+                    if !chosen {
+                        this.confirming_restore = false;
+                    }
+                }
                 cx.notify();
             },
         );
@@ -171,10 +195,11 @@ impl PagesView {
             conversation: None,
             title_input,
             body_input,
-            synced: None,
             preview_text: String::new(),
             preview_doc: PageDocument::default(),
             autosave_epoch: 0,
+            version_doc: None,
+            confirming_restore: false,
             zone: TimeZone::system(),
             new_focus: cx.focus_handle().tab_stop(true),
             close_focus: cx.focus_handle().tab_stop(true),
@@ -183,6 +208,10 @@ impl PagesView {
             reload_focus: cx.focus_handle().tab_stop(true),
             trash_focus: cx.focus_handle().tab_stop(true),
             retry_focus: cx.focus_handle().tab_stop(true),
+            history_focus: cx.focus_handle().tab_stop(true),
+            restore_focus: cx.focus_handle().tab_stop(true),
+            cancel_focus: cx.focus_handle().tab_stop(true),
+            version_back_focus: cx.focus_handle().tab_stop(true),
             _subscriptions: vec![changes, title_events, body_events],
         }
     }
@@ -197,7 +226,6 @@ impl PagesView {
         cx: &mut Context<Self>,
     ) {
         self.conversation = Some(conversation);
-        self.synced = None;
         self.dispatch(Input::LoadPages { conversation }, cx);
         window.focus(&self.new_focus, cx);
         cx.notify();
@@ -227,28 +255,31 @@ impl PagesView {
         self.model.update(cx, |model, cx| model.dispatch(input, cx));
     }
 
-    /// Fills the inputs from the open page when it has just arrived. After that they are the
-    /// person's, and the core follows them.
+    /// Makes the inputs say what the core holds when the two differ. Typing reaches the core as
+    /// it happens, so they differ only when the core replaced the text itself: a page that has
+    /// just arrived, a reload, or a restored version. (Setting an input's text does not count as
+    /// typing, so this does not feed back, and it leaves the caret and undo alone when the text
+    /// is already the same.)
     fn sync_inputs(&mut self, cx: &mut Context<Self>) {
         let target = {
             let core = self.model.read(cx).core();
             match core.open_page() {
                 Some(open) if open.load == PageLoad::Ready => {
-                    Some((open.id, open.title.clone(), open.body.clone()))
+                    Some((open.title.clone(), open.body.clone()))
                 }
                 _ => None,
             }
         };
-        match target {
-            Some((id, title, body)) if self.synced != Some(id) => {
-                self.synced = Some(id);
-                self.title_input
-                    .update(cx, |input, cx| input.set_text(&title, cx));
-                self.body_input
-                    .update(cx, |input, cx| input.set_text(&body, cx));
-            }
-            Some(_) => {}
-            None => self.synced = None,
+        let Some((title, body)) = target else {
+            return;
+        };
+        if self.title_input.read(cx).text() != title {
+            self.title_input
+                .update(cx, |input, cx| input.set_text(&title, cx));
+        }
+        if self.body_input.read(cx).text() != body {
+            self.body_input
+                .update(cx, |input, cx| input.set_text(&body, cx));
         }
     }
 
@@ -314,7 +345,6 @@ impl PagesView {
     }
 
     fn open(&mut self, page: PageId, cx: &mut Context<Self>) {
-        self.synced = None;
         self.dispatch(Input::OpenPage { page }, cx);
     }
 
@@ -328,13 +358,50 @@ impl PagesView {
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
-        self.synced = None;
         self.dispatch(Input::ReloadPage, cx);
     }
 
     fn trash(&mut self, page: PageId, window: &mut Window, cx: &mut Context<Self>) {
         self.dispatch(Input::TrashPage { page }, cx);
         window.focus(&self.new_focus, cx);
+    }
+
+    fn toggle_history(&mut self, cx: &mut Context<Self>) {
+        let open = self.model.read(cx).core().page_versions().is_some();
+        self.confirming_restore = false;
+        self.dispatch(
+            if open {
+                Input::CloseVersions
+            } else {
+                Input::OpenVersions
+            },
+            cx,
+        );
+    }
+
+    fn choose_version(&mut self, version: PageVersionId, cx: &mut Context<Self>) {
+        self.confirming_restore = false;
+        self.dispatch(Input::SelectVersion { version }, cx);
+    }
+
+    fn leave_version(&mut self, cx: &mut Context<Self>) {
+        self.confirming_restore = false;
+        self.dispatch(Input::ClearVersion, cx);
+    }
+
+    fn ask_restore(&mut self, cx: &mut Context<Self>) {
+        self.confirming_restore = true;
+        cx.notify();
+    }
+
+    fn cancel_restore(&mut self, cx: &mut Context<Self>) {
+        self.confirming_restore = false;
+        cx.notify();
+    }
+
+    fn confirm_restore(&mut self, cx: &mut Context<Self>) {
+        self.confirming_restore = false;
+        self.dispatch(Input::RestoreVersion, cx);
     }
 
     fn retry(&mut self, cx: &mut Context<Self>) {
@@ -356,7 +423,18 @@ impl PagesView {
         if modifiers.modified() || key != "escape" {
             return;
         }
-        if self.model.read(cx).core().open_page().is_some() {
+        // Escape peels one layer: a chosen version, then the history, then the page, then the list.
+        let (history, chosen) = self
+            .model
+            .read(cx)
+            .core()
+            .page_versions()
+            .map_or((false, false), |view| (true, view.selected.is_some()));
+        if chosen {
+            self.leave_version(cx);
+        } else if history {
+            self.toggle_history(cx);
+        } else if self.model.read(cx).core().open_page().is_some() {
             self.back(window, cx);
         } else {
             cx.emit(PagesEvent::Close);
@@ -568,8 +646,14 @@ impl PagesView {
             && open.has_unsaved()
             && !matches!(open.save, SaveState::Saving | SaveState::Conflict);
 
-        let (back_to, save_to, reload_to, trash_to) =
-            (this.clone(), this.clone(), this.clone(), this.clone());
+        let (back_to, save_to, reload_to, trash_to, history_to) = (
+            this.clone(),
+            this.clone(),
+            this.clone(),
+            this.clone(),
+            this.clone(),
+        );
+        let history_open = self.model.read(cx).core().page_versions().is_some();
         let mut right = vec![
             div()
                 .debug_selector(|| "pages-status".into())
@@ -594,6 +678,28 @@ impl PagesView {
                     &self.reload_focus,
                     move |_, cx| {
                         reload_to.update(cx, |view, cx| view.reload(cx)).ok();
+                    },
+                )
+                .into_any_element(),
+            );
+        }
+        if ready && !trashed {
+            right.push(
+                form::button(
+                    theme,
+                    "pages-history",
+                    if history_open {
+                        "Hide history"
+                    } else {
+                        "History"
+                    },
+                    ButtonKind::Secondary,
+                    true,
+                    &self.history_focus,
+                    move |_, cx| {
+                        history_to
+                            .update(cx, |view, cx| view.toggle_history(cx))
+                            .ok();
                     },
                 )
                 .into_any_element(),
@@ -757,12 +863,395 @@ impl PagesView {
                 .child("Loading…")
                 .into_any_element()
         };
+        let versions = self.model.read(cx).core().page_versions().cloned();
+        let content = match versions {
+            Some(view) if ready => {
+                let main = if view.selected.is_some() {
+                    self.version_view(theme, &open, &view, writable, cx)
+                } else {
+                    content
+                };
+                div()
+                    .size_full()
+                    .flex()
+                    .child(div().flex_1().min_w_0().h_full().child(main))
+                    .child(self.history_aside(theme, &view, cx))
+                    .into_any_element()
+            }
+            _ => content,
+        };
         div()
             .size_full()
             .flex()
             .flex_col()
             .child(header)
             .child(div().flex_1().min_h_0().child(content))
+            .into_any_element()
+    }
+
+    /// The list of versions, under the day each was kept.
+    fn history_aside(
+        &mut self,
+        theme: &Theme,
+        view: &VersionsView,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let colors = theme.colors;
+        let this = cx.entity().downgrade();
+        let today = Zoned::now().date();
+        let mut list = div()
+            .id("pages-history-list")
+            .role(Role::List)
+            .aria_label("Versions")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .p_2()
+            .flex()
+            .flex_col()
+            .gap_1();
+        match &view.load {
+            VersionsLoad::Loading => {
+                list = list.child(
+                    div()
+                        .debug_selector(|| "pages-history-loading".into())
+                        .p_2()
+                        .text_color(colors.text_muted)
+                        .child("Loading…"),
+                );
+            }
+            VersionsLoad::Failed(reason) => {
+                list = list.child(
+                    div()
+                        .debug_selector(|| "pages-history-failed".into())
+                        .p_2()
+                        .text_color(colors.danger)
+                        .child(format!(
+                            "The history didn't load. {}",
+                            states::sentence(reason)
+                        )),
+                );
+            }
+            VersionsLoad::Ready if view.versions.is_empty() => {
+                list = list.child(
+                    div()
+                        .debug_selector(|| "pages-history-empty".into())
+                        .p_2()
+                        .text_color(colors.text_muted)
+                        .child("No earlier versions yet. One is kept when the page changes."),
+                );
+            }
+            VersionsLoad::Ready => {
+                for group in group_by_day(&view.versions, &self.zone, today) {
+                    list = list.child(
+                        div()
+                            .px_2()
+                            .pt_2()
+                            .text_size(theme.type_scale.small)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(colors.text_muted)
+                            .child(group.label.clone()),
+                    );
+                    for index in group.rows {
+                        let version = &view.versions[index];
+                        let id = version.id;
+                        let chosen = view.selected == Some(id);
+                        let to = this.clone();
+                        let when = to_zoned(version.created_at, &self.zone);
+                        let who = self
+                            .model
+                            .read(cx)
+                            .core()
+                            .display_name(version.user_id)
+                            .to_owned();
+                        let label = format!(
+                            "{}, {}, by {}",
+                            clock_label(&when),
+                            reason_label(version.reason),
+                            who
+                        );
+                        list = list.child(
+                            div()
+                                .id(("pages-version", index))
+                                .debug_selector(move || format!("pages-version-{index}"))
+                                .role(Role::ListItem)
+                                .aria_label(label)
+                                .px_2()
+                                .py_1p5()
+                                .rounded(theme.radii.medium)
+                                .cursor_pointer()
+                                .when(chosen, |d| d.bg(colors.selection))
+                                .when(!chosen, |d| d.hover(move |s| s.bg(colors.surface_hover)))
+                                .on_click(move |_, _, cx| {
+                                    to.update(cx, |view, cx| view.choose_version(id, cx)).ok();
+                                })
+                                .child(
+                                    div()
+                                        .flex()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .flex_none()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(colors.text)
+                                                .child(clock_label(&when)),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_color(colors.text_muted)
+                                                .child(reason_label(version.reason)),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(theme.type_scale.small)
+                                        .text_color(colors.text_muted)
+                                        .child(who),
+                                ),
+                        );
+                    }
+                }
+            }
+        }
+        div()
+            .id("pages-history-panel")
+            .debug_selector(|| "pages-history-panel".into())
+            .flex_none()
+            .w(px(300.))
+            .h_full()
+            .flex()
+            .flex_col()
+            .border_l_1()
+            .border_color(colors.border)
+            .child(
+                div()
+                    .flex_none()
+                    .px_4()
+                    .py_2()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(colors.text)
+                    .child("History"),
+            )
+            .child(list)
+            .into_any_element()
+    }
+
+    /// The chosen version, read-only, with the way to make it current.
+    fn version_view(
+        &mut self,
+        theme: &Theme,
+        open: &OpenPage,
+        view: &VersionsView,
+        writable: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let colors = theme.colors;
+        let this = cx.entity().downgrade();
+        let today = Zoned::now().date();
+        let chosen = view
+            .selected
+            .and_then(|id| view.versions.iter().find(|version| version.id == id))
+            .cloned();
+        let when = chosen.as_ref().map(|version| {
+            let at = to_zoned(version.created_at, &self.zone);
+            format!("{}, {}", day_label(at.date(), today), clock_label(&at))
+        });
+        let who = chosen.as_ref().map(|version| {
+            self.model
+                .read(cx)
+                .core()
+                .display_name(version.user_id)
+                .to_owned()
+        });
+        let restoring = view.restore == RestoreState::Restoring;
+        let unsaved = open.has_unsaved() || open.save == SaveState::Saving;
+        let can_restore =
+            writable && !unsaved && !restoring && matches!(view.preview, VersionPreview::Ready(_));
+
+        let back_to = this.clone();
+        let ask_to = this.clone();
+        let confirm_to = this.clone();
+        let cancel_to = this.clone();
+        let mut actions = div().flex().items_center().gap_2().flex_wrap();
+        actions = actions.child(form::button(
+            theme,
+            "pages-version-back",
+            "Back to current",
+            ButtonKind::Ghost,
+            true,
+            &self.version_back_focus,
+            move |_, cx| {
+                back_to.update(cx, |view, cx| view.leave_version(cx)).ok();
+            },
+        ));
+        if writable {
+            if self.confirming_restore && can_restore {
+                actions = actions
+                    .child(
+                        div()
+                            .debug_selector(|| "pages-restore-confirm".into())
+                            .text_color(colors.text)
+                            .child(
+                                "Replace the current page with this version? What is there now is kept in the history.",
+                            ),
+                    )
+                    .child(form::button(
+                        theme,
+                        "pages-restore-yes",
+                        "Restore",
+                        ButtonKind::Primary,
+                        true,
+                        &self.restore_focus,
+                        move |_, cx| {
+                            confirm_to
+                                .update(cx, |view, cx| view.confirm_restore(cx))
+                                .ok();
+                        },
+                    ))
+                    .child(form::button(
+                        theme,
+                        "pages-restore-no",
+                        "Cancel",
+                        ButtonKind::Secondary,
+                        true,
+                        &self.cancel_focus,
+                        move |_, cx| {
+                            cancel_to
+                                .update(cx, |view, cx| view.cancel_restore(cx))
+                                .ok();
+                        },
+                    ));
+            } else {
+                actions = actions.child(form::button(
+                    theme,
+                    "pages-restore",
+                    if restoring {
+                        "Restoring…"
+                    } else {
+                        "Restore this version"
+                    },
+                    ButtonKind::Primary,
+                    can_restore,
+                    &self.restore_focus,
+                    move |_, cx| {
+                        ask_to.update(cx, |view, cx| view.ask_restore(cx)).ok();
+                    },
+                ));
+            }
+        }
+
+        let note = match &view.restore {
+            RestoreState::Failed(reason) => Some(states::sentence(reason)),
+            _ if writable && unsaved => {
+                Some("You have unsaved changes. Save them to restore a version.".to_owned())
+            }
+            _ => None,
+        };
+
+        if let VersionPreview::Ready(version) = &view.preview {
+            let stale = self
+                .version_doc
+                .as_ref()
+                .is_none_or(|(id, _)| *id != version.summary.id);
+            if stale {
+                self.version_doc = Some((version.summary.id, PageDocument::parse(&version.body)));
+            }
+        }
+        let body = match &view.preview {
+            VersionPreview::None => div().into_any_element(),
+            VersionPreview::Loading(_) => div()
+                .debug_selector(|| "pages-version-loading".into())
+                .p_4()
+                .text_color(colors.text_muted)
+                .child("Loading…")
+                .into_any_element(),
+            VersionPreview::Failed(reason) => note_block(
+                theme,
+                "pages-version-failed",
+                Some("The version didn't load"),
+                states::sentence(reason),
+                None,
+            ),
+            VersionPreview::Ready(version) => {
+                let doc = self
+                    .version_doc
+                    .as_ref()
+                    .map(|(_, doc)| doc.clone())
+                    .unwrap_or_default();
+                div()
+                    .id("pages-version-text")
+                    .debug_selector(|| "pages-version-text".into())
+                    .size_full()
+                    .overflow_y_scroll()
+                    .px_6()
+                    .py_4()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        crate::fonts::heading(div())
+                            .text_size(theme.type_scale.title * 1.25)
+                            .text_color(colors.text)
+                            .child(version.summary.title.clone()),
+                    )
+                    .child(div().id("pages-version-reader").role(Role::Document).child(
+                        render_page(
+                            &doc,
+                            theme,
+                            &PreviewProps {
+                                on_link: crate::rich_text::open_external_only(),
+                                id: format!("version-{}", version.summary.id).into(),
+                            },
+                        ),
+                    ))
+                    .into_any_element()
+            }
+        };
+
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .debug_selector(|| "pages-version-banner".into())
+                    .flex_none()
+                    .px_4()
+                    .py_2()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .bg(colors.accent_surface)
+                    .border_b_1()
+                    .border_color(colors.border)
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(colors.text)
+                            .child(match (&when, &who) {
+                                (Some(when), Some(who)) => {
+                                    format!("Version from {when}, written by {who}")
+                                }
+                                _ => "An earlier version".to_owned(),
+                            }),
+                    )
+                    .child(actions)
+                    .children(note.map(|note| {
+                        div()
+                            .debug_selector(|| "pages-restore-note".into())
+                            .text_size(theme.type_scale.small)
+                            .text_color(match &view.restore {
+                                RestoreState::Failed(_) => colors.danger,
+                                _ => colors.text_muted,
+                            })
+                            .child(note)
+                    })),
+            )
+            .child(div().flex_1().min_h_0().child(body))
             .into_any_element()
     }
 }

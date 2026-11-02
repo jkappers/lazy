@@ -575,10 +575,10 @@ Goal: long-form markdown documents that live in a channel, with a rich editor, a
   - [X] 800 ms autosave, save now (Ctrl/Cmd+S), the status line, and edits sent when a page is closed
   - [ ] A guard against quitting the app or closing its window with unsaved edits
   - [ ] Unknown outcomes reconciled without a fresh operation
-- [ ] 8.4 Versions
+- [X] 8.4 Versions
   - [X] Server: migration 0027, a version kept before an update (at most one in 5 minutes, skipped when unchanged), 100 per page, list, get, and restore with a `pre_restore` version
   - [X] Client core, runtime, and an end-to-end test: list, preview, and restore versions
-  - [ ] UI: history panel grouped by day, preview, confirm restore, disabled while there are unsaved edits
+  - [X] UI: history panel grouped by day, preview, confirm restore, disabled while there are unsaved edits
 - [ ] 8.5 Notes: anchored notes, replies, completion, assignment, and the inbox
 - [ ] 8.6 Files: page uploads, inline images and files, and the files library
 - [ ] 8.7 Trash, move, and search: trash view, move between channels, title search and quick switcher
