@@ -30,11 +30,14 @@ use lazy_protocol::PageSummary;
 use crate::app_model::{AppEvent, AppModel};
 use crate::form::{self, ButtonKind};
 use crate::inbox_view::note_block;
+use crate::page_commands::{self, BlockCommand, SlashTrigger};
 use crate::page_history::{group_by_day, reason_label};
 use crate::page_notes_view::{NotesEvent, PageNotesPanel};
 use crate::page_preview::{PreviewProps, render_page};
 use crate::states;
-use crate::text_input::{FormatMarkers, TextInput, TextInputEvent, TextInputOptions};
+use crate::text_input::{
+    FormatMarkers, SubmitChord, SuggestionKey, TextInput, TextInputEvent, TextInputOptions,
+};
 use crate::theme::Theme;
 use crate::time_fmt::{ago_label, clock_label, day_label, to_zoned};
 
@@ -43,6 +46,14 @@ pub const SEARCH_DELAY: Duration = Duration::from_millis(250);
 
 /// How long after the last edit the page is saved by itself.
 pub const AUTOSAVE_DELAY: Duration = Duration::from_millis(800);
+
+/// The slash menu while it is showing.
+#[derive(Debug, Clone)]
+struct SlashMenu {
+    trigger: SlashTrigger,
+    items: Vec<&'static BlockCommand>,
+    selected: usize,
+}
 
 /// What the pages view asks the shell to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,6 +97,8 @@ pub struct PagesView {
     /// The notes on the open page, as a panel beside it.
     notes_panel: Entity<PageNotesPanel>,
     notes_open: bool,
+    /// The slash menu, while a `/` at the start of a line is being typed.
+    slash: Option<SlashMenu>,
     /// The channel's trash is showing instead of its pages.
     showing_trash: bool,
     /// A trashed page the person asked to remove for good and is being asked to confirm.
@@ -135,6 +148,8 @@ impl PagesView {
             TextInput::new(
                 TextInputOptions::new("Write in markdown")
                     .accessible_label("Page body")
+                    // Enter writes a new line (Cmd/Ctrl+Enter would submit, which a page does not need).
+                    .submit_chord(SubmitChord::ModifierEnter)
                     // Bold, italic, strikethrough, and code wrap the selection in the markers
                     // a page is written with (not the message syntax).
                     .formatting_shortcuts(true)
@@ -208,8 +223,8 @@ impl PagesView {
         let body_events = cx.subscribe_in(
             &body_input,
             window,
-            |this, input, event: &TextInputEvent, _window, cx| {
-                if matches!(event, TextInputEvent::Changed) {
+            |this, input, event: &TextInputEvent, window, cx| match event {
+                TextInputEvent::Changed => {
                     let body = input.read(cx).text().to_owned();
                     this.dispatch(
                         Input::EditPage {
@@ -218,7 +233,10 @@ impl PagesView {
                         },
                         cx,
                     );
+                    this.refresh_slash(cx);
                 }
+                TextInputEvent::Suggestion(key) => this.slash_key(*key, window, cx),
+                _ => {}
             },
         );
         let search_input = cx.new(|cx| {
@@ -257,6 +275,7 @@ impl PagesView {
             version_doc: None,
             notes_panel,
             notes_open: false,
+            slash: None,
             showing_trash: false,
             confirming_purge: None,
             search_input,
@@ -478,6 +497,78 @@ impl PagesView {
         .detach();
     }
 
+    /// Shows or hides the slash menu from what the body says at the caret.
+    fn refresh_slash(&mut self, cx: &mut Context<Self>) {
+        let (text, caret) = {
+            let input = self.body_input.read(cx);
+            (input.text().to_owned(), input.cursor())
+        };
+        let menu = page_commands::slash_trigger(&text, caret).and_then(|trigger| {
+            let items = page_commands::matching(&trigger.query);
+            (!items.is_empty()).then(|| SlashMenu {
+                selected: self
+                    .slash
+                    .as_ref()
+                    .map_or(0, |old| old.selected)
+                    .min(items.len() - 1),
+                trigger,
+                items,
+            })
+        });
+        let showing = menu.is_some();
+        self.slash = menu;
+        self.body_input
+            .update(cx, |input, _| input.set_suggestions_open(showing));
+        cx.notify();
+    }
+
+    fn dismiss_slash(&mut self, cx: &mut Context<Self>) {
+        if self.slash.take().is_some() {
+            self.body_input
+                .update(cx, |input, _| input.set_suggestions_open(false));
+            cx.notify();
+        }
+    }
+
+    fn slash_key(&mut self, key: SuggestionKey, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(menu) = self.slash.as_mut() else {
+            return;
+        };
+        match key {
+            SuggestionKey::Up => {
+                menu.selected = menu.selected.checked_sub(1).unwrap_or(menu.items.len() - 1);
+                cx.notify();
+            }
+            SuggestionKey::Down => {
+                menu.selected = (menu.selected + 1) % menu.items.len();
+                cx.notify();
+            }
+            SuggestionKey::Accept => {
+                let chosen = menu.selected;
+                self.choose_slash(chosen, window, cx);
+            }
+        }
+    }
+
+    /// Writes the chosen command's markdown in place of the slash and what was typed after it.
+    fn choose_slash(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(menu) = self.slash.take() else {
+            return;
+        };
+        let Some(command) = menu.items.get(index) else {
+            return;
+        };
+        let caret = self.body_input.read(cx).cursor();
+        let edit = page_commands::apply(&menu.trigger, caret, command);
+        self.body_input.update(cx, |input, cx| {
+            input.set_suggestions_open(false);
+            input.replace_range(edit.replace.clone(), edit.with, window, cx);
+            input.set_selection(edit.caret, edit.caret, cx);
+            input.focus(window, cx);
+        });
+        cx.notify();
+    }
+
     fn toggle_trash(&mut self, cx: &mut Context<Self>) {
         self.showing_trash = !self.showing_trash;
         self.confirming_purge = None;
@@ -606,7 +697,13 @@ impl PagesView {
         if modifiers.modified() || key != "escape" {
             return;
         }
-        // Escape peels one layer: a chosen version, then the history, then the page, then the list.
+        // Escape peels one layer: the slash menu, a chosen version, the history, the notes, the
+        // page, then the list.
+        if self.slash.is_some() {
+            self.dismiss_slash(cx);
+            cx.stop_propagation();
+            return;
+        }
         let (history, chosen) = self
             .model
             .read(cx)
@@ -843,6 +940,66 @@ impl PagesView {
             .child(search_row)
             .child(div().flex_1().min_h_0().child(body))
             .into_any_element()
+    }
+
+    /// The slash menu's list, under the body.
+    fn slash_menu(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let menu = self.slash.clone()?;
+        let colors = theme.colors;
+        let this = cx.entity().downgrade();
+        let rows = menu.items.iter().enumerate().map(|(index, command)| {
+            let to = this.clone();
+            let chosen = index == menu.selected;
+            div()
+                .id(("pages-slash", index))
+                .debug_selector(move || format!("pages-slash-{index}"))
+                .role(Role::ListItem)
+                .aria_label(format!("{}, {}", command.label, command.hint))
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .py_1()
+                .rounded(theme.radii.small)
+                .cursor_pointer()
+                .when(chosen, |d| d.bg(colors.selection))
+                .when(!chosen, |d| d.hover(move |s| s.bg(colors.surface_hover)))
+                .on_click(move |_, window, cx| {
+                    to.update(cx, |view, cx| view.choose_slash(index, window, cx))
+                        .ok();
+                })
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(colors.text)
+                        .child(command.label),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(theme.type_scale.small)
+                        .text_color(colors.text_muted)
+                        .child(command.hint),
+                )
+        });
+        Some(
+            div()
+                .id("pages-slash-menu")
+                .debug_selector(|| "pages-slash-menu".into())
+                .role(Role::List)
+                .aria_label("Insert a block")
+                .max_h(px(260.))
+                .overflow_y_scroll()
+                .p_1()
+                .rounded(theme.radii.medium)
+                .border_1()
+                .border_color(colors.border_strong)
+                .bg(colors.surface_raised)
+                .children(rows)
+                .into_any_element(),
+        )
     }
 
     /// What the workspace search found.
@@ -1387,7 +1544,8 @@ impl PagesView {
                             div()
                                 .debug_selector(|| "pages-body-input".into())
                                 .child(self.body_input.clone()),
-                        ),
+                        )
+                        .children(self.slash_menu(theme, cx)),
                 )
                 .child(
                     div()

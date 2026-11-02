@@ -566,7 +566,8 @@ Goal: long-form markdown documents that live in a channel, with a rich editor, a
   - [X] Preview: draw those blocks beside the source editor (`lazy-ui::page_preview`; pictures show as their description until 8.6)
   - [X] Formatting keys in the page body: bold, italic, strikethrough, and code wrap the selection in standard markdown markers (Cmd on a Mac, Ctrl elsewhere)
   - [ ] Link key (Cmd/Ctrl+K) with an address field, and the add-note key (Phase 8.5)
-  - [ ] Slash menu ("/" on an empty line, filtered by keyword) and a toolbar over the selection
+  - [X] Slash menu ("/" at the start of a line, filtered by label or keyword; text, three headings, three kinds of list, quote, table, five alerts, code block, divider)
+  - [ ] A toolbar over the selection (the keys exist; there is no on-screen toolbar)
   - [ ] Code blocks with highlighting, language picker, and copy
   - [ ] `@` page links
   - [X] Read-only view for people who cannot write (the page, without its source)

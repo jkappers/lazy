@@ -1742,3 +1742,128 @@ fn a_reader_has_no_move_button(cx: &mut TestAppContext) {
     let _page = world.open_page(cx);
     assert!(!world.on_screen(cx, "pages-move"));
 }
+
+// --- The slash menu ----------------------------------------------------------------------------
+
+impl World {
+    /// Opens a page whose body is empty, with the keyboard in the body.
+    fn open_empty_page(&self, cx: &mut VisualTestContext) -> Page {
+        let page = self.page("Blank", "", 1);
+        self.click(cx, "sidebar-pages");
+        self.dispatch(
+            cx,
+            Input::PagesLoaded {
+                conversation: self.general,
+                result: Ok(PageList {
+                    pages: vec![World::summary(&page)],
+                }),
+            },
+        );
+        self.click(cx, "pages-row-0");
+        self.dispatch(
+            cx,
+            Input::PageLoaded {
+                page: page.id,
+                result: Ok(page.clone()),
+            },
+        );
+        draw(cx);
+        self.click(cx, "pages-body-input");
+        page
+    }
+}
+
+#[gpui::test]
+fn a_slash_at_the_start_of_a_line_offers_blocks_and_enter_writes_one(cx: &mut TestAppContext) {
+    let (world, cx) = start(cx, false);
+    world.reach(cx);
+    let _page = world.open_empty_page(cx);
+    assert!(!world.on_screen(cx, "pages-slash-menu"));
+
+    cx.simulate_input("/");
+    assert!(world.on_screen(cx, "pages-slash-menu"), "a slash opens it");
+    assert!(world.on_screen(cx, "pages-slash-0") && world.on_screen(cx, "pages-slash-1"));
+    // Typing narrows it.
+    cx.simulate_input("head");
+    assert!(world.on_screen(cx, "pages-slash-2"), "three headings");
+    assert!(!world.on_screen(cx, "pages-slash-3"));
+    // Down moves to Heading 2, and Enter writes it in place of the slash and the word.
+    cx.simulate_keystrokes("down enter");
+    assert!(!world.on_screen(cx, "pages-slash-menu"));
+    assert_eq!(world.texts(cx).1, "## ");
+    assert!(
+        world
+            .model
+            .read_with(cx, |m, _| m.core().open_page().unwrap().body.clone())
+            == "## ",
+        "the core has it too, so it is saved"
+    );
+    // Typing goes on after it.
+    cx.simulate_input("Plan");
+    assert_eq!(world.texts(cx).1, "## Plan");
+}
+
+#[gpui::test]
+fn the_menu_is_found_by_keyword_closed_by_escape_and_not_opened_mid_line(cx: &mut TestAppContext) {
+    let (world, cx) = start(cx, false);
+    world.reach(cx);
+    let _page = world.open_empty_page(cx);
+
+    // A slash in the middle of a line is only a slash.
+    cx.simulate_input("a/");
+    assert!(!world.on_screen(cx, "pages-slash-menu"));
+    cx.simulate_keystrokes("enter");
+    // A keyword finds a block, and a click writes it.
+    cx.simulate_input("/todo");
+    assert!(world.on_screen(cx, "pages-slash-0") && !world.on_screen(cx, "pages-slash-1"));
+    world.click(cx, "pages-slash-0");
+    assert_eq!(world.texts(cx).1, "a/\n- [ ] ");
+
+    // Escape closes the menu and leaves the page open, and leaves the text.
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("/");
+    assert!(world.on_screen(cx, "pages-slash-menu"));
+    cx.simulate_keystrokes("escape");
+    assert!(!world.on_screen(cx, "pages-slash-menu"));
+    assert!(
+        world.on_screen(cx, "pages-body-input"),
+        "the page is still open"
+    );
+    assert!(world.texts(cx).1.ends_with("/"));
+    // A word with no match shows nothing.
+    cx.simulate_input("zzz");
+    assert!(!world.on_screen(cx, "pages-slash-menu"));
+}
+
+#[gpui::test]
+fn a_code_block_puts_the_caret_inside_it(cx: &mut TestAppContext) {
+    let (world, cx) = start(cx, false);
+    world.reach(cx);
+    let _page = world.open_empty_page(cx);
+    cx.simulate_input("/code");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(world.texts(cx).1, "```\n\n```\n");
+    cx.simulate_input("let x = 1;");
+    assert_eq!(
+        world.texts(cx).1,
+        "```\nlet x = 1;\n```\n",
+        "typed between the fences"
+    );
+}
+
+#[gpui::test]
+fn enter_in_the_body_writes_a_new_line(cx: &mut TestAppContext) {
+    let (world, cx) = start(cx, false);
+    world.reach(cx);
+    let _page = world.open_empty_page(cx);
+    cx.simulate_input("one");
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("two");
+    assert_eq!(world.texts(cx).1, "one\ntwo");
+    assert!(
+        world
+            .model
+            .read_with(cx, |m, _| m.core().open_page().unwrap().body.clone())
+            == "one\ntwo"
+    );
+}
