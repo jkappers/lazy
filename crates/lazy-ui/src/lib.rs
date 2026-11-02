@@ -31,6 +31,7 @@ pub mod note_inbox_view;
 pub mod notification_form;
 pub mod onboarding;
 pub mod page_commands;
+pub mod page_highlight;
 pub mod page_history;
 pub mod page_notes_view;
 pub mod page_preview;

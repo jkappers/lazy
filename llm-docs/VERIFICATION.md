@@ -598,3 +598,8 @@ Built and checked on the Coolify host with a user-local Rust 1.99.0 toolchain an
 - *Failed, and fixed:* after Add link reported a bad address, the keyboard stayed on the button, so the address could not be corrected by typing; it now returns to the address field.
 - *Unverified:* a click on a page link in the drawn preview (the drawn text has no test hook; the handler it calls, and the parsing, are covered); where the pickers sit (under the body, not at the caret).
 
+## Code blocks: color and Copy (D42, 2026-11-02)
+
+- *Measured:* `lazy-ui` `page_highlight` passes 8 tests including a property test (arbitrary code in any listed language scans without panicking, with ranges inside the code, on character boundaries, and apart): Rust keywords, numbers, strings and comments; a keyword inside a longer word, inside a string, or in a comment is not marked; strings end at their quote, an escape, or (unclosed) their line, and a template string spans lines; every named language and its aliases is known and unknown ones are plain; a diff marks added, removed, header and hunk lines; XML marks tags and comments; SQL keywords match in any case. `page_preview` passes a test that the pieces cover the code in order. `lazy-ui/tests/pages.rs` passes 42 tests, 2 new: each code block's Copy button puts exactly that block's code on the clipboard (two blocks, both orders), and a person who can only read the page can copy too.
+- *Unverified:* how the colors look and whether they have enough contrast in both themes (they reuse the theme's accent, success, warning, danger and faint-text colors, none checked against the code background); highlighting a page with very long code blocks; no language picker (the language is typed after the fence).
+

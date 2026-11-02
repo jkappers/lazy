@@ -2075,3 +2075,80 @@ fn a_page_opened_in_another_channel_takes_the_view_there(cx: &mut TestAppContext
         "the page is open there"
     );
 }
+
+// --- Code blocks -------------------------------------------------------------------------------
+
+#[gpui::test]
+fn a_code_blocks_copy_button_puts_its_code_on_the_clipboard(cx: &mut TestAppContext) {
+    let (world, cx) = start(cx, false);
+    world.reach(cx);
+    let page = world.page(
+        "Snippets",
+        "Intro\n\n```rust\nfn main() {\n    println!(\"hi\");\n}\n```\n\n```sh\nls -la\n```\n",
+        1,
+    );
+    world.click(cx, "sidebar-pages");
+    world.dispatch(
+        cx,
+        Input::PagesLoaded {
+            conversation: world.general,
+            result: Ok(PageList {
+                pages: vec![World::summary(&page)],
+            }),
+        },
+    );
+    world.click(cx, "pages-row-0");
+    world.dispatch(
+        cx,
+        Input::PageLoaded {
+            page: page.id,
+            result: Ok(page.clone()),
+        },
+    );
+    draw(cx);
+    assert!(world.on_screen(cx, "page-code-copy-0") && world.on_screen(cx, "page-code-copy-1"));
+    assert!(!world.on_screen(cx, "page-code-copy-2"));
+
+    world.click(cx, "page-code-copy-1");
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|item| item.text()),
+        Some("ls -la".to_owned())
+    );
+    world.click(cx, "page-code-copy-0");
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|item| item.text()),
+        Some("fn main() {\n    println!(\"hi\");\n}".to_owned())
+    );
+}
+
+#[gpui::test]
+fn a_reader_can_copy_code_too(cx: &mut TestAppContext) {
+    let (world, cx) = start(cx, true);
+    world.reach(cx);
+    let page = world.page("Snippets", "```py\nprint(1)\n```", 1);
+    world.click(cx, "sidebar-pages");
+    world.dispatch(
+        cx,
+        Input::PagesLoaded {
+            conversation: world.general,
+            result: Ok(PageList {
+                pages: vec![World::summary(&page)],
+            }),
+        },
+    );
+    world.click(cx, "pages-row-0");
+    world.dispatch(
+        cx,
+        Input::PageLoaded {
+            page: page.id,
+            result: Ok(page),
+        },
+    );
+    draw(cx);
+    assert!(world.on_screen(cx, "pages-reader"));
+    world.click(cx, "page-code-copy-0");
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|item| item.text()),
+        Some("print(1)".to_owned())
+    );
+}

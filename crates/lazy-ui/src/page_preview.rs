@@ -15,6 +15,7 @@ use gpui::{
 use lazy_domain::page_markdown::{self as md, AlertKind, Align, PageDocument};
 
 use crate::fonts::{FAMILY, MONO_FAMILY};
+use crate::page_highlight::{self, Token};
 use crate::rich_text::{LinkHandler, LinkTarget};
 use crate::theme::Theme;
 
@@ -143,6 +144,57 @@ impl Flat {
     }
 }
 
+/// The pieces of `code` as (range, token), covering all of it in order: a marked stretch has its
+/// token and the code between them has none.
+pub(crate) fn code_segments(
+    code: &str,
+    tokens: &[(Range<usize>, Token)],
+) -> Vec<(Range<usize>, Option<Token>)> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    for (range, token) in tokens {
+        if range.start > at {
+            out.push((at..range.start, None));
+        }
+        if range.end > range.start {
+            out.push((range.clone(), Some(*token)));
+        }
+        at = at.max(range.end);
+    }
+    if at < code.len() {
+        out.push((at..code.len(), None));
+    }
+    out
+}
+
+fn code_runs(code: &str, tokens: &[(Range<usize>, Token)], theme: &Theme) -> Vec<TextRun> {
+    let colors = theme.colors;
+    let mut face = font(MONO_FAMILY);
+    face.features = FontFeatures::disable_ligatures();
+    code_segments(code, tokens)
+        .into_iter()
+        .map(|(range, token)| {
+            let color = match token {
+                None => colors.text,
+                Some(Token::Keyword) => colors.accent,
+                Some(Token::String | Token::Added) => colors.success,
+                Some(Token::Comment) => colors.text_faint,
+                Some(Token::Number) => colors.warning,
+                Some(Token::Removed) => colors.danger,
+                Some(Token::Marker) => colors.mention_text,
+            };
+            TextRun {
+                len: range.len(),
+                font: face.clone(),
+                color,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            }
+        })
+        .collect()
+}
+
 fn text_runs(flat: &Flat, theme: &Theme, color: Hsla, bold_all: bool) -> Vec<TextRun> {
     flat.runs
         .iter()
@@ -196,6 +248,9 @@ fn text_runs(flat: &Flat, theme: &Theme, color: Hsla, bold_all: bool) -> Vec<Tex
         .collect()
 }
 
+/// Called with text to put on the clipboard.
+pub type CopyHandler = Rc<dyn Fn(String, &mut gpui::Window, &mut gpui::App)>;
+
 /// Called when a link to a page is clicked.
 pub type PageLinkHandler = Rc<dyn Fn(lazy_domain::PageId, &mut gpui::Window, &mut gpui::App)>;
 
@@ -206,6 +261,8 @@ pub struct PreviewProps {
     pub on_link: LinkHandler,
     /// Called when a link to another page (`lazy-page:`) is clicked.
     pub on_page: PageLinkHandler,
+    /// Called with a code block's text when its Copy button is pressed.
+    pub on_copy: CopyHandler,
     pub id: SharedString,
     /// Words to mark where they are found: what the page's notes are about.
     pub highlights: Vec<String>,
@@ -215,6 +272,8 @@ struct Ctx<'a> {
     theme: &'a Theme,
     props: &'a PreviewProps,
     next: std::cell::Cell<usize>,
+    /// Code blocks drawn so far, to tell their buttons apart.
+    code: std::cell::Cell<usize>,
 }
 
 impl Ctx<'_> {
@@ -231,6 +290,7 @@ pub fn render_page(document: &PageDocument, theme: &Theme, props: &PreviewProps)
         theme,
         props,
         next: std::cell::Cell::new(0),
+        code: std::cell::Cell::new(0),
     };
     let mut column = div().flex().flex_col().gap_3().w_full().min_w_0();
     for block in &document.blocks {
@@ -393,29 +453,65 @@ fn block_el(block: &md::Block, ctx: &Ctx<'_>, depth: usize) -> AnyElement {
             }
             list.into_any_element()
         }
-        md::Block::Code { language, text } => div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .p_3()
-            .rounded(theme.radii.medium)
-            .bg(colors.code_surface)
-            .children(language.as_ref().map(|language| {
-                div()
-                    .text_size(theme.type_scale.small)
-                    .text_color(colors.text_muted)
-                    .child(language.clone())
-            }))
-            .child(
-                div()
-                    .min_w_0()
-                    .font_family(MONO_FAMILY)
-                    .text_size(theme.type_scale.code)
-                    .line_height(theme.type_scale.line_height_code)
-                    .text_color(colors.text)
-                    .child(text.clone()),
-            )
-            .into_any_element(),
+        md::Block::Code { language, text } => {
+            let index = ctx.code.get();
+            ctx.code.set(index + 1);
+            let tokens = page_highlight::highlight(language.as_deref(), text);
+            let styled = StyledText::new(text.clone()).with_runs(code_runs(text, &tokens, theme));
+            let on_copy = Rc::clone(&ctx.props.on_copy);
+            let copied = text.clone();
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .p_3()
+                .rounded(theme.radii.medium)
+                .bg(colors.code_surface)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(theme.type_scale.small)
+                                .text_color(colors.text_muted)
+                                .child(language.clone().unwrap_or_default()),
+                        )
+                        .child(
+                            div()
+                                .id(ElementId::Name(
+                                    format!("{}-copy-{index}", ctx.props.id).into(),
+                                ))
+                                .debug_selector(move || format!("page-code-copy-{index}"))
+                                .role(gpui::Role::Button)
+                                .aria_label("Copy the code")
+                                .flex_none()
+                                .px_2()
+                                .rounded(theme.radii.small)
+                                .border_1()
+                                .border_color(colors.border_strong)
+                                .text_size(theme.type_scale.small)
+                                .text_color(colors.text)
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(colors.surface_hover))
+                                .on_click(move |_, window, cx| on_copy(copied.clone(), window, cx))
+                                .child("Copy"),
+                        ),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .font_family(MONO_FAMILY)
+                        .text_size(theme.type_scale.code)
+                        .line_height(theme.type_scale.line_height_code)
+                        .text_color(colors.text)
+                        .child(styled),
+                )
+                .into_any_element()
+        }
         md::Block::Table { align, head, rows } => {
             let cell = |inlines: &[md::Inline], column: usize, header: bool| {
                 let mut cell = div()
@@ -612,5 +708,23 @@ mod tests {
         let before = none.clone();
         none.highlight(&["absent".to_owned()]);
         assert_eq!(none, before);
+    }
+
+    #[test]
+    fn code_is_covered_in_order_by_marked_and_plain_pieces() {
+        let code = "let x = 1; // done";
+        let tokens = page_highlight::highlight(Some("rust"), code);
+        let pieces = code_segments(code, &tokens);
+        assert_eq!(
+            pieces.iter().map(|(r, _)| r.len()).sum::<usize>(),
+            code.len()
+        );
+        assert!(pieces.windows(2).all(|w| w[0].0.end == w[1].0.start));
+        assert_eq!(&code[pieces[0].0.clone()], "let");
+        assert_eq!(pieces[0].1, Some(Token::Keyword));
+        assert_eq!(pieces[1].1, None);
+        // Nothing marked is one plain piece; nothing at all is no pieces.
+        assert_eq!(code_segments("plain", &[]), [(0..5, None)]);
+        assert_eq!(code_segments("", &[]), []);
     }
 }

@@ -33,7 +33,7 @@ use crate::inbox_view::note_block;
 use crate::page_commands::{self, AtTrigger, BlockCommand, SlashTrigger};
 use crate::page_history::{group_by_day, reason_label};
 use crate::page_notes_view::{NotesEvent, PageNotesPanel};
-use crate::page_preview::{PageLinkHandler, PreviewProps, render_page};
+use crate::page_preview::{CopyHandler, PageLinkHandler, PreviewProps, render_page};
 use crate::states;
 use crate::text_input::{
     FormatMarkers, SubmitChord, SuggestionKey, TextInput, TextInputEvent, TextInputOptions,
@@ -72,6 +72,13 @@ struct LinkDraft {
 
 /// How long after the last change to the picker's text the pages are asked for.
 const AT_DELAY: Duration = Duration::from_millis(250);
+
+/// What a code block's Copy button does: puts the code on the clipboard.
+fn copy_handler() -> CopyHandler {
+    std::rc::Rc::new(|text, _window, cx| {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+    })
+}
 
 /// What the pages view asks the shell to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1936,6 +1943,7 @@ impl PagesView {
             &PreviewProps {
                 on_link: crate::rich_text::open_external_only(),
                 on_page: self.page_link_handler(cx),
+                on_copy: copy_handler(),
                 id: format!("page-{id}").into(),
                 highlights: self
                     .model
@@ -2466,6 +2474,7 @@ impl PagesView {
                             &PreviewProps {
                                 on_link: crate::rich_text::open_external_only(),
                                 on_page: self.page_link_handler(cx),
+                                on_copy: copy_handler(),
                                 id: format!("version-{}", version.summary.id).into(),
                                 highlights: Vec::new(),
                             },
