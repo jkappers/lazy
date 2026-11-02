@@ -826,5 +826,6 @@ Goal: long-form markdown documents that live in a channel, ported from the pages
 
 **The trash.** Trashing sets `trashed_at` and keeps the revision. Trash, restore, and purge are idempotent for people who could do them. Only a trashed page can be purged. A page is removed for good after 30 days in the trash, by the same task that prunes old events.
 
-**Not yet:** the client, the editor, autosave, history, notes, files, search, moving between channels, an audit log, and API access. See Phase 8.
+**Page markdown is standard markdown.** Messages use Slack-style markdown (`*bold*`); pages use CommonMark with GitHub's tables, task lists, strikethrough, and alerts, read by `pulldown-cmark` (default features off) in `lazy_domain::page_markdown`. The text is what is stored and sent; the blocks are read from it each time and never written back, so nothing about a page depends on the reader. Reading never fails and is bounded: nesting beyond 16 levels folds into its parent and reading stops after 20,000 blocks. Raw HTML is kept as text and never drawn. A picture's place and width ride in its address as `#a=right&w=50` (the same as Corpus), so they survive in plain markdown. The crate adds only `bitflags` and `memchr` to the shared crates.
 
+**Not yet:** the client, the editor, autosave, history, notes, files, search, moving between channels, an audit log, and API access. See Phase 8.

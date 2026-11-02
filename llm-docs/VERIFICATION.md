@@ -510,3 +510,8 @@ Built and checked on the Coolify host with a user-local Rust 1.99.0 toolchain an
 - *Unverified:* typing, IME, selection, and scaling in the page title and body inputs (the same `TextInput` the composer uses, but not tried in a window); keyboard order in the view; a screen reader.
 - *Known rough:* the header cuts the page title short when the status is long, and the title and body inputs have no field look. Both belong to task 8.2.
 
+## Page markdown reader (D42, 2026-11-02)
+
+- *Measured:* `lazy-domain::page_markdown` passes 16 tests, including two property tests (arbitrary text, and text made of markdown punctuation) that read without panicking. They cover headings, marks, links, code spans, soft and hard breaks, nested and task lists (a tight item's text stays before its nested list), tables with alignment, the five alerts and plain quotes, code languages, rules, images with layout fragments, raw HTML kept as text, nesting folded at 16 levels (500 nested quotes), and the 20,000-block limit. `check-core-deps.sh` passes.
+- *Unverified:* reading time on a page near the 1,000,000-character limit.
+

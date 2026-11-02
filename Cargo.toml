@@ -27,6 +27,8 @@ serde_json = "1"
 uuid = { version = "1", features = ["v4", "v7", "serde"] }
 time = { version = "0.3", features = ["serde-well-known", "macros"] }
 thiserror = "2"
+# Markdown for pages (D42). No HTML rendering and no SIMD: only the event parser is needed.
+pulldown-cmark = { version = "0.13", default-features = false }
 tracing = "0.1"
 proptest = "1"
 unicode-segmentation = "1"

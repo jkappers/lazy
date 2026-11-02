@@ -562,7 +562,8 @@ Goal: long-form markdown documents that live in a channel, with a rich editor, a
   - [X] UI: a channel's page list, opening a page, plain title and body (sidebar entry, pages view, save status, conflict and reload)
   - [X] End-to-end test (`lazy-e2e/tests/pages.rs`)
 - [ ] 8.2 Editor
-  - [ ] Markdown: headings 1 to 3, task lists, tables, five alert types, dividers, code languages, images with layout
+  - [X] Read page markdown into blocks: headings, task lists, tables, five alert types, rules, code languages, images with layout (`lazy-domain::page_markdown`)
+  - [ ] Preview: draw those blocks beside the source editor
   - [ ] Block editor view with the slash menu and the selection toolbar
   - [ ] Code blocks with highlighting, language picker, and copy
   - [ ] `@` page links

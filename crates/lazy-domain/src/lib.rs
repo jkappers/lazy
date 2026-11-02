@@ -19,6 +19,7 @@ pub mod message;
 pub mod names;
 pub mod notification;
 pub mod page;
+pub mod page_markdown;
 pub mod rich;
 pub mod search;
 pub mod time_stamp;
