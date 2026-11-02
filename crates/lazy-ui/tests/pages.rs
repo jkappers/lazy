@@ -645,3 +645,58 @@ fn a_failed_autosave_waits_for_the_next_edit(cx: &mut TestAppContext) {
         "the next edit tries again"
     );
 }
+
+#[gpui::test]
+fn the_formatting_keys_wrap_the_selection_in_page_markers(cx: &mut TestAppContext) {
+    let (world, cx) = start(cx, false);
+    world.reach(cx);
+    let page = world.page("Notes", "word", 1);
+    world.click(cx, "sidebar-pages");
+    world.dispatch(
+        cx,
+        Input::PagesLoaded {
+            conversation: world.general,
+            result: Ok(PageList {
+                pages: vec![World::summary(&page)],
+            }),
+        },
+    );
+    world.click(cx, "pages-row-0");
+    world.dispatch(
+        cx,
+        Input::PageLoaded {
+            page: page.id,
+            result: Ok(page.clone()),
+        },
+    );
+    draw(cx);
+    world.click(cx, "pages-body-input");
+    let body = |world: &World, cx: &mut VisualTestContext| world.texts(cx).1;
+
+    // The input binds Cmd on a Mac and Ctrl elsewhere.
+    let m = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    };
+    let keys = |cx: &mut VisualTestContext, keys: &str| {
+        cx.simulate_keystrokes(&keys.replace("mod", m));
+    };
+
+    keys(cx, "mod-a mod-b");
+    assert_eq!(
+        body(&world, cx),
+        "**word**",
+        "bold is two stars, not the message syntax"
+    );
+    keys(cx, "mod-b");
+    assert_eq!(body(&world, cx), "word", "again takes it off");
+    keys(cx, "mod-i");
+    assert_eq!(body(&world, cx), "_word_");
+    keys(cx, "mod-i mod-e");
+    assert_eq!(body(&world, cx), "`word`");
+    keys(cx, "mod-e mod-shift-x");
+    assert_eq!(body(&world, cx), "~~word~~");
+    // What the person typed is what the core holds, so it is what is saved.
+    assert!(world.open_state(cx, |open| open.body == "~~word~~"));
+}

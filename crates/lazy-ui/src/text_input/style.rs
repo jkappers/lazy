@@ -102,6 +102,9 @@ pub struct TextInputOptions {
     /// bold, italic, and strikethrough markers. Multiline inputs only. Off by default, so that
     /// plain fields (names, topics, passwords) do not claim the keys.
     pub formatting_shortcuts: bool,
+    /// The markers the formatting shortcuts wrap the selection in. Messages use the default
+    /// (Slack-style); pages use standard markdown.
+    pub format_markers: FormatMarkers,
     /// Pressing Up in an empty multiline input emits [`TextInputEvent::UpWhenEmpty`] instead of
     /// doing nothing, so a composer can offer to edit the previous message.
     ///
@@ -112,6 +115,34 @@ pub struct TextInputOptions {
     ///
     /// [`TextInputEvent::PasteAttachments`]: super::TextInputEvent::PasteAttachments
     pub paste_attachments: bool,
+}
+
+/// What the formatting shortcuts wrap the selection in: an opening and a closing marker each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FormatMarkers {
+    pub bold: (&'static str, &'static str),
+    pub italic: (&'static str, &'static str),
+    pub strike: (&'static str, &'static str),
+    /// Inline code. `None` leaves the shortcut unclaimed, so it goes on to the host.
+    pub code: Option<(&'static str, &'static str)>,
+}
+
+impl FormatMarkers {
+    /// The message syntax: `*bold*`, `_italic_`, `~strike~`, and no code shortcut.
+    pub const MESSAGE: Self = Self {
+        bold: ("*", "*"),
+        italic: ("_", "_"),
+        strike: ("~", "~"),
+        code: None,
+    };
+
+    /// Standard markdown, as pages are written: `**bold**`, `_italic_`, `~~strike~~`, `` `code` ``.
+    pub const MARKDOWN: Self = Self {
+        bold: ("**", "**"),
+        italic: ("_", "_"),
+        strike: ("~~", "~~"),
+        code: Some(("`", "`")),
+    };
 }
 
 impl TextInputOptions {
@@ -129,6 +160,7 @@ impl TextInputOptions {
             enabled: true,
             pass_through_navigation: false,
             formatting_shortcuts: false,
+            format_markers: FormatMarkers::MESSAGE,
             report_up_when_empty: false,
             paste_attachments: false,
         }
@@ -183,6 +215,11 @@ impl TextInputOptions {
 
     pub fn pass_through_navigation(mut self, pass_through: bool) -> Self {
         self.pass_through_navigation = pass_through;
+        self
+    }
+
+    pub fn format_markers(mut self, markers: FormatMarkers) -> Self {
+        self.format_markers = markers;
         self
     }
 

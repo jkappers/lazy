@@ -526,3 +526,10 @@ Built and checked on the Coolify host with a user-local Rust 1.99.0 toolchain an
 
 - *Measured:* `lazy-client-core/tests/pages.rs` passes 14 tests, 3 new: closing a page sends edits that were not saved (once, with the base revision, and the late answer is not repeated); nothing is sent when there are no edits, a save is already on its way, or the page is in conflict; trashing a page with unsaved edits does not send them. `lazy-ui/tests/pages.rs` passes 10 tests, 2 new, with a fake clock: no save at 500 ms, an edit restarts the wait, one save at 800 ms after the last edit, typing during a save is saved when it settles, one save at a time, and a refused save is not asked again until the next edit.
 - *Unverified:* the real 800 ms feel in a window; quitting the app or closing the window with unsaved edits (no guard yet); a failed save on close is lost without notice.
+
+## Formatting keys in the page body (D42, 2026-11-02)
+
+- *Measured:* `lazy-ui/tests/pages.rs` passes 11 tests, 1 new: with the body input focused and the whole text selected, the platform's bold key makes `**word**` and again takes it off, italic makes `_word_`, code makes `` `word` ``, and strikethrough makes `~~word~~`, and the core holds the typed text. The input's markers are now an option (`FormatMarkers`): messages keep `*`, `_`, `~` and no code key, so the composer is unchanged; `text_input` shows the same 94 passing and 6 failing as before.
+- *Observed:* the 6 failing `text_input` tests (also failing without any pages work) include ones that send `ctrl-` keys, which this input binds as `cmd-` on a Mac; that may explain some of them. Not investigated further.
+- *Unverified:* the keys through a real window and input method.
+

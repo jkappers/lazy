@@ -27,7 +27,7 @@ mod view;
 mod tests;
 
 pub use model::{Direction, EditorModel, Selection, Unit};
-pub use style::{SubmitChord, TextInputOptions, TextInputStyle};
+pub use style::{FormatMarkers, SubmitChord, TextInputOptions, TextInputStyle};
 pub use view::{
     KEY_CONTEXT, SuggestionKey, TextInput, TextInputEvent, any_input_composing, bind_keys,
     cancel_any_composition, editing_keystrokes, editing_keystrokes_for, focused_input,
@@ -37,10 +37,10 @@ pub use view::{
 pub mod actions {
     pub use super::view::{
         Backspace, CopySelection, CutSelection, DeleteForward, DeleteWordBackward,
-        DeleteWordForward, Enter, FormatBold, FormatItalic, FormatStrike, InsertNewline,
-        MoveDocumentEnd, MoveDocumentStart, MoveDown, MoveLeft, MoveLineEnd, MoveLineStart,
-        MoveRight, MoveUp, MoveWordLeft, MoveWordRight, PasteClipboard, Redo, SelectAll,
-        SelectDocumentEnd, SelectDocumentStart, SelectDown, SelectLeft, SelectLineEnd,
+        DeleteWordForward, Enter, FormatBold, FormatCode, FormatItalic, FormatStrike,
+        InsertNewline, MoveDocumentEnd, MoveDocumentStart, MoveDown, MoveLeft, MoveLineEnd,
+        MoveLineStart, MoveRight, MoveUp, MoveWordLeft, MoveWordRight, PasteClipboard, Redo,
+        SelectAll, SelectDocumentEnd, SelectDocumentStart, SelectDown, SelectLeft, SelectLineEnd,
         SelectLineStart, SelectRight, SelectUp, SelectWordLeft, SelectWordRight,
         ShowCharacterPalette, SubmitModified, Tab, TabBackwards, Undo,
     };

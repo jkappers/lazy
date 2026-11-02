@@ -15,7 +15,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use super::element::TextElement;
 use super::layout::LayoutState;
 use super::model::{Direction, EditorModel, Unit};
-use super::style::{SubmitChord, TextInputOptions, TextInputStyle};
+use super::style::{FormatMarkers, SubmitChord, TextInputOptions, TextInputStyle};
 use super::unicode::{floor_char_boundary, next_grapheme_boundary};
 use crate::theme::Theme;
 
@@ -67,6 +67,7 @@ actions!(
         FormatBold,
         FormatItalic,
         FormatStrike,
+        FormatCode,
     ]
 );
 
@@ -153,6 +154,7 @@ fn editing_bindings(on_mac: bool) -> Vec<KeyBinding> {
         bind!("cmd-b", "ctrl-b", FormatBold),
         bind!("cmd-i", "ctrl-i", FormatItalic),
         bind!("cmd-shift-x", "ctrl-shift-x", FormatStrike),
+        bind!("cmd-e", "ctrl-e", FormatCode),
     ];
     if on_mac {
         bindings.push(bind!(
@@ -261,6 +263,7 @@ pub struct TextInput {
     pub(crate) single_line: bool,
     pass_through_navigation: bool,
     formatting_shortcuts: bool,
+    format_markers: FormatMarkers,
     report_up_when_empty: bool,
     paste_attachments: bool,
     /// While a host's suggestion list is open, Up, Down, Enter, and Tab go to it.
@@ -310,6 +313,7 @@ impl TextInput {
             single_line: options.single_line,
             pass_through_navigation: options.pass_through_navigation,
             formatting_shortcuts: options.formatting_shortcuts,
+            format_markers: options.format_markers,
             report_up_when_empty: options.report_up_when_empty,
             paste_attachments: options.paste_attachments,
             suggestions_open: false,
@@ -975,13 +979,18 @@ impl TextInput {
     }
 
     /// Wraps the selection in a formatting marker pair. Without the option the key is not ours.
+    /// Wraps the selection in `markers`. With no markers (a shortcut this input was not given),
+    /// or in an input that does not format, the key goes on to the host.
     fn format(
         &mut self,
-        open: &'static str,
-        close: &'static str,
+        markers: Option<(&'static str, &'static str)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let Some((open, close)) = markers else {
+            cx.propagate();
+            return;
+        };
         if !self.formatting_shortcuts || self.single_line || self.masked {
             cx.propagate();
             return;
@@ -1147,9 +1156,22 @@ impl Render for TextInput {
             .py(self.style.padding_y)
             .text_size(self.style.font_size)
             .line_height(self.style.line_height)
-            .on_action(cx.listener(|this, _: &FormatBold, w, cx| this.format("*", "*", w, cx)))
-            .on_action(cx.listener(|this, _: &FormatItalic, w, cx| this.format("_", "_", w, cx)))
-            .on_action(cx.listener(|this, _: &FormatStrike, w, cx| this.format("~", "~", w, cx)))
+            .on_action(cx.listener(|this, _: &FormatBold, w, cx| {
+                let markers = this.format_markers.bold;
+                this.format(Some(markers), w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &FormatItalic, w, cx| {
+                let markers = this.format_markers.italic;
+                this.format(Some(markers), w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &FormatStrike, w, cx| {
+                let markers = this.format_markers.strike;
+                this.format(Some(markers), w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &FormatCode, w, cx| {
+                let markers = this.format_markers.code;
+                this.format(markers, w, cx)
+            }))
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete_forward))
             .on_action(cx.listener(Self::delete_word_backward))

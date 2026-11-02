@@ -29,7 +29,7 @@ use crate::form::{self, ButtonKind};
 use crate::inbox_view::note_block;
 use crate::page_preview::{PreviewProps, render_page};
 use crate::states;
-use crate::text_input::{TextInput, TextInputEvent, TextInputOptions};
+use crate::text_input::{FormatMarkers, TextInput, TextInputEvent, TextInputOptions};
 use crate::theme::Theme;
 use crate::time_fmt::{ago_label, to_zoned};
 
@@ -98,6 +98,10 @@ impl PagesView {
             TextInput::new(
                 TextInputOptions::new("Write in markdown")
                     .accessible_label("Page body")
+                    // Bold, italic, strikethrough, and code wrap the selection in the markers
+                    // a page is written with (not the message syntax).
+                    .formatting_shortcuts(true)
+                    .format_markers(FormatMarkers::MARKDOWN)
                     .max_lines(40)
                     .max_bytes(lazy_domain::page::BODY_MAX),
                 cx,
