@@ -672,3 +672,7 @@ Built and checked on the Coolify host with a user-local Rust 1.99.0 toolchain an
 
 - *Measured:* `lazy-client-core/tests/page_notes.rs` (13): the first open count says nothing, the same or fewer says nothing, a rise says how many are open, and nothing is said while the inbox is open. `lazy-desktop` (36): `NotifyNotes` shows one "Notes" notification ("1 note needs your attention" / "3 notes need your attention") that a newer one replaces by tag, is not forwarded to the runtime, and a click maps to `Input::OpenNoteInbox`. Core simulation (17) and clippy pass.
 - *Unverified:* the notification on a real display (macOS center, a Linux daemon, Windows), click to open there, and the delay: it can be up to 5 minutes after the note was assigned, since nothing is pushed.
+
+## Every failing test, compared with the base (D42, 2026-11-03)
+
+- *Measured:* `cargo test -p lazy-ui -p lazy-e2e --no-fail-fast` on `main` (ecc48eb, throwaway worktree) failed 188 distinct tests; on `pages` (2e47da5) 181. No test fails on `pages` that does not also fail on `main` (the list of tests failing only on `pages` is empty). The 7 that fail only on `main` are timeouts in `lazy-e2e` (`deleting_removes_a_message...`, `a_restarted_client_does_not_notify...`, `autocomplete_offers_only_people...`), which come and go under load. So every remaining failure in these two crates is pre-existing.
