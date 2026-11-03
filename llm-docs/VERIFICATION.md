@@ -676,3 +676,7 @@ Built and checked on the Coolify host with a user-local Rust 1.99.0 toolchain an
 ## Every failing test, compared with the base (D42, 2026-11-03)
 
 - *Measured:* `cargo test -p lazy-ui -p lazy-e2e --no-fail-fast` on `main` (ecc48eb, throwaway worktree) failed 188 distinct tests; on `pages` (2e47da5) 181. No test fails on `pages` that does not also fail on `main` (the list of tests failing only on `pages` is empty). The 7 that fail only on `main` are timeouts in `lazy-e2e` (`deleting_removes_a_message...`, `a_restarted_client_does_not_notify...`, `autocomplete_offers_only_people...`), which come and go under load. So every remaining failure in these two crates is pre-existing.
+
+## A real MCP client (D42, 2026-11-03)
+
+- *Observed:* the official MCP Inspector CLI (`npx @modelcontextprotocol/inspector --cli`, Streamable HTTP, bearer bot token) against the real `lazy-server` binary on a scratch database: `tools/list` returned the tools the token's scopes allow, and `tools/call create_page` made a page and returned it with `structuredContent`. This replaces the earlier "no real client" note; Claude itself as a client was not tried.
