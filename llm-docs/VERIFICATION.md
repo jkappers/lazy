@@ -662,3 +662,8 @@ Built and checked on the Coolify host with a user-local Rust 1.99.0 toolchain an
 
 - *Observed (PNGs from `scripts/screens.sh 8a-0`, three new scenes `8a-06` to `8a-08`):* the Files library lists name, size and page with Go to page, Download and Delete, and All/Pictures/Documents above it; the Activity view (dark) reads "Bob Okafor edited “Launch checklist”" with the time and an Older button; the language list opens under the format bar with the current language (Rust) highlighted, beside a preview with the colored block, its language label and Copy. No overlap or clipping at 2200x1400; the language list scrolls past Shell.
 - *Not seen:* pictures drawn in the preview (a scene needs a decoded image), and the restored-edits conflict after a restart (the earlier conflict scene shows the same state).
+
+## Durability without a clean quit, and the MCP endpoint over a real server (D42, 2026-11-03)
+
+- *Measured:* `lazy-e2e/tests/pages.rs` (10 tests) has a test where a client types into a page, waits past the 400 ms save delay, and is dropped without `stop` (no flush); a new client on the same profile opens the page and the words are there as unsaved edits. A kill inside the 400 ms window is not covered and would lose that last typing.
+- *Observed:* the real `lazy-server` binary on a scratch database, driven with `curl`: register, make an app with page scopes, join `#general` as the bot, then over `POST /v1/bot/mcp` an `initialize` (2025-06-18) answered, `create_page` made a page and `search` found it. `curl` is not an MCP client; no real client (Claude, an inspector) was tried.

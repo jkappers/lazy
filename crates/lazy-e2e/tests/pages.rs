@@ -766,3 +766,48 @@ async fn unsaved_edits_survive_a_quit_and_meet_a_page_that_changed_meanwhile_as_
     assert_eq!(theirs, "bob was here");
     alice.stop().await;
 }
+
+#[sqlx::test(migrations = "../lazy-server/migrations")]
+async fn unsaved_edits_are_on_disk_after_the_save_delay_without_a_clean_quit(pool: PgPool) {
+    let world = World::start(pool).await;
+    let dir = tempfile::tempdir().unwrap();
+    let secrets = MemoryStorage::new();
+    let profile = dir.path().join("alice");
+    let alice = Client::start("alice", &world.server.base_url, &profile, secrets.clone());
+    alice.register("alice").await;
+    let channel = alice.read(|core| core.selected_conversation().expect("a channel"));
+    alice.act(Input::CreatePage {
+        conversation: channel,
+        title: "Plan".into(),
+    });
+    alice
+        .wait_until("the new page open", |core| {
+            core.open_page()
+                .is_some_and(|open| open.load == PageLoad::Ready)
+        })
+        .await;
+    let id = alice.read(|core| core.open_page().unwrap().id);
+    alice.act(Input::EditPage {
+        title: None,
+        body: Some("typed before the process died".into()),
+    });
+    // Longer than the save delay, then the process goes with no chance to flush: the runtime is
+    // dropped, never shut down.
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    drop(alice);
+
+    let alice = Client::start("alice", &world.server.base_url, &profile, secrets);
+    alice.wait_until_ready().await;
+    alice.act(Input::OpenPage { page: id });
+    alice
+        .wait_until("the page", |core| {
+            core.open_page()
+                .is_some_and(|open| open.load == PageLoad::Ready)
+        })
+        .await;
+    assert_eq!(
+        alice.read(|core| core.open_page().unwrap().body.clone()),
+        "typed before the process died"
+    );
+    alice.stop().await;
+}
