@@ -730,6 +730,11 @@ pub enum Effect {
     /// Show a desktop notification. The platform part (`lazy-desktop`) handles it; the runtime
     /// ignores it.
     Notify(DesktopNotification),
+    /// Tell the person that notes were assigned to them (the open count rose while they were not
+    /// looking at the inbox). Clicking it opens the inbox. `count` is how many are open.
+    NotifyNotes {
+        count: u32,
+    },
     /// Withdraw the notifications of a conversation (it was read). Platform only.
     ClearNotifications {
         conversation: ConversationId,

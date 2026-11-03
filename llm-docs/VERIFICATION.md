@@ -667,3 +667,8 @@ Built and checked on the Coolify host with a user-local Rust 1.99.0 toolchain an
 
 - *Measured:* `lazy-e2e/tests/pages.rs` (10 tests) has a test where a client types into a page, waits past the 400 ms save delay, and is dropped without `stop` (no flush); a new client on the same profile opens the page and the words are there as unsaved edits. A kill inside the 400 ms window is not covered and would lose that last typing.
 - *Observed:* the real `lazy-server` binary on a scratch database, driven with `curl`: register, make an app with page scopes, join `#general` as the bot, then over `POST /v1/bot/mcp` an `initialize` (2025-06-18) answered, `create_page` made a page and `search` found it. `curl` is not an MCP client; no real client (Claude, an inspector) was tried.
+
+## Desktop notification for assigned notes (D42, task 8.5, 2026-11-03)
+
+- *Measured:* `lazy-client-core/tests/page_notes.rs` (13): the first open count says nothing, the same or fewer says nothing, a rise says how many are open, and nothing is said while the inbox is open. `lazy-desktop` (36): `NotifyNotes` shows one "Notes" notification ("1 note needs your attention" / "3 notes need your attention") that a newer one replaces by tag, is not forwarded to the runtime, and a click maps to `Input::OpenNoteInbox`. Core simulation (17) and clippy pass.
+- *Unverified:* the notification on a real display (macOS center, a Linux daemon, Windows), click to open there, and the delay: it can be up to 5 minutes after the note was assigned, since nothing is pushed.

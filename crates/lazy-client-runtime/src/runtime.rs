@@ -2430,6 +2430,7 @@ impl Inner {
             }
             // Shown by the platform part of the host; nothing to run here.
             Effect::Notify(_)
+            | Effect::NotifyNotes { .. }
             | Effect::ClearNotifications { .. }
             | Effect::RetractNotification { .. }
             | Effect::SetBadge(_) => {}

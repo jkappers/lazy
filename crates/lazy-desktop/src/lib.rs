@@ -23,7 +23,10 @@ use gpui::{AnyWindowHandle, App, AppContext as _, Entity};
 use lazy_client_core::{Effect, Input};
 use lazy_client_runtime::Runtime;
 use lazy_client_runtime::async_channel::{Receiver, Sender, unbounded};
-use lazy_domain::MessageId;
+use lazy_domain::{ConversationId, MessageId};
+
+/// The tag of the one notification about notes (a newer one replaces it).
+const NOTES_TAG: &str = "notes-inbox";
 use lazy_ui::app_model::{AppModel, EffectSink};
 
 use crate::notifier::{Activation, Notifier, Toast, badge_title, platform_notifier};
@@ -90,6 +93,21 @@ impl EffectSink for DesktopSink {
                         body: notification.body,
                         conversation: notification.conversation,
                         message: notification.message,
+                        notes: false,
+                    });
+                }
+                Effect::NotifyNotes { count } => {
+                    self.notifier.show(Toast {
+                        tag: NOTES_TAG.to_owned(),
+                        title: "Notes".to_owned(),
+                        body: if count == 1 {
+                            "1 note needs your attention".to_owned()
+                        } else {
+                            format!("{count} notes need your attention")
+                        },
+                        conversation: ConversationId::from_uuid(Default::default()),
+                        message: MessageId::from_uuid(Default::default()),
+                        notes: true,
                     });
                 }
                 Effect::ClearNotifications { conversation } => {
@@ -125,6 +143,9 @@ impl EffectSink for DesktopSink {
 
 /// What a click on a notification asks of the core.
 pub fn activation_input(activation: Activation) -> Input {
+    if activation.notes {
+        return Input::OpenNoteInbox;
+    }
     Input::NotificationActivated {
         conversation: activation.conversation,
         message: activation.message,
@@ -409,5 +430,33 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert!(!rig.fake.click("nothing-showing"));
+    }
+
+    #[test]
+    fn assigned_notes_show_one_notification_that_a_newer_one_replaces_and_a_click_opens_the_inbox()
+    {
+        let rig = rig();
+        rig.sink.execute(vec![Effect::NotifyNotes { count: 1 }]);
+        assert_eq!(
+            rig.fake.showing(NOTES_TAG).expect("showing").body,
+            "1 note needs your attention"
+        );
+        rig.sink.execute(vec![Effect::NotifyNotes { count: 3 }]);
+        let shown = rig.fake.showing(NOTES_TAG).expect("showing");
+        assert_eq!(
+            (shown.title.as_str(), shown.body.as_str()),
+            ("Notes", "3 notes need your attention")
+        );
+        assert!(shown.notes);
+        assert!(
+            rig.forwarded.0.borrow().is_empty(),
+            "the runtime is not bothered with them"
+        );
+        let click = activation_input(Activation {
+            conversation: shown.conversation,
+            message: shown.message,
+            notes: true,
+        });
+        assert!(matches!(click, Input::OpenNoteInbox));
     }
 }

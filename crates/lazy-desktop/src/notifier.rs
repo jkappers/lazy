@@ -21,6 +21,8 @@ pub struct Toast {
     /// What clicking it opens, as a permalink would.
     pub conversation: ConversationId,
     pub message: MessageId,
+    /// Opens the notes inbox instead (the ids are then not used).
+    pub notes: bool,
 }
 
 /// A notification was clicked: open this message.
@@ -28,6 +30,7 @@ pub struct Toast {
 pub struct Activation {
     pub conversation: ConversationId,
     pub message: MessageId,
+    pub notes: bool,
 }
 
 /// What a platform provides.
@@ -97,6 +100,7 @@ impl FakeNotifier {
             callback(Activation {
                 conversation: toast.conversation,
                 message: toast.message,
+                notes: toast.notes,
             });
         }
         true
@@ -262,6 +266,7 @@ pub mod freedesktop {
                                 Activation {
                                     conversation: toast.conversation,
                                     message: toast.message,
+                                    notes: toast.notes,
                                 },
                             );
                         }
@@ -414,6 +419,7 @@ mod tests {
             body: body.to_owned(),
             conversation: ConversationId::generate(),
             message: MessageId::generate(),
+            notes: false,
         }
     }
 

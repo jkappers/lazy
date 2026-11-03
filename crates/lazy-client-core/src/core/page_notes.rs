@@ -401,6 +401,18 @@ impl ClientCore {
         if let Ok(inbox) = &result
             && !done
         {
+            // A rise while the inbox is not on screen is news: someone assigned a note. The first
+            // count after sign-in has nothing to compare with and says nothing.
+            let rose = self
+                .notes
+                .counts
+                .get(&workspace)
+                .is_some_and(|before| inbox.open_count > *before);
+            if rose && self.notes.inbox.is_none() {
+                out.effects.push(Effect::NotifyNotes {
+                    count: inbox.open_count,
+                });
+            }
             self.notes.counts.insert(workspace, inbox.open_count);
             out.changes.push(Change::NoteInboxChanged);
         } else if let Ok(inbox) = &result {

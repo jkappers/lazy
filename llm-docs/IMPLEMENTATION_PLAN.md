@@ -581,13 +581,13 @@ Goal: long-form markdown documents that live in a channel, with a rich editor, a
   - [X] Server: migration 0027, a version kept before an update (at most one in 5 minutes, skipped when unchanged), 100 per page, list, get, and restore with a `pre_restore` version
   - [X] Client core, runtime, and an end-to-end test: list, preview, and restore versions
   - [X] UI: history panel grouped by day, preview, confirm restore, disabled while there are unsaved edits
-- [ ] 8.5 Notes (all but the desktop notification)
+- [X] 8.5 Notes
   - [X] Server: migration 0028, notes anchored to a quote and range, an assignee, replies, done and open again, and the inbox with its count
   - [X] Client core, runtime, and an end-to-end test: a page's notes (asked for when it opens, kept on screen while refreshed), add, answer, change, finish, remove, and the inbox with its open count
   - [X] UI: add a note from the selection (Cmd/Ctrl+Alt+M or the Add note button), highlights where a note's quote is found in the preview, a notes panel (answer, edit, finish, delete) with an open count on its button, and the inbox view with a sidebar badge, an Open/Done switch, and Go to page
   - [X] Reassign an existing note from its card
   - [X] The sidebar badge catches up with notes others assign within 5 minutes (the open count is asked for again on the clock)
-  - [ ] NOT BUILT: a desktop notification when a note is assigned (needs a pushed event, which is a protocol decision, or a notification shaped for notes; `DesktopNotification` is built around a message)
+  - [X] A desktop notification when a note is assigned: no pushed event; the 5-minute count refresh tells the person when the open count rose while the inbox is closed (`Effect::NotifyNotes`, one notification that a newer one replaces, a click opens the inbox). Not seen on a real display (manual).
 - [X] 8.6 Files
   - [X] Server: a page's files (an attachment with a page instead of a message; migration 0030), upload checked like writing the page, read by whoever can read the channel, a workspace library with name and kind filters, removal, files following a moved page, and removal with the page
   - [X] Client core, runtime, and an end-to-end test: add a file to the open page (from disk or pasted bytes, sent again with the same id after an unknown outcome), the library with name and kind search, and removal

@@ -664,3 +664,38 @@ fn the_open_count_is_asked_for_again_every_few_minutes() {
     assert_eq!(asks(&tick(&mut driver, 6)), 0);
     assert_eq!(asks(&tick(&mut driver, 10)), 1);
 }
+
+#[test]
+fn a_rise_in_the_open_count_while_the_inbox_is_closed_is_news_and_nothing_else_is() {
+    use lazy_protocol::PageNoteInbox;
+    let world = World::new();
+    let mut driver = Driver::ready(&world);
+    let workspace = world.workspace.id;
+    let loaded = |count| Input::NoteInboxLoaded {
+        workspace,
+        done: false,
+        result: Ok(PageNoteInbox {
+            notes: Vec::new(),
+            open_count: count,
+        }),
+    };
+    let notified = |out: &lazy_client_core::Output| {
+        out.effects
+            .iter()
+            .filter_map(|e| match e {
+                Effect::NotifyNotes { count } => Some(*count),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    // The first count has nothing to compare with.
+    assert!(notified(&driver.send(loaded(2))).is_empty());
+    // The same, or fewer: nothing.
+    assert!(notified(&driver.send(loaded(2))).is_empty());
+    assert!(notified(&driver.send(loaded(1))).is_empty());
+    // More: the person is told how many are open.
+    assert_eq!(notified(&driver.send(loaded(4))), [4]);
+    // While the inbox is open the person is looking at it.
+    driver.send(Input::OpenNoteInbox);
+    assert!(notified(&driver.send(loaded(6))).is_empty());
+}
