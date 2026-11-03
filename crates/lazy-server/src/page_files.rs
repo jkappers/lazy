@@ -19,6 +19,7 @@ use uuid::Uuid;
 use crate::app::AppState;
 use crate::conversations;
 use crate::error::AppError;
+use crate::logging::Describe;
 
 /// Most files the library lists.
 const LIST_LIMIT: usize = 50;
@@ -99,7 +100,7 @@ async fn note(
     }
     .await;
     if let Err(error) = result {
-        tracing::warn!(error = %crate::logging::Describe::describe(&error), "page audit entry not written");
+        tracing::warn!(error = %error.describe(), "page audit entry not written");
     }
 }
 
