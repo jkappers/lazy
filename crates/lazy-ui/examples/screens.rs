@@ -1690,6 +1690,140 @@ fn pages_scene(
                 }),
             },
         ),
+        PagesStage::Files => {
+            dispatch(
+                cx,
+                model,
+                Input::PagesLoaded {
+                    conversation,
+                    result: Ok(lazy_protocol::PageList {
+                        pages: pages.iter().map(summary).collect(),
+                    }),
+                },
+            );
+            window_shell_do(cx, win, |shell, _, cx| {
+                shell
+                    .pages_view()
+                    .update(cx, |view, cx| view.toggle_files(cx));
+            });
+            let file = |name: &str, media: &str, size: u64, page: usize, ago: i64| {
+                lazy_protocol::PageFile {
+                    attachment: lazy_protocol::Attachment {
+                        id: lazy_domain::AttachmentId::generate(),
+                        name: name.into(),
+                        media_type: media.into(),
+                        size,
+                        sha256: "00".repeat(32),
+                        width: None,
+                        height: None,
+                        has_thumbnail: false,
+                    },
+                    page_id: pages[page].id,
+                    page_title: pages[page].title.clone(),
+                    conversation_id: conversation,
+                    uploader_id: cast.bob.id,
+                    created_at: minutes(-ago),
+                }
+            };
+            dispatch(
+                cx,
+                model,
+                Input::FilesLoaded {
+                    workspace: cast.workspace,
+                    query: String::new(),
+                    kind: lazy_protocol::PageFileKind::Any,
+                    result: Ok(lazy_protocol::PageFileList {
+                        files: vec![
+                            file("launch-plan.pdf", "application/pdf", 482_113, 0, 20),
+                            file("status-page.png", "image/png", 91_204, 0, 45),
+                            file("oncall-rota.csv", "text/csv", 3_480, 1, 600),
+                        ],
+                    }),
+                },
+            );
+        }
+        PagesStage::Activity => {
+            dispatch(
+                cx,
+                model,
+                Input::PagesLoaded {
+                    conversation,
+                    result: Ok(lazy_protocol::PageList {
+                        pages: pages.iter().map(summary).collect(),
+                    }),
+                },
+            );
+            window_shell_do(cx, win, |shell, _, cx| {
+                shell
+                    .pages_view()
+                    .update(cx, |view, cx| view.toggle_audit(cx));
+            });
+            let entry = |id: i64, action, title: &str, who: &lazy_protocol::User, ago: i64| {
+                lazy_protocol::PageAuditEntry {
+                    id,
+                    page_id: lazy_domain::PageId::generate(),
+                    page_title: title.into(),
+                    actor_id: who.id,
+                    action,
+                    at: minutes(-ago),
+                }
+            };
+            use lazy_protocol::PageAuditAction as A;
+            dispatch(
+                cx,
+                model,
+                Input::PageAuditLoaded {
+                    workspace: cast.workspace,
+                    before: None,
+                    result: Ok(lazy_protocol::PageAuditList {
+                        entries: vec![
+                            entry(5, A::Updated, "Launch checklist", &cast.bob, 12),
+                            entry(4, A::FileAdded, "Launch checklist", &cast.bob, 25),
+                            entry(3, A::Moved, "On-call handbook", &cast.me, 180),
+                            entry(2, A::Trashed, "Old roadmap", &cast.me, 2_000),
+                            entry(1, A::Created, "Launch checklist", &cast.bob, 3_000),
+                        ],
+                        next: Some(1),
+                    }),
+                },
+            );
+        }
+        PagesStage::Language => {
+            dispatch(
+                cx,
+                model,
+                Input::PagesLoaded {
+                    conversation,
+                    result: Ok(lazy_protocol::PageList {
+                        pages: pages.iter().map(summary).collect(),
+                    }),
+                },
+            );
+            let open = lazy_protocol::Page {
+                body: "Run it like this:\n\n```rust\nfn main() {\n    println!(\"ship it\");\n}\n```\n".into(),
+                ..pages[0].clone()
+            };
+            dispatch(cx, model, Input::OpenPage { page: open.id });
+            dispatch(
+                cx,
+                model,
+                Input::PageLoaded {
+                    page: open.id,
+                    result: Ok(open.clone()),
+                },
+            );
+            draw(cx, win);
+            window_shell_do(cx, win, |shell, _, cx| {
+                let (_, body) = shell.pages_view().read(cx).inputs();
+                body.update(cx, |input, cx| {
+                    let at = input.text().find("println").unwrap_or(0);
+                    input.set_selection(at, at, cx);
+                });
+                shell
+                    .pages_view()
+                    .update(cx, |view, cx| view.toggle_language_menu(cx));
+            });
+        }
         PagesStage::Editing | PagesStage::Conflict => {
             dispatch(
                 cx,
@@ -1763,6 +1897,9 @@ enum PagesStage {
     List,
     Editing,
     Conflict,
+    Files,
+    Activity,
+    Language,
 }
 
 /// Opens the people directory and answers the first page.
@@ -9551,6 +9688,33 @@ fn main() {
             appearance: WindowAppearance::Light,
             build: &|model, cast, cx, rec, win| {
                 pages_scene(cx, model, cast, rec, win, PagesStage::List)
+            },
+        },
+        Scene {
+            name: "8a-06-files-library-light",
+            width: 1100.0,
+            height: 700.0,
+            appearance: WindowAppearance::Light,
+            build: &|model, cast, cx, rec, win| {
+                pages_scene(cx, model, cast, rec, win, PagesStage::Files)
+            },
+        },
+        Scene {
+            name: "8a-07-page-activity-dark",
+            width: 1100.0,
+            height: 700.0,
+            appearance: WindowAppearance::Dark,
+            build: &|model, cast, cx, rec, win| {
+                pages_scene(cx, model, cast, rec, win, PagesStage::Activity)
+            },
+        },
+        Scene {
+            name: "8a-08-code-language-light",
+            width: 1100.0,
+            height: 700.0,
+            appearance: WindowAppearance::Light,
+            build: &|model, cast, cx, rec, win| {
+                pages_scene(cx, model, cast, rec, win, PagesStage::Language)
             },
         },
         Scene {

@@ -657,3 +657,8 @@ Built and checked on the Coolify host with a user-local Rust 1.99.0 toolchain an
 - *Observed (read the PNGs from `scripts/screens.sh 8a-`):* the pages list shows the new Activity, Files and Trash buttons in the header with the search box under it; the editor shows the format bar (Bold, Italic, Strike, Code, Link, Language, File, Note) over the source with the preview beside it. Nothing overlapped at 2200x1400.
 - *Not seen:* the Files library, the Activity view, the language list, pictures in the preview, and the restored-edits conflict (no scenes exist for them). The Activity button is shown to members too (it does nothing for them).
 - *Still not done:* a desktop notification for assigned notes; IME, selection and scaling by hand; a hard-kill test of the page drafts; a real MCP client.
+
+## Page screens, second pass (D42, 2026-11-02)
+
+- *Observed (PNGs from `scripts/screens.sh 8a-0`, three new scenes `8a-06` to `8a-08`):* the Files library lists name, size and page with Go to page, Download and Delete, and All/Pictures/Documents above it; the Activity view (dark) reads "Bob Okafor edited “Launch checklist”" with the time and an Older button; the language list opens under the format bar with the current language (Rust) highlighted, beside a preview with the colored block, its language label and Copy. No overlap or clipping at 2200x1400; the language list scrolls past Shell.
+- *Not seen:* pictures drawn in the preview (a scene needs a decoded image), and the restored-edits conflict after a restart (the earlier conflict scene shows the same state).

@@ -931,7 +931,7 @@ impl PagesView {
     }
 
     /// The language button: opens the list for the code block at the caret, or says there is none.
-    fn toggle_language_menu(&mut self, cx: &mut Context<Self>) {
+    pub fn toggle_language_menu(&mut self, cx: &mut Context<Self>) {
         let (text, caret) = {
             let input = self.body_input.read(cx);
             (input.text().to_owned(), input.cursor())
@@ -1414,7 +1414,7 @@ impl PagesView {
         }
     }
 
-    fn toggle_audit(&mut self, cx: &mut Context<Self>) {
+    pub fn toggle_audit(&mut self, cx: &mut Context<Self>) {
         if self.showing_audit {
             self.leave_audit(cx);
         } else {
@@ -1429,7 +1429,7 @@ impl PagesView {
         cx.notify();
     }
 
-    fn toggle_files(&mut self, cx: &mut Context<Self>) {
+    pub fn toggle_files(&mut self, cx: &mut Context<Self>) {
         self.leave_audit(cx);
         self.showing_trash = false;
         self.confirming_file = None;
