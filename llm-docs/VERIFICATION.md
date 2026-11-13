@@ -716,3 +716,8 @@ Built and checked on the Coolify host with a user-local Rust 1.99.0 toolchain an
 - *Not run:* `scripts/test-web.sh` (no Playwright here). `flow.mjs` has a new step (a bad address is blocked by the browser, a good one on a server with no mail lists "Couldn't email" with its own link while the shared link stays) that has never run. No real SMTP server was used, so delivery, TLS to a provider, and how the message renders in a mail client are unchecked. No screenshot of the new step.
 - *Not checked:* desktop and phone clients (not changed), a long address or workspace name in the subject, spam filtering.
 
+
+## Web side rail critique fixes
+
+- *Measured (2026-11-13):* `cargo test -p lazy-web --lib`, `cargo clippy -p lazy-web -p lazy-server`, `cargo fmt --all --check`. In Chrome (devtools MCP) against the rebuilt client at 1440 and 390 wide, light: closed drawer is `visibility:hidden`, opening it focuses the open row, no touch row under 40px, no horizontal overflow; account menu focuses its first item, ArrowDown/End move, Escape returns focus to the account button; Sign out appears once (account menu); Starred always shows with a hint when empty; desktop "+" is 24px. The detector reports nothing in the rail.
+- *Unverified:* the deep-link reload fix (`base-uri 'self'` in `lazy-server/src/web.rs`). The running dev server was not restarted, so a reload of `/web/w/…/c/…` still hangs there. Restart `scripts/run-server.sh` and reload a deep link. Also unchecked: dark mode after the change, a screen reader, very long channel and workspace names, `scripts/test-web.sh` (`flow.mjs` was not run; it may click the removed footer Sign out).

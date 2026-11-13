@@ -18,7 +18,7 @@
   --warning: #7c4b14; --warning-surface: #f6ebcd; --success: #22624a; --focus: #326b58;
   --online: #2bac76; --on-danger: #ffffff;
   --t0: #b24b33; --t1: #2f7d62; --t2: #6b5bb5; --t3: #8f6414; --t4: #2f6f9f; --t5: #a34d7a; --t6: #5d7c2f; --t7: #7a5c45;
-  --radius: 8px; --radius-small: 5px;
+  --radius: 8px; --radius-small: 5px; --scrim: rgb(10 20 16 / .4);
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
@@ -30,7 +30,7 @@
     --accent-hover: #bdd4b5; --on-accent: #142b24; --mention: #355542; --mention-me: #3e5e4b;
     --mention-row: #473a25; --danger: #f2b4a8; --danger-surface: #452a29; --warning: #ecca86;
     --warning-surface: #473a25; --success: #b1dabc; --focus: #c7ddbd;
-    --on-danger: #3a1713;
+    --on-danger: #3a1713; --scrim: rgb(0 0 0 / .6);
     color-scheme: dark;
   }
 }
@@ -134,64 +134,85 @@ button.small, .dlg-buttons button:not(.primary) {
 .scrim-side { display: none; }
 .menu-toggle { display: none; }
 
-/* Sidebar */
-.sb-head { padding: calc(10px + env(safe-area-inset-top)) 10px 4px; }
+/* Sidebar. Spacing runs on a 4px step: 4 inside a group, 8 between rows' parts, 16 between sections. */
+.sr-only {
+  position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden;
+  clip-path: inset(50%); white-space: nowrap; border: 0;
+}
+.sb-head { padding: calc(12px + env(safe-area-inset-top)) 12px 4px; }
 .ws {
-  width: 100%; display: flex; align-items: center; gap: 6px; background: none; border: 0;
-  border-radius: var(--radius-small); padding: 6px 8px; font-family: "Nunito", sans-serif;
+  width: 100%; min-width: 0; min-height: 36px; display: flex; align-items: center; gap: 8px; background: none;
+  border: 0; border-radius: var(--radius-small); padding: 4px 8px; font-family: "Nunito", sans-serif;
   font-weight: 700; font-size: 18px; color: var(--sidebar-text); text-align: left;
 }
 .ws:hover { background: var(--sidebar-hover); }
-.ws-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.caret { font-size: 12px; color: var(--sidebar-muted); }
-.sb-tools { display: flex; gap: 6px; padding: 4px 10px 8px; }
+.ws-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.caret { font-size: 12px; color: var(--sidebar-muted); flex: none; }
+.sb-tools { display: flex; gap: 8px; padding: 4px 12px 16px; }
 .tool {
-  flex: 1; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-small);
-  padding: 5px 8px; text-align: left; color: var(--sidebar-muted); font-size: 13px;
+  min-width: 0; height: 32px; display: flex; align-items: center; gap: 8px; background: var(--surface);
+  border: 1px solid var(--border); border-radius: var(--radius-small); padding: 0 8px; text-align: left;
+  color: var(--sidebar-muted); font-size: 13px; white-space: nowrap;
 }
+.tool:first-child { flex: 1; }
+.tool:last-child { width: 32px; justify-content: center; padding: 0; flex: none; }
 .tool:hover { border-color: var(--border-strong); color: var(--sidebar-text); }
-.sb-scroll { flex: 1; overflow-y: auto; padding: 4px 6px 12px; }
-.sb-section { margin-top: 10px; }
-.sb-title {
-  display: flex; align-items: center; justify-content: space-between; padding: 2px 8px;
-  color: var(--sidebar-muted); font-size: 13px; font-weight: 600;
+.tool-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.kbd {
+  flex: none; font: inherit; font-size: 11px; line-height: 16px; padding: 0 5px; border: 1px solid var(--border);
+  border-radius: 4px; color: var(--sidebar-muted);
 }
-.sb-title .add { font-size: 15px; padding: 2px 6px; }
-.sb-section ul { list-style: none; margin: 2px 0 0; padding: 0; }
+.sb-scroll { flex: 1; overflow-y: auto; padding: 0 8px 16px; scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; }
+.sb-section + .sb-section { margin-top: 16px; }
+.sb-title {
+  display: flex; align-items: center; justify-content: space-between; min-height: 24px; padding: 0 8px; margin-bottom: 4px;
+  color: var(--sidebar-muted);
+}
+.sb-title h2 { margin: 0; font-family: "DM Sans", system-ui, sans-serif; font-size: 13px; font-weight: 600; line-height: 1.4; }
+.sb-title .add { width: 24px; height: 24px; display: grid; place-items: center; padding: 0; font-size: 15px; }
+.sb-section ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 1px; }
+.sb-empty { padding: 4px 8px; color: var(--sidebar-muted); font-size: 13px; line-height: 1.4; text-wrap: pretty; }
 .conv {
-  width: 100%; display: flex; align-items: center; gap: 8px; background: none; border: 0;
-  border-radius: var(--radius-small); padding: 5px 8px; color: var(--sidebar-muted); text-align: left;
+  width: 100%; min-width: 0; min-height: 32px; display: flex; align-items: center; gap: 8px; background: none; border: 0;
+  border-radius: var(--radius-small); padding: 4px 8px; color: var(--sidebar-muted); text-align: left;
   font-size: 15px;
 }
-.conv:hover { background: var(--sidebar-hover); }
-.conv.active { background: var(--sidebar-selected); color: var(--sidebar-text); font-weight: 600; }
+/* Hover is lighter than the open row, so a hovered row never looks selected. */
+.conv:hover { background: color-mix(in srgb, var(--sidebar-hover) 55%, transparent); color: var(--sidebar-text); }
+.conv.active, .conv.active:hover { background: var(--accent); color: var(--on-accent); font-weight: 600; }
 .conv.unread { color: var(--sidebar-text); font-weight: 700; }
 .conv.archived { opacity: .6; }
-.conv-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.glyph { width: 20px; text-align: center; flex: none; opacity: .8; }
+.conv-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.glyph { width: 20px; text-align: center; flex: none; }
 .glyph.group {
   font-size: 11px; font-weight: 700; border: 1.5px solid currentColor; border-radius: 5px;
   width: 20px; height: 20px; line-height: 17px;
 }
 .face { position: relative; width: 20px; height: 20px; flex: none; }
-.face .dot { position: absolute; right: -3px; bottom: -3px; border: 2px solid var(--sidebar); }
+.face .dot { position: absolute; right: -5px; bottom: -5px; width: 9px; height: 9px; border: 2px solid var(--sidebar); }
+.face .dot.offline { background: var(--sidebar); border: 1.5px solid var(--border-strong); }
+.conv.active .face .dot { border-color: var(--accent); }
+.conv.active .face .dot.offline { background: var(--accent); border-color: var(--on-accent); }
 .badge {
-  background: var(--danger); color: var(--on-danger); border-radius: 9px; padding: 0 6px; font-size: 12px;
+  flex: none; background: var(--danger); color: var(--on-danger); border-radius: 9px; padding: 0 6px; font-size: 12px;
   font-weight: 700; line-height: 18px; min-width: 18px; text-align: center;
 }
-.live-mark { font-size: 11px; font-weight: 700; color: var(--success); border: 1px solid currentColor; border-radius: 4px; padding: 0 4px; }
+.live-mark { flex: none; font-size: 11px; font-weight: 700; color: var(--success); border: 1px solid currentColor; border-radius: 4px; padding: 0 4px; }
+.conv.active .live-mark { color: var(--on-accent); }
 .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; flex: none; }
 .dot.online { background: var(--online); }
 .dot.offline { border: 2px solid var(--border-strong); background: transparent; }
 .dot.unread { background: var(--accent); width: 8px; height: 8px; }
+.unread-mark { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--sidebar-text); }
+.conv.active .unread-mark { background: var(--on-accent); }
 .sb-me {
-  display: flex; align-items: center; gap: 8px; padding: 10px 12px max(10px, env(safe-area-inset-bottom));
+  display: flex; align-items: center; gap: 8px; padding: 8px 8px max(12px, env(safe-area-inset-bottom));
   border-top: 1px solid var(--border); font-size: 14px;
 }
-.me-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; text-align: left; }
+.me-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; text-align: left; }
 .sb-me .me {
-  flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; background: none; border: 0;
-  border-radius: var(--radius-small); padding: 4px 6px; margin: -4px 0 -4px -6px; color: var(--sidebar-text);
+  flex: 1; min-width: 0; min-height: 40px; display: flex; align-items: center; gap: 8px; background: none; border: 0;
+  border-radius: var(--radius-small); padding: 4px 8px; color: var(--sidebar-text);
 }
 .sb-me .me:hover { background: var(--sidebar-hover); }
 .sb-me .caret { color: var(--sidebar-muted); }
@@ -435,6 +456,11 @@ mark { background: var(--highlight); color: inherit; border-radius: 3px; padding
   text-align: left; padding: 7px 10px; border-radius: var(--radius-small);
 }
 .menu button:hover { background: var(--hover); }
+.menu { max-width: min(320px, calc(100vw - 16px)); }
+.menu button { min-width: 0; }
+.menu button > span:first-child, .menu-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.menu-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.menu-who .muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .menu button.active { font-weight: 700; }
 .menu hr { border: 0; border-top: 1px solid var(--border); margin: 4px 0; }
 .picker {
@@ -455,10 +481,11 @@ mark { background: var(--highlight); color: inherit; border-radius: 3px; padding
   .sidebar {
     position: fixed; z-index: 15; inset: 0 auto auto 0; height: var(--viewport-height, 100dvh);
     width: min(300px, 85vw); padding-left: env(safe-area-inset-left); transform: translateX(-100%);
-    transition: transform .2s ease;
+    visibility: hidden; transition: transform .2s ease, visibility 0s .2s;
   }
-  .shell.sidebar-open .sidebar { transform: none; }
-  .shell.sidebar-open .scrim-side { display: block; position: fixed; inset: 0; z-index: 14; background: rgb(10 20 16 / .4); }
+  /* A closed drawer is out of the tab order and the accessibility tree once it has slid away. */
+  .shell.sidebar-open .sidebar { transform: none; visibility: visible; transition: transform .2s ease, visibility 0s; }
+  .shell.sidebar-open .scrim-side { display: block; position: fixed; inset: 0; z-index: 14; background: var(--scrim); border: 0; padding: 0; }
   .thread {
     position: fixed; inset: 0 0 auto 0; height: var(--viewport-height, 100dvh); z-index: 12; border-left: 0;
     padding-left: env(safe-area-inset-left); padding-right: env(safe-area-inset-right);
@@ -486,7 +513,11 @@ mark { background: var(--highlight); color: inherit; border-radius: 3px; padding
   .primary:active:not(:disabled) { background-color: var(--accent-hover); }
   /* Under 16px iOS zooms the page on focus. The sign-in inputs set their own size, so name them. */
   input, textarea, .signin input, .stack input:not([type=checkbox]) { font-size: 16px; }
-  .icon, .conv, .tool, .menu button, .msg-actions button, .send { min-height: 40px; }
+  .icon, .conv, .tool, .menu button, .msg-actions button, .send, .sb-me .me, .ws { min-height: 40px; }
+  .tool:last-child { width: 40px; }
+  .kbd { display: none; }
+  .conv.active:active:not(:disabled) { background-color: var(--accent-hover); }
+  .sb-title .add { width: 40px; height: 40px; }
   .reaction { min-height: 32px; }
   /* A tapped message's actions go under it: over it they would cover its text and its neighbor. */
   .msg.picked { display: grid; grid-template-columns: 36px minmax(0, 1fr); gap: 4px 10px; }
@@ -495,7 +526,7 @@ mark { background: var(--highlight); color: inherit; border-radius: 3px; padding
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .sidebar { transition: none; }
+  .sidebar, .shell.sidebar-open .sidebar { transition: none; }
   .r.flash .msg { animation: none; background: var(--highlight); }
 }
 

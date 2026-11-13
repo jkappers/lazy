@@ -98,6 +98,9 @@ pub(crate) struct App {
     replace_url: Cell<bool>,
     /// The open thread added a history entry, so Back (or the phone shell's back) can close it.
     thread_pushed: Cell<bool>,
+    /// A selector to focus once the next drawing is done (a menu or the drawer closed: focus goes
+    /// back to what opened it, which the redraw replaced).
+    focus_after: Cell<Option<&'static str>>,
     /// The address has been brought in line with the page at least once.
     url_synced: Cell<bool>,
     /// Which composer the file chooser is for.
@@ -180,6 +183,7 @@ pub(crate) fn start() {
         pending_route: Cell::new(None),
         replace_url: Cell::new(false),
         thread_pushed: Cell::new(false),
+        focus_after: Cell::new(None),
         url_synced: Cell::new(false),
         attach_target: Cell::new(None),
         picker_anchor: RefCell::new(None),
@@ -761,6 +765,15 @@ impl App {
         let ui = self.ui.borrow();
         self.patch("sidebar", view::sidebar::sidebar(&core, &ui));
         set_class(&by_id("shell"), "sidebar-open", ui.sidebar_open);
+        if let Some(selector) = self.focus_after.take()
+            && let Some(element) = document()
+                .query_selector(selector)
+                .ok()
+                .flatten()
+                .and_then(|e| e.dyn_into::<HtmlElement>().ok())
+        {
+            let _ = element.focus();
+        }
         let selected = core.selected_conversation();
 
         // The composer follows the conversation.
@@ -1103,6 +1116,11 @@ impl App {
                         let shown = self.page.borrow().regions.get("popover-menu").cloned();
                         if shown.as_deref() != Some(&format!("{key}{html}")) || was_picker {
                             popover.set_inner_html(&html);
+                            let first = popover
+                                .query_selector(".menu button")
+                                .ok()
+                                .flatten()
+                                .and_then(|e| e.dyn_into::<HtmlElement>().ok());
                             let anchor = match ui.menu {
                                 Some(Menu::Workspace) => {
                                     document().query_selector(".sb-head .ws").ok().flatten()
@@ -1121,6 +1139,9 @@ impl App {
                                 200
                             };
                             place_popover(popover, anchor.as_ref(), 260, height);
+                            if let Some(first) = first {
+                                let _ = first.focus();
+                            }
                             self.page
                                 .borrow_mut()
                                 .regions
@@ -1325,11 +1346,18 @@ impl App {
     fn close_popover(self: &Rc<Self>) {
         let mut ui = self.ui.borrow_mut();
         let open = ui.picker.is_some() || ui.menu.is_some();
+        let back = match ui.menu {
+            Some(Menu::Workspace) => Some(".sb-head .ws"),
+            Some(Menu::Account) => Some(".sb-me .me"),
+            Some(Menu::Conversation(_)) => Some("[data-action=\"conversation-menu\"]"),
+            None => None,
+        };
         ui.picker = None;
         ui.picker_query.clear();
         ui.menu = None;
         drop(ui);
         if open {
+            self.focus_after.set(back);
             self.request_frame();
         }
     }
@@ -1596,6 +1624,11 @@ impl App {
             "toggle-sidebar" => {
                 let open = !self.ui.borrow().sidebar_open;
                 self.ui.borrow_mut().sidebar_open = open;
+                self.focus_after.set(Some(if open {
+                    ".sidebar .conv.active, .sidebar .conv"
+                } else {
+                    ".menu-toggle"
+                }));
                 self.request_frame();
             }
             "load-older" => {
@@ -2191,9 +2224,42 @@ impl App {
             });
             return true;
         }
+        if self.ui.borrow().menu.is_some()
+            && matches!(key.as_str(), "ArrowDown" | "ArrowUp" | "Home" | "End")
+            && let Ok(items) = document().query_selector_all(".popover .menu button")
+        {
+            let count = items.length();
+            let focused = document().active_element();
+            let current = (0..count).find(|i| {
+                items
+                    .item(*i)
+                    .and_then(|n| n.dyn_into::<Element>().ok())
+                    .is_some_and(|e| Some(e) == focused)
+            });
+            let next = match (key.as_str(), current) {
+                ("Home", _) | ("ArrowDown", None) => 0,
+                ("End", _) | ("ArrowUp", None) => count.saturating_sub(1),
+                ("ArrowDown", Some(i)) => (i + 1) % count.max(1),
+                (_, Some(i)) => (i + count.max(1) - 1) % count.max(1),
+                _ => 0,
+            };
+            if let Some(button) = items
+                .item(next)
+                .and_then(|n| n.dyn_into::<HtmlElement>().ok())
+            {
+                let _ = button.focus();
+            }
+            return true;
+        }
         if key == "Escape" {
             if self.ui.borrow().picker.is_some() || self.ui.borrow().menu.is_some() {
                 self.close_popover();
+                return true;
+            }
+            if self.ui.borrow().sidebar_open && self.ui.borrow().dialog.is_none() {
+                self.ui.borrow_mut().sidebar_open = false;
+                self.focus_after.set(Some(".menu-toggle"));
+                self.request_frame();
                 return true;
             }
             if self.ui.borrow().dialog.is_some() {
@@ -2264,7 +2330,7 @@ impl App {
 /// The page's frame, drawn once after sign-in. The composers and fields in it keep what is typed.
 const SHELL: &str = r#"<div class="shell" id="shell">
 <nav class="sidebar" id="sidebar" aria-label="Conversations"></nav>
-<div class="scrim-side" data-action="toggle-sidebar"></div>
+<button type="button" class="scrim-side" data-action="toggle-sidebar" aria-label="Close conversations" tabindex="-1"></button>
 <main class="main" id="main">
   <header class="header" id="header"></header>
   <div id="banner" class="banner"></div>

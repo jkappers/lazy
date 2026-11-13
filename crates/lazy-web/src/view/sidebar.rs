@@ -28,23 +28,22 @@ pub(crate) fn sidebar(core: &ClientCore, ui: &Ui) -> String {
     );
     push!(
         out,
-        "<div class=\"sb-tools\"><button type=\"button\" class=\"tool\" data-action=\"open-switcher\" title=\"Jump to (Ctrl+K)\">{} Jump to…</button><button type=\"button\" class=\"tool\" data-action=\"open-search\" title=\"Search messages\">{} Search</button></div>",
+        "<div class=\"sb-tools\"><button type=\"button\" class=\"tool\" data-action=\"open-switcher\" title=\"Jump to (Ctrl+K)\">{} <span class=\"tool-label\">Jump to…</span><kbd class=\"kbd\" aria-hidden=\"true\">Ctrl K</kbd></button><button type=\"button\" class=\"tool\" data-action=\"open-search\" title=\"Search messages\" aria-label=\"Search messages\">{}</button></div>",
         icon("jump"),
         icon("search")
     );
     out.push_str("<div class=\"sb-scroll\">");
     let sidebar = core.sidebar();
     let selected = core.selected_conversation();
-    if !sidebar.favorites.is_empty() {
-        section(
-            &mut out,
-            core,
-            "Favorites",
-            &sidebar.favorites,
-            selected,
-            None,
-        );
-    }
+    section(
+        &mut out,
+        core,
+        "Starred",
+        &sidebar.favorites,
+        selected,
+        None,
+        "Star a conversation to keep it here.",
+    );
     section(
         &mut out,
         core,
@@ -52,6 +51,7 @@ pub(crate) fn sidebar(core: &ClientCore, ui: &Ui) -> String {
         &sidebar.channels,
         selected,
         Some(("browse", "Browse or create channels")),
+        "No channels yet. Browse to join one.",
     );
     section(
         &mut out,
@@ -60,12 +60,13 @@ pub(crate) fn sidebar(core: &ClientCore, ui: &Ui) -> String {
         &sidebar.direct_and_group,
         selected,
         Some(("new-message", "New message")),
+        "No messages yet. Start one.",
     );
     out.push_str("</div>");
     if let Some(me) = core.me() {
         push!(
             out,
-            "<div class=\"sb-me\"><button type=\"button\" class=\"me\" data-action=\"account-menu\" aria-haspopup=\"menu\" aria-expanded=\"{}\" title=\"Your profile, password, and signing out\">{}<span class=\"me-name\">{}</span><span class=\"caret\">{}</span></button><button type=\"button\" class=\"link\" data-action=\"sign-out\">Sign out</button></div>",
+            "<div class=\"sb-me\"><button type=\"button\" class=\"me\" data-action=\"account-menu\" aria-haspopup=\"menu\" aria-expanded=\"{}\" title=\"Your profile, password, and signing out\">{}<span class=\"me-name\">{}</span><span class=\"caret\">{}</span></button></div>",
             ui.menu == Some(Menu::Account),
             avatar(core, me.id, "small"),
             esc(me.display_name.as_str()),
@@ -82,10 +83,11 @@ fn section(
     ids: &[ConversationId],
     selected: Option<ConversationId>,
     add: Option<(&str, &str)>,
+    empty: &str,
 ) {
     push!(
         out,
-        "<div class=\"sb-section\"><div class=\"sb-title\"><span>{}</span>",
+        "<section class=\"sb-section\" aria-label=\"{0}\"><div class=\"sb-title\"><h2>{0}</h2>",
         esc(title)
     );
     if let Some((action, label)) = add {
@@ -100,7 +102,10 @@ fn section(
     for id in ids {
         item(out, core, *id, selected == Some(*id));
     }
-    out.push_str("</ul></div>");
+    if ids.is_empty() {
+        push!(out, "<li class=\"sb-empty\">{}</li>", esc(empty));
+    }
+    out.push_str("</ul></section>");
 }
 
 fn item(out: &mut String, core: &ClientCore, id: ConversationId, active: bool) {
@@ -138,16 +143,16 @@ fn item(out: &mut String, core: &ClientCore, id: ConversationId, active: bool) {
             }
         }
         ConversationKind::Group => format!(
-            "<span class=\"glyph group\">{}</span>",
+            "<span class=\"glyph group\" aria-hidden=\"true\">{}</span>",
             conversation.participants.len().saturating_sub(1)
         ),
     };
+    let classes = classes.join(" ");
+    let current = if active { " aria-current=\"page\"" } else { "" };
+    let title = esc(&title);
     push!(
         out,
-        "<li><button type=\"button\" class=\"{}\" data-action=\"select\" data-conv=\"{id}\"{}>{icon}<span class=\"conv-name\">{}</span>",
-        classes.join(" "),
-        if active { " aria-current=\"page\"" } else { "" },
-        esc(&title)
+        "<li><button type=\"button\" class=\"{classes}\" data-action=\"select\" data-conv=\"{id}\" title=\"{title}\"{current}>{icon}<span class=\"conv-name\">{title}</span>"
     );
     if conversation.drop_in.is_some() {
         out.push_str("<span class=\"live-mark\" title=\"A drop-in is going on\">Live</span>");
@@ -159,10 +164,16 @@ fn item(out: &mut String, core: &ClientCore, id: ConversationId, active: bool) {
             count(mentions)
         );
     }
+    if unread && mentions == 0 {
+        out.push_str("<span class=\"unread-mark\" aria-hidden=\"true\"></span>");
+    }
+    if unread {
+        out.push_str("<span class=\"sr-only\">, unread</span>");
+    }
     out.push_str("</button></li>");
 }
 
-/// The workspace menu: the other workspaces, and signing out.
+/// The workspace menu: the other workspaces.
 pub(crate) fn workspace_menu(core: &ClientCore) -> String {
     let mut out = String::from("<div class=\"menu\" role=\"menu\">");
     for item in core.workspace_rail() {
@@ -171,7 +182,7 @@ pub(crate) fn workspace_menu(core: &ClientCore) -> String {
             "<button type=\"button\" role=\"menuitem\" class=\"{}\" data-action=\"switch-workspace\" data-id=\"{}\">{}{}</button>",
             if item.active { "active" } else { "" },
             item.id,
-            esc(&item.name),
+            format!("<span class=\"menu-text\">{}</span>", esc(&item.name)),
             if item.attention > 0 {
                 format!("<span class=\"badge\">{}</span>", count(item.attention))
             } else if item.unread {
@@ -181,7 +192,7 @@ pub(crate) fn workspace_menu(core: &ClientCore) -> String {
             }
         );
     }
-    out.push_str("<hr><button type=\"button\" role=\"menuitem\" data-action=\"sign-out\">Sign out</button></div>");
+    out.push_str("</div>");
     out
 }
 
@@ -215,11 +226,7 @@ pub(crate) fn conversation_menu(core: &ClientCore, id: ConversationId) -> String
     push!(
         out,
         "<button type=\"button\" role=\"menuitem\" data-action=\"favorite\" data-conv=\"{id}\">{}</button>",
-        if favorite {
-            "Remove from favorites"
-        } else {
-            "Add to favorites"
-        }
+        if favorite { "Unstar" } else { "Star" }
     );
     if core.can_edit_details(id) {
         push!(
@@ -261,12 +268,12 @@ mod tests {
         assert!(html.contains(">general</span>"), "{html}");
         assert!(html.contains(">Bo</span>"), "{html}");
         assert!(html.contains("Ada Lovelace"));
-        assert!(html.contains("data-action=\"sign-out\""));
         assert!(
             html.contains("data-action=\"account-menu\""),
             "the name opens a menu"
         );
         let menu = account_menu(&w.core);
+        assert!(menu.contains("data-action=\"sign-out\""));
         assert!(
             menu.contains(&format!("@{}", w.me.username.as_str())),
             "{menu}"

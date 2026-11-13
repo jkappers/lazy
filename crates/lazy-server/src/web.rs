@@ -46,7 +46,7 @@ const COOKIE_MAX_AGE_SECS: u64 = 30 * 24 * 60 * 60;
 /// `wasm-unsafe-eval` to be compiled; nothing else is evaluated.
 const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; \
      style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; \
-     manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+     manifest-src 'self'; base-uri 'self'; form-action 'none'; frame-ancestors 'none'";
 
 /// The session token in the request's cookie, if it has one.
 pub(crate) fn session_cookie(headers: &HeaderMap) -> Option<&str> {

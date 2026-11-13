@@ -256,11 +256,7 @@ pub(crate) fn header(core: &ClientCore, id: ConversationId) -> String {
         out,
         "<button type=\"button\" class=\"icon star{}\" data-action=\"favorite\" data-conv=\"{id}\" aria-pressed=\"{favorite}\" title=\"{}\">{}</button>",
         if favorite { " on" } else { "" },
-        if favorite {
-            "Remove from favorites"
-        } else {
-            "Add to favorites"
-        },
+        if favorite { "Unstar" } else { "Star" },
         if favorite {
             icons::icon("star-filled")
         } else {
