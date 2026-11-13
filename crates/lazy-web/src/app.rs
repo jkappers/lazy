@@ -682,7 +682,8 @@ impl App {
             }
             Screen::Shell => SHELL
                 .replace("{attach}", view::icons::icon("attach"))
-                .replace("{smile}", view::icons::icon("smile")),
+                .replace("{smile}", view::icons::icon("smile"))
+                .replace("{jump}", view::jump_key_plain()),
         };
         root.set_inner_html(&html);
         *page = Page {
@@ -2349,7 +2350,7 @@ const SHELL: &str = r#"<div class="shell" id="shell">
           <button type="button" class="primary send" data-action="send">Send</button>
         </div>
       </div>
-      <div class="hint">Enter to send · Shift+Enter for a new line · **bold** _italic_ `code` · Ctrl+K to jump</div>
+      <div class="hint">Enter to send · Shift+Enter for a new line · **bold** _italic_ `code` · {jump} to jump</div>
     </div>
   </div>
 </main>

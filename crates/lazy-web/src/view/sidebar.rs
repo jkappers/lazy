@@ -28,8 +28,10 @@ pub(crate) fn sidebar(core: &ClientCore, ui: &Ui) -> String {
     );
     push!(
         out,
-        "<div class=\"sb-tools\"><button type=\"button\" class=\"tool\" data-action=\"open-switcher\" title=\"Jump to (Ctrl+K)\">{} <span class=\"tool-label\">Jump to…</span><kbd class=\"kbd\" aria-hidden=\"true\">Ctrl K</kbd></button><button type=\"button\" class=\"tool\" data-action=\"open-search\" title=\"Search messages\" aria-label=\"Search messages\">{}</button></div>",
+        "<div class=\"sb-tools\"><button type=\"button\" class=\"tool\" data-action=\"open-switcher\" title=\"Jump to ({})\">{} <span class=\"tool-label\">Jump to…</span><kbd class=\"kbd\" aria-hidden=\"true\">{}</kbd></button><button type=\"button\" class=\"tool\" data-action=\"open-search\" title=\"Search messages\" aria-label=\"Search messages\">{}</button></div>",
+        super::jump_key_plain(),
         icon("jump"),
+        super::jump_key_kbd(),
         icon("search")
     );
     out.push_str("<div class=\"sb-scroll\">");

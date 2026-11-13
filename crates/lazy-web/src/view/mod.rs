@@ -22,6 +22,48 @@ use lazy_protocol::api::paths;
 
 use html::{esc, initials, push, tint};
 
+/// True on Apple platforms, where the command key is Cmd, not Ctrl. Native builds (the unit
+/// tests) report `false`.
+fn is_apple_platform() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let Some(navigator) = web_sys::window().map(|w| w.navigator()) else {
+            return false;
+        };
+        let platform = navigator.platform().unwrap_or_default();
+        let platform = if platform.is_empty() {
+            navigator.user_agent().unwrap_or_default()
+        } else {
+            platform
+        };
+        ["Mac", "iPhone", "iPad"]
+            .iter()
+            .any(|n| platform.contains(n))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        false
+    }
+}
+
+/// The Jump to shortcut for running text and tooltips: `⌘K` or `Ctrl+K`.
+pub(crate) fn jump_key_plain() -> &'static str {
+    if is_apple_platform() {
+        "⌘K"
+    } else {
+        "Ctrl+K"
+    }
+}
+
+/// The Jump to shortcut for the keycap in the sidebar: `⌘K` or `Ctrl K`.
+pub(crate) fn jump_key_kbd() -> &'static str {
+    if is_apple_platform() {
+        "⌘K"
+    } else {
+        "Ctrl K"
+    }
+}
+
 /// A dialog over the page.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Dialog {
