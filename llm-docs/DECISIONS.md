@@ -1014,3 +1014,20 @@ Goal: iOS and Android clients that advance with the web client, so a feature add
 - *App Store review.* Apple may reject an app that is mostly a website. Native push and sharing help, but approval is not assured; check the current rules before investing in the iOS shell.
 - *Storage.* The journal of unsent messages is in `localStorage`; test whether the system can clear it in a web view, and suspend and resume.
 - *Drop-ins.* The web client has none, and "join from the Lazy app" means nothing on a phone. They would be a native screen on the all-Rust media crates (D39), and are later work.
+
+## D50. Limits on the routes before sign-in
+
+Found when someone typed a wrong invitation code and noticed nothing slowed them down: `POST /v1/login`, `/v1/register`, their `/web` forms, and `POST /v1/invitations/preview` were all unlimited (the notes on invitation codes say "nothing on the server is rate-limited").
+
+**What is and is not guessable.** An invitation is 100 random bits, so guessing one is out of reach at any speed. A password is not: a known username could be tried as fast as the server hashes, each try costing an Argon2 run (so also a cheap way to use up the machine). Registration's "that username is taken" confirms a name exists. The setup code is chosen by the operator, and only its length was checked, so `aaaaaaaaaaaaaaaaaaaa` was accepted.
+
+**The decision.** In-memory token buckets (`crates/lazy-server/src/throttle.rs`), per process like the webhook limiter, so one replica only:
+- Sign-in: 10 attempts per address (then one per 6 s) and 5 per username, case-folded (then one per 30 s). The username limit is what stops a guesser who spreads tries over many addresses. A sign-in that succeeds gives its tokens back, so people who know their password are not slowed by anyone's typos. Both limits are checked before the password is hashed; a refusal by username does not use the address's tokens.
+- Registration: 20 per address, then one per 15 s (an office signing up at once). Code checks: 30 per address, then one per 2 s.
+- An IPv6 address is counted as its /64; an IPv4-mapped address as the IPv4 it wraps. A limiter keeps at most 20,000 buckets, so rotating names or addresses cannot grow memory.
+- A refusal is `rate_limited` (429) with `Retry-After` in whole seconds and the message "Too many tries. Try again in N seconds." The clients show the server's message for sign-in and register, and a fixed line for a code check (`PreviewFailure::TooMany`, `InvitationCheck::TooMany`). The wire format is unchanged: `rate_limited` already existed.
+- Where an address comes from: the connection's, unless `LAZY_TRUSTED_PROXY=true`, when it is the *last* entry in `X-Forwarded-For` (the one the proxy added; earlier entries are the client's claim). Behind a proxy without the setting everyone shares one allowance; with the setting and no proxy a client can claim any address. The Coolify file sets it; the plain Compose file does not.
+- The setup code must use at least 8 different characters (a random 20-character code uses 14 or more). The earlier note that the minimum is 16 characters was out of date: it is 20.
+- The server binary runs with the limits on. `IntegrationOptions::default()` has them off so tests and embedders are not slowed; `tests/throttle.rs` turns them on.
+
+**Not done.** Usernames can still be found through registration's "taken" (the per-address registration limit slows that but does not stop it). Limits do not hold across several server processes. No lockout notice goes to the account's owner, and sessions are not listed.

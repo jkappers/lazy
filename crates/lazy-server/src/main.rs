@@ -160,6 +160,12 @@ struct ServeArgs {
     /// to other users of the machine.
     #[arg(long, env = "LAZY_SETUP_CODE", hide_env_values = true)]
     setup_code: Option<String>,
+    /// The server sits behind a reverse proxy it trusts (Traefik, Caddy, nginx): a request's
+    /// address, for the limits on signing in, is the last one in `X-Forwarded-For`. Leave it off
+    /// when clients connect directly, where that header is whatever the client sends. Behind a
+    /// proxy without it, everyone counts as one address and shares one allowance.
+    #[arg(long, env = "LAZY_TRUSTED_PROXY", default_value_t = false, action = clap::ArgAction::Set)]
+    trusted_proxy: bool,
     #[command(flatten)]
     keys: KeyArgs,
     /// The call server's signaling address as clients reach it (`wss://rtc.example.com`), for
@@ -256,6 +262,7 @@ async fn serve(args: ServeArgs) -> Result<(), lazy_server::AppError> {
     config.max_attachment_bytes = args.max_attachment_bytes;
     config.credential_keys = args.keys.keys()?;
     config.run_jobs = args.run_jobs;
+    config.trusted_proxy = args.trusted_proxy;
     config.drop_ins = match (
         args.rtc_url.as_deref().filter(|u| !u.trim().is_empty()),
         args.rtc_secret.as_deref().filter(|s| !s.is_empty()),

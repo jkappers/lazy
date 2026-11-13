@@ -169,20 +169,23 @@ fn require_web_client(headers: &HeaderMap) -> Result<(), AppError> {
 
 pub(crate) async fn login(
     State(state): State<AppState>,
+    crate::throttle::ClientAddr(address): crate::throttle::ClientAddr,
     headers: HeaderMap,
     crate::http::ApiJson(request): crate::http::ApiJson<LoginRequest>,
-) -> Result<Response, AppError> {
+) -> Result<Response, crate::throttle::Gated> {
     require_web_client(&headers)?;
-    let session = accounts::login(&state, request).await?;
+    let session = crate::throttle::limited_login(&state, address, request).await?;
     Ok(signed_in(&headers, session))
 }
 
 pub(crate) async fn register(
     State(state): State<AppState>,
+    crate::throttle::ClientAddr(address): crate::throttle::ClientAddr,
     headers: HeaderMap,
     crate::http::ApiJson(request): crate::http::ApiJson<RegisterRequest>,
-) -> Result<Response, AppError> {
+) -> Result<Response, crate::throttle::Gated> {
     require_web_client(&headers)?;
+    state.integrations.throttle.register_attempt(address)?;
     let session = accounts::register(&state, request).await?;
     Ok(signed_in(&headers, session))
 }

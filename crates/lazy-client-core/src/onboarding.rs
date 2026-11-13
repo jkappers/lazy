@@ -25,6 +25,8 @@ pub enum InvitationCheck {
     Invalid,
     /// The server takes no new accounts.
     Closed,
+    /// Too many codes were checked from here; try again in a moment.
+    TooMany,
     /// The server is older than this check and cannot say; the code is checked when the account is
     /// created.
     Unchecked,
@@ -45,6 +47,7 @@ impl fmt::Debug for InvitationCheck {
                 .finish_non_exhaustive(),
             Self::Invalid => f.write_str("Invalid"),
             Self::Closed => f.write_str("Closed"),
+            Self::TooMany => f.write_str("TooMany"),
             Self::Unchecked => f.write_str("Unchecked"),
             Self::Failed(_) => f.write_str("Failed(..)"),
         }
@@ -58,6 +61,8 @@ pub enum PreviewFailure {
     Invalid,
     /// `forbidden`: the server takes no new accounts.
     Closed,
+    /// `rate_limited`: too many checks from this address.
+    TooMany,
     /// There is no such route: an older server.
     Unsupported,
     /// Nothing usable answered; why, in fixed words.
@@ -69,6 +74,7 @@ impl fmt::Debug for PreviewFailure {
         match self {
             Self::Invalid => f.write_str("Invalid"),
             Self::Closed => f.write_str("Closed"),
+            Self::TooMany => f.write_str("TooMany"),
             Self::Unsupported => f.write_str("Unsupported"),
             Self::Failed(_) => f.write_str("Failed(..)"),
         }

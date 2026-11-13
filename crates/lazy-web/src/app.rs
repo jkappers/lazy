@@ -513,16 +513,47 @@ impl App {
         if matches!(
             screen,
             Screen::SignIn { .. } | Screen::NoWorkspace | Screen::Setup(..)
-        ) && let Some(field) = document()
-            .query_selector(".signin input:not([readonly])")
-            .ok()
-            .flatten()
-            .and_then(|e| e.dyn_into::<HtmlElement>().ok())
-        {
-            let _ = field.focus();
+        ) {
+            self.settle_auth_focus();
         }
         if screen == Screen::Shell {
             listen_scrolling();
+        }
+    }
+
+    /// After a sign-in card is drawn: refill what was typed before a path change, then put focus
+    /// on the path button that was pressed, or else on the first field.
+    fn settle_auth_focus(&self) {
+        let (draft, pressed) = {
+            let mut ui = self.ui.borrow_mut();
+            (std::mem::take(&mut ui.draft), ui.focus_path.take())
+        };
+        for (name, value) in draft {
+            if let Some(field) = document()
+                .query_selector(&format!(".signin input[name={name}]"))
+                .ok()
+                .flatten()
+                .and_then(|e| e.dyn_into::<HtmlInputElement>().ok())
+            {
+                field.set_value(&value);
+            }
+        }
+        let target = pressed
+            .and_then(|action| {
+                document()
+                    .query_selector(&format!(".paths [data-action=\"{action}\"]"))
+                    .ok()
+                    .flatten()
+            })
+            .or_else(|| {
+                document()
+                    .query_selector(".signin input:not([readonly])")
+                    .ok()
+                    .flatten()
+            })
+            .and_then(|e| e.dyn_into::<HtmlElement>().ok());
+        if let Some(target) = target {
+            let _ = target.focus();
         }
     }
 
@@ -1738,11 +1769,30 @@ impl App {
             }
             "retry-load" => self.dispatch(Input::RetryLoad),
             "path-sign-in" | "path-join" | "path-create" => {
-                self.ui.borrow_mut().path = match action {
+                // The card is redrawn for the new path: carry what was typed, and put focus back
+                // on the control that was pressed instead of the first field.
+                let mut draft = HashMap::new();
+                for name in ["display_name", "username"] {
+                    let value = document()
+                        .query_selector(&format!(".signin input[name={name}]"))
+                        .ok()
+                        .flatten()
+                        .and_then(|e| e.dyn_into::<HtmlInputElement>().ok())
+                        .map(|field| field.value())
+                        .filter(|value| !value.is_empty());
+                    if let Some(value) = value {
+                        draft.insert(name, value);
+                    }
+                }
+                let mut ui = self.ui.borrow_mut();
+                ui.draft = draft;
+                ui.focus_path = Some(action.to_owned());
+                ui.path = match action {
                     "path-join" => AuthPath::Join,
                     "path-create" => AuthPath::Create,
                     _ => AuthPath::SignIn,
                 };
+                drop(ui);
                 // The form for the new path is drawn from scratch; the code (if any) stays.
                 self.page.borrow_mut().screen = Screen::None;
                 self.ui.borrow_mut().invite_to_preview = true;

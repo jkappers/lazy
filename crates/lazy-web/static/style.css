@@ -16,8 +16,8 @@
   --accent-hover: #12372d; --on-accent: #f5f1e7; --mention: #e2eadb; --mention-me: #a9c3a0;
   --mention-row: #f6ebcd; --mention-bar: #e9a38d; --danger: #9d352d; --danger-surface: #f8e6de;
   --warning: #7c4b14; --warning-surface: #f6ebcd; --success: #22624a; --focus: #326b58;
-  --online: #2bac76;
-  --t0: #c0573e; --t1: #2f7d62; --t2: #6b5bb5; --t3: #b8862b; --t4: #2f6f9f; --t5: #a34d7a; --t6: #5d7c2f; --t7: #7a5c45;
+  --online: #2bac76; --on-danger: #ffffff;
+  --t0: #b24b33; --t1: #2f7d62; --t2: #6b5bb5; --t3: #8f6414; --t4: #2f6f9f; --t5: #a34d7a; --t6: #5d7c2f; --t7: #7a5c45;
   --radius: 8px; --radius-small: 5px;
   color-scheme: light;
 }
@@ -30,6 +30,7 @@
     --accent-hover: #bdd4b5; --on-accent: #142b24; --mention: #355542; --mention-me: #3e5e4b;
     --mention-row: #473a25; --danger: #f2b4a8; --danger-surface: #452a29; --warning: #ecca86;
     --warning-surface: #473a25; --success: #b1dabc; --focus: #c7ddbd;
+    --on-danger: #3a1713;
     color-scheme: dark;
   }
 }
@@ -76,13 +77,23 @@ button.small, .dlg-buttons button:not(.primary) {
   height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center;
   padding: 24px; text-align: center; background: var(--sidebar);
 }
-.brand { font-family: "Nunito", sans-serif; font-weight: 700; font-size: 34px; color: var(--accent); letter-spacing: -.5px; }
+.brand { font-family: "Nunito", sans-serif; font-weight: 700; font-size: 28px; line-height: 1.1; color: var(--accent); letter-spacing: -.5px; }
+/* The sign-in cards scroll on their own: a short screen or a phone's keyboard must never hide the
+   submit button. margin:auto on the card centers it when there is room and lets it start at the
+   top when there is not (justify-content:center would clip the top). */
+.signin { justify-content: flex-start; overflow-y: auto; overscroll-behavior: contain; }
+.signin .card { margin: auto; }
+.masthead { display: flex; flex-direction: column; align-items: center; text-align: center; margin-bottom: 8px; }
+.moss { display: block; width: 104px; height: 104px; object-fit: contain; margin: -6px 0 2px; }
+.tagline { margin: 4px 0 0; font-size: 14px; color: var(--muted); }
+@media (max-height: 760px) { .moss { display: none; } }
 .signin .card {
   width: 100%; max-width: 380px; background: var(--raised); border: 1px solid var(--border);
   border-radius: 14px; padding: 28px; text-align: left; box-shadow: 0 8px 30px rgb(0 0 0 / .08);
 }
-.signin .brand { text-align: center; margin-bottom: 4px; }
-.signin h1 { font-size: 20px; text-align: center; margin: 0 0 18px; }
+.signin h1 { font-size: 26px; line-height: 1.15; text-align: center; margin: 0 0 8px; }
+.signin h1 + form { margin-top: 8px; }
+.signin .link { padding: 10px 4px; margin: -10px 0; }
 .signin form, .stack { display: flex; flex-direction: column; gap: 12px; }
 .signin label, .stack label, .field { display: flex; flex-direction: column; gap: 4px; font-weight: 600; font-size: 13px; }
 .signin input, .stack input:not([type=checkbox]), .dialog input[type=search] {
@@ -91,6 +102,8 @@ button.small, .dlg-buttons button:not(.primary) {
 }
 .stack label.check, label.check { flex-direction: row; align-items: center; gap: 8px; font-weight: 400; }
 .form-status { min-height: 20px; font-size: 14px; }
+/* The live region stays in the page but takes no room until it has something to say. */
+.form-status:empty { min-height: 0; margin-top: -12px; }
 .field-hint { font-weight: 400; font-size: 12px; color: var(--muted); }
 .switch { text-align: center; margin: 16px 0 0; font-size: 14px; }
 .fine { color: var(--muted); font-size: 12px; text-align: center; margin: 16px 0 0; }
@@ -151,7 +164,7 @@ button.small, .dlg-buttons button:not(.primary) {
 .face { position: relative; width: 20px; height: 20px; flex: none; }
 .face .dot { position: absolute; right: -3px; bottom: -3px; border: 2px solid var(--sidebar); }
 .badge {
-  background: var(--danger); color: #fff; border-radius: 9px; padding: 0 6px; font-size: 12px;
+  background: var(--danger); color: var(--on-danger); border-radius: 9px; padding: 0 6px; font-size: 12px;
   font-weight: 700; line-height: 18px; min-width: 18px; text-align: center;
 }
 .live-mark { font-size: 11px; font-weight: 700; color: var(--success); border: 1px solid currentColor; border-radius: 4px; padding: 0 4px; }
@@ -459,7 +472,8 @@ mark { background: var(--highlight); color: inherit; border-radius: 3px; padding
   #app, .lightbox { cursor: pointer; }
   button:active:not(:disabled) { background-color: var(--hover); }
   .primary:active:not(:disabled) { background-color: var(--accent-hover); }
-  input, textarea { font-size: 16px; }
+  /* Under 16px iOS zooms the page on focus. The sign-in inputs set their own size, so name them. */
+  input, textarea, .signin input, .stack input:not([type=checkbox]) { font-size: 16px; }
   .icon, .conv, .tool, .menu button, .msg-actions button, .send { min-height: 40px; }
   .reaction { min-height: 32px; }
   /* A tapped message's actions go under it: over it they would cover its text and its neighbor. */
@@ -474,9 +488,18 @@ mark { background: var(--highlight); color: inherit; border-radius: 3px; padding
 }
 
 /* ----- Onboarding paths ----- */
-.paths { display: flex; gap: 4px; padding: 4px; margin: 8px 0 16px; background: var(--sidebar); border-radius: 10px; }
-.paths button { flex: 1; border: 0; background: none; padding: 8px 6px; border-radius: 7px; font-size: 13px; font-weight: 600; color: var(--muted); }
-.paths button[aria-pressed=true] { background: var(--raised); color: var(--text); box-shadow: 0 1px 3px rgb(0 0 0 / .12); }
-.lede { color: var(--muted); font-size: 14px; line-height: 1.45; margin: -8px 0 16px; text-align: center; }
+/* Quiet tabs: the heading under them is the loudest thing on the card. */
+.paths { display: flex; gap: 4px; margin: 4px 0 20px; border-bottom: 1px solid var(--border); }
+.paths button {
+  flex: 1 1 auto; white-space: nowrap; min-height: 40px; border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; background: none;
+  padding: 8px 6px; border-radius: 0; font-size: 14px; font-weight: 600; color: var(--muted);
+}
+.paths button:hover { color: var(--text); }
+.paths button[aria-pressed=true] { color: var(--text); border-bottom-color: var(--accent); }
+.lede { color: var(--muted); font-size: 14px; line-height: 1.45; margin: 0 0 16px; text-align: center; text-wrap: balance; }
+@media (max-width: 420px) {
+  .splash, .signin { padding: 16px; }
+  .signin .card { padding: 20px; }
+}
 .invite-preview { min-height: 0; font-size: 14px; }
 .invite-card { border: 1px solid var(--border); background: var(--sidebar); border-radius: 10px; padding: 10px 12px; line-height: 1.5; }

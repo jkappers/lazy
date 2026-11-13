@@ -47,6 +47,7 @@ use tower_http::timeout::TimeoutLayer;
 use crate::accounts::{self, Principal};
 use crate::app::AppState;
 use crate::error::AppError;
+use crate::throttle::{ClientAddr, Gated};
 use crate::{
     admin, attachments, bootstrap, conversations, discovery, emoji, groups, logging, messages,
     notifications, onboarding, profile, realtime, search, threads, webhooks, workspaces,
@@ -252,25 +253,32 @@ async fn server_info(State(state): State<AppState>) -> Result<Json<ServerInfoRes
 
 async fn preview_invitation(
     State(state): State<AppState>,
+    ClientAddr(address): ClientAddr,
     ApiJson(request): ApiJson<PreviewInvitationRequest>,
-) -> Result<Json<InvitationPreview>, AppError> {
-    onboarding::preview_invitation(&state, request)
+) -> Result<Json<InvitationPreview>, Gated> {
+    state.integrations.throttle.preview_attempt(address)?;
+    Ok(onboarding::preview_invitation(&state, request)
         .await
-        .map(Json)
+        .map(Json)?)
 }
 
 async fn register(
     State(state): State<AppState>,
+    ClientAddr(address): ClientAddr,
     ApiJson(request): ApiJson<RegisterRequest>,
-) -> Result<Json<SessionResponse>, AppError> {
-    accounts::register(&state, request).await.map(Json)
+) -> Result<Json<SessionResponse>, Gated> {
+    state.integrations.throttle.register_attempt(address)?;
+    Ok(accounts::register(&state, request).await.map(Json)?)
 }
 
 async fn login(
     State(state): State<AppState>,
+    ClientAddr(address): ClientAddr,
     ApiJson(request): ApiJson<LoginRequest>,
-) -> Result<Json<SessionResponse>, AppError> {
-    accounts::login(&state, request).await.map(Json)
+) -> Result<Json<SessionResponse>, Gated> {
+    crate::throttle::limited_login(&state, address, request)
+        .await
+        .map(Json)
 }
 
 async fn logout(

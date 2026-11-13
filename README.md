@@ -142,7 +142,7 @@ Set these in `.env` (Docker Compose) or in the environment, or pass them as opti
 | Setting | Meaning |
 | --- | --- |
 | `POSTGRES_PASSWORD` | The database password (Compose). Without Compose, set `DATABASE_URL` to `postgres://user:password@host:5432/db`. |
-| `LAZY_SETUP_CODE` | Needed to create the first account: 20 to 64 letters, digits, `-` and `_`. The server refuses to start with anything else, and says why. Set it on any server people can reach, or the first stranger to register becomes the owner. |
+| `LAZY_SETUP_CODE` | Needed to create the first account: 20 to 64 letters, digits, `-` and `_`. The server refuses to start with anything else, or with a code that repeats a few characters, and says why. Set it on any server people can reach, or the first stranger to register becomes the owner. |
 | `LAZY_PUBLIC_URL` | The address people reach the server at. Default `http://localhost:8080`. |
 
 **Optional**
@@ -153,6 +153,7 @@ Set these in `.env` (Docker Compose) or in the environment, or pass them as opti
 | `LAZY_PORT` | `8080` | The port published on the machine (Compose). |
 | `LAZY_EVENT_RETENTION_DAYS` | `30` | Days of history kept. `0` keeps everything. |
 | `LAZY_MAX_ATTACHMENT_BYTES` | 25 MiB | The largest upload. |
+| `LAZY_TRUSTED_PROXY` | `false` (`true` in the Coolify file) | Set it when a reverse proxy (Traefik, Caddy, nginx) sits in front of the server. Signing in, registering, and checking a code are limited per address, and behind a proxy the address is the last one in `X-Forwarded-For`. Without it everyone behind the proxy shares one allowance; with it and no proxy, a client can claim any address. |
 | `LAZY_LOG`, `LAZY_LOG_FORMAT` | `info,sqlx=warn`, `text` | Logging. Passwords, codes, and message text are never logged. |
 
 Back up the database and the attachments volume together: the database says which files exist, and the volume holds their bytes. The full list of settings is in [llm-docs/DEPLOY.md](llm-docs/DEPLOY.md) and [llm-docs/SERVER.md](llm-docs/SERVER.md).

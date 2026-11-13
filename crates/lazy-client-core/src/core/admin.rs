@@ -83,7 +83,7 @@ impl Administration {
                             .to_owned()
                     }
                     _ => "This server is invite-only. Ask a team admin for an invite code or \
-                         link, then use Join a team."
+                         link, then use Join."
                         .to_owned(),
                 },
                 _ => error.message(),

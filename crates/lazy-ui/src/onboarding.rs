@@ -68,6 +68,7 @@ pub mod copy {
     pub const CODE_INVALID: &str =
         "That invitation code isn't valid. It may have expired or been used. Ask for a new one.";
     pub const SERVER_CLOSED: &str = "This server isn't taking new accounts.";
+    pub const CODE_TOO_MANY: &str = "Too many code checks. Wait a moment and try again.";
     pub const CODE_UNCHECKED_FAILED: &str = "Couldn't check the code";
     pub const CONTINUE: &str = "Continue";
     pub const CHECKING: &str = "Checking…";
@@ -691,6 +692,10 @@ impl OnboardingView {
             InvitationCheck::Closed => {
                 self.waiting = Waiting::Nothing;
                 self.code_problem = Some(copy::SERVER_CLOSED.to_owned());
+            }
+            InvitationCheck::TooMany => {
+                self.waiting = Waiting::Nothing;
+                self.code_problem = Some(copy::CODE_TOO_MANY.to_owned());
             }
             InvitationCheck::Failed(reason) => {
                 self.waiting = Waiting::Nothing;

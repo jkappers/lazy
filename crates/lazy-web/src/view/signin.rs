@@ -23,6 +23,17 @@ fn offers(core: &ClientCore) -> (bool, bool) {
     }
 }
 
+/// The top of every card: Moss, the wordmark and the line the brand answers to. Moss is a
+/// companion to the message, so it has an empty `alt`, and it steps aside on short screens.
+fn masthead(moss: Option<&str>) -> String {
+    let moss = moss.map_or_else(String::new, |file| {
+        format!("<img class=\"moss\" src=\"{file}\" alt=\"\" width=\"104\" height=\"104\">")
+    });
+    format!(
+        "<main class=\"signin\"><div class=\"card\"><header class=\"masthead\">{moss}<div class=\"brand\">Lazy</div><p class=\"tagline\">Good work. Easy conversation.</p></header>"
+    )
+}
+
 fn paths(path: AuthPath, join: bool, create: bool) -> String {
     let mut out =
         String::from("<div class=\"paths\" role=\"group\" aria-label=\"What do you want to do?\">");
@@ -35,10 +46,10 @@ fn paths(path: AuthPath, join: bool, create: bool) -> String {
     };
     tab(AuthPath::SignIn, "path-sign-in", "Sign in");
     if join {
-        tab(AuthPath::Join, "path-join", "Join a team");
+        tab(AuthPath::Join, "path-join", "Join");
     }
     if create {
-        tab(AuthPath::Create, "path-create", "Start a team");
+        tab(AuthPath::Create, "path-create", "Create");
     }
     out.push_str("</div>");
     out
@@ -54,8 +65,8 @@ pub(crate) fn form(core: &ClientCore, path: AuthPath, invite: &str) -> String {
     };
     let facts = core.server_facts();
     let setup_code = facts.is_some_and(|facts| facts.setup_code_required);
-    let mut out =
-        String::from("<div class=\"signin\"><div class=\"card\"><div class=\"brand\">Lazy</div>");
+    // Signing in is the common case: it goes straight to the form, without Moss.
+    let mut out = masthead((path != AuthPath::SignIn).then_some("moss-welcome.webp"));
     if join || create {
         out.push_str(&paths(path, join, create));
     }
@@ -66,7 +77,19 @@ pub(crate) fn form(core: &ClientCore, path: AuthPath, invite: &str) -> String {
     };
     match path {
         AuthPath::Join => {
-            out.push_str("<h1>Join your team</h1><p class=\"lede\">Paste the invite code or open the invite link someone sent you. We'll show you who invited you before you pick a password.</p>");
+            // A code that came in on a link is an invitation, not a form to fill in.
+            let (title, lede) = if invite.is_empty() {
+                (
+                    "Join a workspace",
+                    "Paste the invite code or open the invite link someone sent you. We'll show you who invited you before you pick a password.",
+                )
+            } else {
+                (
+                    "You're invited",
+                    "Check the workspace below, then make your account to join.",
+                )
+            };
+            push!(out, "<h1>{title}</h1><p class=\"lede\">{lede}</p>");
             out.push_str("<form id=\"register-form\" autocomplete=\"on\">");
             push!(
                 out,
@@ -76,12 +99,12 @@ pub(crate) fn form(core: &ClientCore, path: AuthPath, invite: &str) -> String {
             out.push_str("<div id=\"invite-preview\" class=\"invite-preview\" role=\"status\" aria-live=\"polite\"></div>");
             account_fields(&mut out);
             out.push_str("<div id=\"signin-status\" class=\"form-status\" role=\"status\"></div>");
-            out.push_str("<button type=\"submit\" class=\"primary wide\" id=\"signin-submit\">Join team</button></form>");
+            out.push_str("<button type=\"submit\" class=\"primary wide\" id=\"signin-submit\">Join workspace</button></form>");
             out.push_str("<p class=\"switch\">Already have an account? <button type=\"button\" class=\"link\" data-action=\"path-sign-in\">Sign in</button></p>");
-            out.push_str("<p class=\"fine\">No code? Ask a team admin to send you an invite link. They make one under Invitations.</p>");
+            out.push_str("<p class=\"fine\">No code? Ask an admin to send you an invite link.</p>");
         }
         AuthPath::Create => {
-            out.push_str("<h1>Start your team</h1><p class=\"lede\">Make your account first. You'll be the owner, then you can name the team and invite people.</p>");
+            out.push_str("<h1>Create your account</h1><p class=\"lede\">Step 1 of 3. You'll own the new workspace. Next you'll name it, then invite people.</p>");
             out.push_str("<form id=\"create-form\" autocomplete=\"on\">");
             account_fields(&mut out);
             if setup_code {
@@ -89,28 +112,26 @@ pub(crate) fn form(core: &ClientCore, path: AuthPath, invite: &str) -> String {
             }
             out.push_str("<div id=\"signin-status\" class=\"form-status\" role=\"status\"></div>");
             out.push_str("<button type=\"submit\" class=\"primary wide\" id=\"signin-submit\">Create account</button></form>");
-            out.push_str("<p class=\"switch\">Joining a team someone invited you to? <button type=\"button\" class=\"link\" data-action=\"path-join\">Use your invite code</button></p>");
+            out.push_str("<p class=\"switch\">Got an invite? <button type=\"button\" class=\"link\" data-action=\"path-join\">Join with your code</button></p>");
         }
         AuthPath::SignIn => {
-            out.push_str("<h1>Sign in</h1><form id=\"signin-form\" autocomplete=\"on\">");
+            out.push_str("<h1>Welcome back</h1><form id=\"signin-form\" autocomplete=\"on\">");
             // The hint stays outside the label, or it becomes part of the field's name for screen readers.
             out.push_str("<div class=\"field\"><label>Username<input name=\"username\" autocomplete=\"username\" required autocapitalize=\"none\" spellcheck=\"false\" autofocus aria-describedby=\"username-hint\"></label><span class=\"field-hint\" id=\"username-hint\">The username you picked when you joined, not your email.</span></div>");
             out.push_str("<label>Password<input name=\"password\" type=\"password\" autocomplete=\"current-password\" required></label>");
             out.push_str("<div id=\"signin-status\" class=\"form-status\" role=\"status\"></div>");
             out.push_str("<button type=\"submit\" class=\"primary wide\" id=\"signin-submit\">Sign in</button></form>");
-            if join || create {
-                out.push_str("<p class=\"fine\">New here? Choose <strong>Join a team</strong> if someone invited you, or <strong>Start a team</strong> to set one up.</p>");
-            } else {
+            if !(join || create) {
                 out.push_str("<p class=\"fine\">This server isn't taking new accounts. Ask an admin to add you.</p>");
             }
         }
     }
     if in_shell() {
         out.push_str("<p class=\"switch\"><button type=\"button\" class=\"link\" data-action=\"change-server\">Change server</button></p>");
-        out.push_str("<p class=\"fine\">For drop-ins, use Lazy on a computer.</p></div></div>");
+        out.push_str("<p class=\"fine\">Lazy also runs on a computer.</p></div></main>");
     } else {
         out.push_str(
-            "<p class=\"fine\">Lazy in your browser. For drop-ins, use the Lazy app.</p></div></div>",
+            "<p class=\"fine\">You're using Lazy in your browser. There are desktop and phone apps too.</p></div></main>",
         );
     }
     out
@@ -123,7 +144,7 @@ pub(crate) fn invite_preview(core: &ClientCore) -> String {
         InvitationCheck::Checking => "<span class=\"muted\">Checking the code…</span>".to_owned(),
         InvitationCheck::Valid(preview) => match preview.kind {
             InvitationKind::Setup => {
-                "<div class=\"invite-card\"><strong>This is the setup code.</strong> The account you make becomes the owner. Use <em>Start a team</em> for this.</div>"
+                "<div class=\"invite-card\"><strong>This is the setup code.</strong> The account you make becomes the owner. Use <em>Create</em> for this.</div>"
                     .to_owned()
             }
             _ => {
@@ -148,37 +169,39 @@ pub(crate) fn invite_preview(core: &ClientCore) -> String {
         },
         InvitationCheck::Invalid => "<span class=\"error\">That code isn't valid. It may have expired, been used up, or been revoked. Ask for a new one.</span>".to_owned(),
         InvitationCheck::Closed => "<span class=\"error\">This server isn't taking new accounts. Ask an admin to add you.</span>".to_owned(),
+        InvitationCheck::TooMany => "<span class=\"error\">Too many code checks. Wait a moment and try again.</span>".to_owned(),
         InvitationCheck::Failed(_) => "<span class=\"error\">Couldn't check the code. You can still try to join.</span>".to_owned(),
     }
 }
 
 /// Signed in, but in no workspace yet: enter a code, or sign out.
 pub(crate) fn no_workspace() -> String {
-    let mut out =
-        String::from("<div class=\"signin\"><div class=\"card\"><div class=\"brand\">Lazy</div>");
-    out.push_str("<h1>Join a team</h1><p class=\"lede\">You're signed in, but you're not in a team on this server yet. Enter the invite code or paste the invite link someone sent you.</p>");
+    let mut out = masthead(Some("moss-welcome.webp"));
+    out.push_str("<h1>Join a workspace</h1><p class=\"lede\">You're signed in, but you're not in a workspace on this server yet. Enter the invite code or paste the invite link someone sent you.</p>");
     out.push_str("<form id=\"join-form\"><label>Invite code<input name=\"code\" autocomplete=\"off\" autocapitalize=\"characters\" spellcheck=\"false\" required autofocus></label>");
     out.push_str("<div id=\"join-status\" class=\"form-status\" role=\"status\"></div>");
-    out.push_str("<button type=\"submit\" class=\"primary wide\" id=\"join-submit\">Join team</button></form>");
-    out.push_str("<p class=\"fine\">No code? Ask a team admin to send you an invite link. They make one under Invitations.</p>");
-    out.push_str("<p class=\"switch\"><button type=\"button\" class=\"link\" data-action=\"sign-out\">Sign out</button></p></div></div>");
+    out.push_str("<button type=\"submit\" class=\"primary wide\" id=\"join-submit\">Join workspace</button></form>");
+    out.push_str("<p class=\"fine\">No code? Ask an admin to send you an invite link.</p>");
+    out.push_str("<p class=\"switch\"><button type=\"button\" class=\"link\" data-action=\"sign-out\">Sign out</button></p></div></main>");
     out
 }
 
 /// The steps after a workspace owner makes an account: name the team, then invite people.
 pub(crate) fn setup(step: Setup, link: Option<&str>) -> String {
-    let mut out =
-        String::from("<div class=\"signin\"><div class=\"card\"><div class=\"brand\">Lazy</div>");
+    let mut out = masthead(Some(match step {
+        Setup::Name => "moss-welcome.webp",
+        Setup::Invite => "moss-celebrate.webp",
+    }));
     match step {
         Setup::Name => {
-            out.push_str("<h1>Name your team</h1><p class=\"lede\">Step 1 of 2. This is what everyone sees at the top of the sidebar. You can change it later.</p>");
-            out.push_str("<form id=\"setup-name-form\"><label>Team name<input name=\"workspace_name\" required maxlength=\"80\" autofocus placeholder=\"Acme Inc.\"></label>");
+            out.push_str("<h1>Name your workspace</h1><p class=\"lede\">Step 2 of 3. This is what everyone sees at the top of the sidebar. You can change it later.</p>");
+            out.push_str("<form id=\"setup-name-form\"><label>Workspace name<input name=\"workspace_name\" required maxlength=\"80\" autofocus placeholder=\"Acme Inc.\"></label>");
             out.push_str("<div id=\"setup-status\" class=\"form-status\" role=\"status\"></div>");
             out.push_str("<button type=\"submit\" class=\"primary wide\" id=\"setup-submit\">Continue</button></form>");
             out.push_str("<p class=\"switch\"><button type=\"button\" class=\"link\" data-action=\"setup-skip\">Skip for now</button></p>");
         }
         Setup::Invite => {
-            out.push_str("<h1>Invite your team</h1><p class=\"lede\">Step 2 of 2. Send this link to the people you want here. It works for 7 days and they pick their own password.</p>");
+            out.push_str("<h1>Invite people</h1><p class=\"lede\">Step 3 of 3. Send this link to the people you want here. It works for 7 days and they pick their own password.</p>");
             match link {
                 Some(link) => push!(
                     out,
@@ -187,10 +210,10 @@ pub(crate) fn setup(step: Setup, link: Option<&str>) -> String {
                 ),
                 None => out.push_str("<div id=\"setup-status\" class=\"form-status\" role=\"status\">Making your link…</div>"),
             }
-            out.push_str("<p class=\"switch\"><button type=\"button\" class=\"link\" data-action=\"setup-skip\">Go to your team</button></p>");
+            out.push_str("<p class=\"switch\"><button type=\"button\" class=\"link\" data-action=\"setup-skip\">Go to your workspace</button></p>");
         }
     }
-    out.push_str("</div></div>");
+    out.push_str("</div></main>");
     out
 }
 

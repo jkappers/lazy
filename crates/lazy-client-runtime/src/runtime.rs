@@ -88,6 +88,7 @@ fn preview_failure(error: RequestError) -> lazy_client_core::PreviewFailure {
         RequestError::Rejected(rejected) => match rejected.code {
             ErrorCode::InvitationInvalid => PreviewFailure::Invalid,
             ErrorCode::Forbidden => PreviewFailure::Closed,
+            ErrorCode::RateLimited => PreviewFailure::TooMany,
             // No such route: a server older than the question.
             ErrorCode::NotFound => PreviewFailure::Unsupported,
             _ => PreviewFailure::Failed("the server answered with an error".to_owned()),

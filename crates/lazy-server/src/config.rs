@@ -5,6 +5,8 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use crate::throttle::AuthLimits;
+
 use lazy_domain::workspace::{
     RegistrationPolicy, canonical_invite_code, invite_code_is_wellformed,
 };
@@ -25,6 +27,8 @@ pub struct SetupCode(String);
 impl SetupCode {
     /// What a setup code is made of, in words, for the message that refuses one.
     const SHAPE: &'static str = "20 to 64 characters, letters, digits, '-' and '_'";
+    /// The fewest different characters a setup code may use.
+    const MIN_DISTINCT: usize = 8;
 
     /// A setup code, or a message (never containing the code) saying why it is not one.
     pub fn new(code: impl Into<String>) -> Result<Self, String> {
@@ -34,6 +38,21 @@ impl SetupCode {
                 "the setup code must be {}, as it is typed into the app like an invitation code \
                  (`openssl rand -hex 24` makes one)",
                 Self::SHAPE
+            ));
+        }
+        // Anyone who can reach the server can guess it until the first account exists, and
+        // nothing slows them down, so refuse the codes that are obviously guessable: a run of one
+        // character, or a few characters repeated. (A random code of 20 characters has 14 or
+        // more different ones.)
+        let distinct = canonical_invite_code(&code)
+            .chars()
+            .collect::<std::collections::HashSet<_>>()
+            .len();
+        if distinct < Self::MIN_DISTINCT {
+            return Err(format!(
+                "the setup code is too easy to guess: it must use at least {} different \
+                 characters (`openssl rand -hex 24` makes one)",
+                Self::MIN_DISTINCT
             ));
         }
         Ok(Self(code))
@@ -67,8 +86,24 @@ mod setup_code_tests {
         // 20 to 64 letters, digits, '-' and '_'.
         assert!(SetupCode::new("0123456789abcdefghi").is_err(), "19");
         assert!(SetupCode::new("0123456789abcdefghij").is_ok(), "20");
-        assert!(SetupCode::new("x".repeat(64)).is_ok());
-        assert!(SetupCode::new("x".repeat(65)).is_err());
+        assert!(SetupCode::new("0123456789abcdef".repeat(4)).is_ok());
+        assert!(
+            SetupCode::new("0123456789abcdef".repeat(4) + "0").is_err(),
+            "65"
+        );
+        // Long enough, but a guesser's first try.
+        for guessable in [
+            "a".repeat(20),
+            "ab".repeat(10),
+            "abcd".repeat(8),
+            "1234567".repeat(4),
+        ] {
+            let message = SetupCode::new(guessable.clone()).unwrap_err();
+            assert!(
+                message.contains("too easy to guess"),
+                "{guessable}: {message}"
+            );
+        }
         assert!(SetupCode::new("openssl-rand-hex-24_ok").is_ok());
         assert!(SetupCode::new("0123456789abcdef0123456789abcdef0123456789abcdef").is_ok());
         // Not a setup code: other characters (what `openssl rand -base64` makes), spaces inside,
@@ -251,6 +286,10 @@ pub struct Config {
     pub drop_ins: Option<crate::drop_ins::DropInOptions>,
     /// The built web client (D47) to serve under `/web`; `None` serves none.
     pub web_dir: Option<PathBuf>,
+    /// The server sits behind a proxy it trusts: a request's address is the last one in
+    /// `X-Forwarded-For`, which the proxy added. Leave off when clients connect directly, where
+    /// the header is whatever the client says. See [`crate::throttle`].
+    pub trusted_proxy: bool,
 }
 
 impl std::fmt::Debug for Config {
@@ -308,6 +347,7 @@ impl Config {
             run_jobs: true,
             drop_ins: None,
             web_dir: None,
+            trusted_proxy: false,
         }
     }
 }
@@ -382,6 +422,13 @@ pub struct IntegrationOptions {
     /// The built web client (D47) to serve under `/web`; `None` serves none. (Not about
     /// integrations; kept here so that adding it does not change a struct other crates construct.)
     pub web_dir: Option<PathBuf>,
+    /// Limits on signing in, registering, and checking an invitation code (see
+    /// [`crate::throttle`]). Off by default, so tests and library users are not slowed; the
+    /// server binary turns [`AuthLimits::DEFAULT`] on. (Not about integrations; kept here so that
+    /// adding it does not change a struct other crates construct.)
+    pub auth_limits: AuthLimits,
+    /// See [`Config::trusted_proxy`].
+    pub trusted_proxy: bool,
 }
 
 /// Where the bytes of attachments live.

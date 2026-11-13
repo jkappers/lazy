@@ -49,6 +49,7 @@ pub mod receipts;
 pub mod search;
 pub mod slack_compat;
 pub mod threads;
+pub mod throttle;
 pub mod web;
 pub mod webhooks;
 pub mod workspaces;
@@ -62,3 +63,4 @@ pub use config::{
     RetentionPolicy, SearchOptions, ServerOptions, SetupCode, WebhookRate,
 };
 pub use error::AppError;
+pub use throttle::{AuthLimits, Rate};

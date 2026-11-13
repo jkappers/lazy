@@ -144,6 +144,10 @@ pub(crate) struct Ui {
     pub editing: Option<(ConversationId, MessageId)>,
     /// Which of the sign-in screen's three paths is showing.
     pub path: AuthPath,
+    /// What was typed into the sign-in fields before a path change redrew the card.
+    pub draft: std::collections::HashMap<&'static str, String>,
+    /// The path button to put focus back on after a path change redraws the card.
+    pub focus_path: Option<String>,
     /// An invitation code from the page's address, asked about once the form is up.
     pub invite: String,
     pub invite_to_preview: bool,
