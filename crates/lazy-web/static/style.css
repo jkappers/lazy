@@ -472,3 +472,11 @@ mark { background: var(--highlight); color: inherit; border-radius: 3px; padding
   .sidebar { transition: none; }
   .r.flash .msg { animation: none; background: var(--highlight); }
 }
+
+/* ----- Onboarding paths ----- */
+.paths { display: flex; gap: 4px; padding: 4px; margin: 8px 0 16px; background: var(--sidebar); border-radius: 10px; }
+.paths button { flex: 1; border: 0; background: none; padding: 8px 6px; border-radius: 7px; font-size: 13px; font-weight: 600; color: var(--muted); }
+.paths button[aria-pressed=true] { background: var(--raised); color: var(--text); box-shadow: 0 1px 3px rgb(0 0 0 / .12); }
+.lede { color: var(--muted); font-size: 14px; line-height: 1.45; margin: -8px 0 16px; text-align: center; }
+.invite-preview { min-height: 0; font-size: 14px; }
+.invite-card { border: 1px solid var(--border); background: var(--sidebar); border-radius: 10px; padding: 10px 12px; line-height: 1.5; }

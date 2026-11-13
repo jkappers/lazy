@@ -114,6 +114,24 @@ pub(crate) struct Suggesting {
     pub highlighted: usize,
 }
 
+/// The three things a person can do on the sign-in screen.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum AuthPath {
+    #[default]
+    SignIn,
+    /// Join a workspace with an invitation code.
+    Join,
+    /// Make an account to set up a workspace of their own.
+    Create,
+}
+
+/// The steps after a workspace owner makes an account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Setup {
+    Name,
+    Invite,
+}
+
 /// The page's own state.
 #[derive(Debug, Default)]
 pub(crate) struct Ui {
@@ -124,8 +142,17 @@ pub(crate) struct Ui {
     pub menu: Option<Menu>,
     /// The message the composer is editing instead of writing a new one.
     pub editing: Option<(ConversationId, MessageId)>,
-    /// The sign-in screen shows the registration form.
-    pub registering: bool,
+    /// Which of the sign-in screen's three paths is showing.
+    pub path: AuthPath,
+    /// An invitation code from the page's address, asked about once the form is up.
+    pub invite: String,
+    pub invite_to_preview: bool,
+    /// The server has been asked how it takes accounts.
+    pub server_asked: bool,
+    /// The person just made an account to set up a workspace: the guided steps, if any.
+    pub setup: Option<Setup>,
+    /// A setup step was sent and its answer has not been seen.
+    pub setup_sent: bool,
     /// The sidebar is open over the conversation (narrow screens).
     pub sidebar_open: bool,
     /// A password change was sent and its answer has not been seen.

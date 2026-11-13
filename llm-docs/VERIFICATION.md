@@ -696,3 +696,9 @@ Built and checked on the Coolify host with a user-local Rust 1.99.0 toolchain an
 - *Not run:* `scripts/android.sh try` and a plugged-in phone; `scripts/ios.sh open` and a real iPhone; `scripts/mobile-server.sh --lan`.
 - *Not run yet:* `gh workflow run mobile` has never run.
 - *Not checked:* any real phone; on Android, attaching a file, downloads, Change server in the app, and reactions; a display cutout; VoiceOver and TalkBack; long sessions and memory.
+
+## Web onboarding (join, start a team, invite link)
+
+- *Measured (2026-11-12):* `cargo test -p lazy-web --lib` (new tests for each path, closed and invite-only servers, setup code, the code from a link, the owner's steps, the no-team screen), `cargo clippy -p lazy-web -p lazy-client-core --all-targets` and `-p lazy-web --target wasm32-unknown-unknown`, `scripts/check-core-deps.sh`, and `scripts/test.sh -p lazy-server --test web` (new: registering over the web route sets a cookie with no token in the body, a bad code is `invitation_invalid`, a taken name is `username_taken`). `scripts/build-web.sh` built.
+- *Not run:* `scripts/test-web.sh`. Playwright is not installed here (`~/.local/lazy-tools/pw`). `flow.mjs` was rewritten for the new screens (start a team, name it, copy the invite link, join from the link with a preview, a bad code) and has never run.
+- *Not looked at:* any screenshot of the new screens, phone width, dark mode, screen reader, or keyboard-only use. The Copy link button (`navigator.clipboard`) and `?invite=` opening were not tried in a browser.

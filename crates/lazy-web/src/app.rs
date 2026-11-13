@@ -36,7 +36,7 @@ use web_sys::{
 use crate::runtime::Runtime;
 use crate::view::time::BrowserClock;
 use crate::view::timeline::{Place, Row};
-use crate::view::{self, Dialog, Menu, PickerFor, Suggesting, Ui};
+use crate::view::{self, AuthPath, Dialog, Menu, PickerFor, Setup, Suggesting, Ui};
 
 /// How often the core is told the time when nothing else happens.
 const CLOCK_EVERY_MS: i32 = 30_000;
@@ -49,7 +49,14 @@ const EDGE: i32 = 48;
 enum Screen {
     None,
     Splash(String),
-    SignIn { registering: bool },
+    SignIn {
+        path: AuthPath,
+        facts: Option<lazy_client_core::ServerFacts>,
+    },
+    /// Signed in, in no workspace: enter an invitation code.
+    NoWorkspace,
+    /// The guided steps after an owner makes an account.
+    Setup(Setup, Option<String>),
     Shell,
 }
 
@@ -105,6 +112,18 @@ pub(crate) fn dispatch(input: Input) {
     }
 }
 
+/// The code in what a person typed or pasted: a whole invite link works as well as the code.
+fn invite_code_from(text: &str) -> String {
+    let text = text.trim();
+    match text.split_once("invite=") {
+        Some((_, rest)) => rest
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+            .collect(),
+        None => text.to_owned(),
+    }
+}
+
 fn document() -> Document {
     web_sys::window()
         .and_then(|window| window.document())
@@ -157,6 +176,16 @@ pub(crate) fn start() {
     *app.runtime.borrow_mut() = Some(runtime);
     APP.with(|slot| *slot.borrow_mut() = Some(app.clone()));
     listen();
+    // An invite link opens the join form with its code in and checked.
+    if let Some(search) = web_sys::window().and_then(|window| window.location().search().ok()) {
+        let code = invite_code_from(search.trim_start_matches('?'));
+        if search.contains("invite=") && !code.is_empty() {
+            let mut ui = app.ui.borrow_mut();
+            ui.path = AuthPath::Join;
+            ui.invite = code;
+            ui.invite_to_preview = true;
+        }
+    }
     if let Some(window) = web_sys::window() {
         let shell = window
             .navigator()
@@ -236,7 +265,10 @@ impl App {
                 if signed_out {
                     let mut ui = self.ui.borrow_mut();
                     *ui = Ui {
-                        registering: ui.registering,
+                        path: ui.path,
+                        invite: std::mem::take(&mut ui.invite),
+                        invite_to_preview: ui.invite_to_preview,
+                        server_asked: ui.server_asked,
                         ..Ui::default()
                     };
                 }
@@ -281,6 +313,31 @@ impl App {
                 }
             }
         }
+        if self.ui.borrow().setup_sent {
+            let core = self.core.borrow();
+            let state = |kind| core.action(kind).clone();
+            let renamed = state(lazy_client_core::ActionKind::UpdateWorkspace);
+            let created = state(lazy_client_core::ActionKind::CreateWorkspace);
+            drop(core);
+            use lazy_client_core::ActionState::{Failed, Idle, InFlight};
+            let busy = matches!(renamed, InFlight) || matches!(created, InFlight);
+            let failed = matches!(renamed, Failed(_)) || matches!(created, Failed(_));
+            if failed {
+                self.ui.borrow_mut().setup_sent = false;
+            } else if !busy {
+                let mut ui = self.ui.borrow_mut();
+                ui.setup_sent = false;
+                ui.setup = Some(Setup::Invite);
+                drop(ui);
+                // An invitation can only be made once the list is open.
+                self.dispatch(Input::OpenInvitations);
+                self.dispatch(Input::CreateInvitation {
+                    expires_in_secs: Some(lazy_domain::workspace::DEFAULT_INVITE_TTL_SECS),
+                    max_uses: None,
+                });
+            }
+            let _ = Idle;
+        }
         if let Some(id) = self.open_when_joined.get() {
             let joined = self.core.borrow().conversation(id).is_some();
             if joined {
@@ -289,6 +346,21 @@ impl App {
                 self.dispatch(Input::SelectConversation(id));
             }
         }
+    }
+
+    /// The link to hand out for the invitation just made: this page's address plus the code.
+    fn invite_link(&self) -> Option<String> {
+        let code = self
+            .core
+            .borrow()
+            .invitations()
+            .created
+            .as_ref()
+            .map(|created| created.code.expose().to_owned())?;
+        let location = web_sys::window()?.location();
+        let origin = location.origin().ok()?;
+        let path = location.pathname().ok()?;
+        Some(format!("{origin}{path}?invite={code}"))
     }
 
     fn request_frame(self: &Rc<Self>) {
@@ -315,8 +387,26 @@ impl App {
                 self.show_screen(Screen::Splash(message));
             }
             SessionPhase::SignedOut { .. } | SessionPhase::SigningIn => {
-                let registering = self.ui.borrow().registering;
-                self.show_screen(Screen::SignIn { registering });
+                let (path, ask_server, preview) = {
+                    let mut ui = self.ui.borrow_mut();
+                    let ask = !ui.server_asked && matches!(phase, SessionPhase::SignedOut { .. });
+                    ui.server_asked |= ask;
+                    (ui.path, ask, std::mem::take(&mut ui.invite_to_preview))
+                };
+                let facts = self.core.borrow().server_facts();
+                self.show_screen(Screen::SignIn { path, facts });
+                if ask_server {
+                    // What the server says about taking accounts shapes which paths are offered.
+                    self.dispatch(Input::CheckServer);
+                }
+                if preview {
+                    let code = self.ui.borrow().invite.clone();
+                    self.dispatch(Input::PreviewInvitation { code });
+                }
+                self.patch(
+                    "invite-preview",
+                    view::signin::invite_preview(&self.core.borrow()),
+                );
                 let (status, busy) = view::signin::status(&self.core.borrow());
                 self.patch("signin-status", status);
                 if let Some(button) = by_id("signin-submit") {
@@ -329,10 +419,50 @@ impl App {
             }
             SessionPhase::Ready => {
                 if self.core.borrow().workspaces().is_empty() {
-                    self.show_screen(Screen::Splash(
-                        "You're not in a workspace on this server yet. Ask someone for an invitation, then sign in again."
-                            .to_owned(),
-                    ));
+                    self.show_screen(Screen::NoWorkspace);
+                    let state = self
+                        .core
+                        .borrow()
+                        .action(lazy_client_core::ActionKind::AcceptInvitation)
+                        .clone();
+                    let text = match state {
+                        lazy_client_core::ActionState::Failed(message) => {
+                            format!("<span class=\"error\">{}</span>", view::html::esc(&message))
+                        }
+                        lazy_client_core::ActionState::InFlight => "Joining…".to_owned(),
+                        lazy_client_core::ActionState::Idle => String::new(),
+                    };
+                    self.patch("join-status", text);
+                    return;
+                }
+                let setup = self.ui.borrow().setup;
+                if let Some(step) = setup {
+                    let link = match step {
+                        Setup::Invite => self.invite_link(),
+                        Setup::Name => None,
+                    };
+                    self.show_screen(Screen::Setup(step, link));
+                    let state = self
+                        .core
+                        .borrow()
+                        .action(lazy_client_core::ActionKind::UpdateWorkspace)
+                        .clone();
+                    let state = match state {
+                        lazy_client_core::ActionState::Idle => self
+                            .core
+                            .borrow()
+                            .action(lazy_client_core::ActionKind::CreateWorkspace)
+                            .clone(),
+                        other => other,
+                    };
+                    let text = match state {
+                        lazy_client_core::ActionState::Failed(message) => {
+                            format!("<span class=\"error\">{}</span>", view::html::esc(&message))
+                        }
+                        lazy_client_core::ActionState::InFlight => "Saving…".to_owned(),
+                        lazy_client_core::ActionState::Idle => String::new(),
+                    };
+                    self.patch("setup-status", text);
                     return;
                 }
                 self.show_screen(Screen::Shell);
@@ -353,10 +483,12 @@ impl App {
                 let retry = matches!(self.core.borrow().phase(), SessionPhase::Unreachable { .. });
                 view::splash(text, retry)
             }
-            Screen::SignIn { registering } => {
+            Screen::SignIn { path, .. } => {
                 let core = self.core.borrow();
-                view::signin::form(&core, *registering)
+                view::signin::form(&core, *path, &self.ui.borrow().invite)
             }
+            Screen::NoWorkspace => view::signin::no_workspace(),
+            Screen::Setup(step, link) => view::signin::setup(*step, link.as_deref()),
             Screen::Shell => SHELL
                 .replace("{attach}", view::icons::icon("attach"))
                 .replace("{smile}", view::icons::icon("smile")),
@@ -378,12 +510,14 @@ impl App {
             shown_editing: None,
         };
         drop(page);
-        if let Screen::SignIn { .. } = screen
-            && let Some(field) = document()
-                .query_selector(".signin input")
-                .ok()
-                .flatten()
-                .and_then(|e| e.dyn_into::<HtmlElement>().ok())
+        if matches!(
+            screen,
+            Screen::SignIn { .. } | Screen::NoWorkspace | Screen::Setup(..)
+        ) && let Some(field) = document()
+            .query_selector(".signin input:not([readonly])")
+            .ok()
+            .flatten()
+            .and_then(|e| e.dyn_into::<HtmlElement>().ok())
         {
             let _ = field.focus();
         }
@@ -1603,9 +1737,26 @@ impl App {
                 }
             }
             "retry-load" => self.dispatch(Input::RetryLoad),
-            "show-register" | "show-sign-in" => {
-                self.ui.borrow_mut().registering = action == "show-register";
+            "path-sign-in" | "path-join" | "path-create" => {
+                self.ui.borrow_mut().path = match action {
+                    "path-join" => AuthPath::Join,
+                    "path-create" => AuthPath::Create,
+                    _ => AuthPath::SignIn,
+                };
+                // The form for the new path is drawn from scratch; the code (if any) stays.
+                self.page.borrow_mut().screen = Screen::None;
+                self.ui.borrow_mut().invite_to_preview = true;
                 self.request_frame();
+            }
+            "setup-skip" => {
+                self.ui.borrow_mut().setup = None;
+                self.dispatch(Input::CloseInvitations);
+            }
+            "copy-invite" => {
+                if let Some(window) = web_sys::window() {
+                    let _ = window.navigator().clipboard().write_text(&attr("text"));
+                }
+                element.set_text_content(Some("Copied"));
             }
             "permalink" => {
                 if let Some(link) = lazy_domain::Permalink::parse(&attr("url")) {
@@ -1649,11 +1800,40 @@ impl App {
                 username: value("username"),
                 password: value("password"),
             }),
+            "create-form" => {
+                self.ui.borrow_mut().setup = Some(Setup::Name);
+                self.dispatch(Input::Register {
+                    username: value("username"),
+                    display_name: value("display_name"),
+                    password: value("password"),
+                    invite_code: invite_code_from(&value("invite_code")),
+                });
+            }
+            "join-form" => self.dispatch(Input::AcceptInvitation {
+                code: invite_code_from(&value("code")),
+            }),
+            "setup-name-form" => {
+                let name = value("workspace_name");
+                // A fresh server already seeded the owner's team; otherwise they make a new one.
+                let rename = {
+                    let core = self.core.borrow();
+                    core.workspaces().len() == 1 && core.can_manage_workspace()
+                };
+                self.ui.borrow_mut().setup_sent = true;
+                if rename {
+                    self.dispatch(Input::UpdateWorkspace {
+                        name: Some(name),
+                        settings: None,
+                    });
+                } else {
+                    self.dispatch(Input::CreateWorkspace { name });
+                }
+            }
             "register-form" => self.dispatch(Input::Register {
                 username: value("username"),
                 display_name: value("display_name"),
                 password: value("password"),
-                invite_code: value("invite_code"),
+                invite_code: invite_code_from(&value("invite_code")),
             }),
             "create-channel-form" => {
                 let private = field("private").is_some_and(|f| f.checked());
@@ -1695,6 +1875,13 @@ impl App {
     fn on_input(self: &Rc<Self>, target: &Element) {
         match target.id().as_str() {
             id @ ("draft" | "thread-draft") => self.typed(id),
+            "invite-code" => {
+                if let Some(field) = input("invite-code") {
+                    let code = invite_code_from(&field.value());
+                    self.ui.borrow_mut().invite = code.clone();
+                    self.dispatch(Input::PreviewInvitation { code });
+                }
+            }
             "browse-q" => {
                 if let Some(field) = input("browse-q") {
                     self.dispatch(Input::SetBrowseQuery(field.value()));

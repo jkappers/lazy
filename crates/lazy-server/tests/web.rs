@@ -5,11 +5,11 @@ mod common;
 
 use common::*;
 use futures_util::StreamExt;
-use lazy_domain::{OperationId, Username};
+use lazy_domain::{DisplayName, OperationId, Username};
 use lazy_protocol::api::paths;
 use lazy_protocol::{
-    BootstrapResponse, ClientFrame, ErrorCode, LoginRequest, Password, ServerFrame,
-    WebSessionResponse,
+    BootstrapResponse, ClientFrame, ErrorCode, InviteCode, LoginRequest, Password, RegisterRequest,
+    ServerFrame, WebSessionResponse,
 };
 use lazy_server::IntegrationOptions;
 use sqlx::PgPool;
@@ -373,4 +373,64 @@ async fn without_a_web_client_nothing_is_served(pool: PgPool) {
     let response = app.http.get(app.url("/")).send().await.unwrap();
     assert_eq!(response.status(), 404);
     app.server.shutdown().await.unwrap();
+}
+
+#[sqlx::test]
+async fn registering_on_the_web_signs_in_with_a_cookie_and_says_why_a_code_fails(pool: PgPool) {
+    let web = WebDir::new();
+    let app = start(pool, &web).await;
+    let body = |name: &str, code: Option<&str>| RegisterRequest {
+        username: Username::parse(name).unwrap(),
+        display_name: DisplayName::parse("Ada Lovelace").unwrap(),
+        password: Password::new(PASSWORD),
+        invite_code: code.map(InviteCode::new),
+    };
+    let post = |request: RegisterRequest| {
+        app.http
+            .post(app.url(paths::WEB_REGISTER))
+            .header(paths::WEB_REQUEST_HEADER, "1")
+            .json(&request)
+            .send()
+    };
+
+    // A code that is not one: refused, and no account is made.
+    let response = post(body("ada", Some("NOTAREALINVITECODE00")))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 400);
+    let error: lazy_protocol::ApiError = response.json().await.unwrap();
+    assert_eq!(error.code, ErrorCode::InvitationInvalid);
+    let response = app
+        .http
+        .post(app.url(paths::WEB_LOGIN))
+        .header(paths::WEB_REQUEST_HEADER, "1")
+        .json(&login_body("ada"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        response.status(),
+        401,
+        "the failed registration made nothing"
+    );
+
+    // Without a code on an open server: an account and a cookie, and the token stays out of the body.
+    let response = post(body("ada", None)).await.unwrap();
+    assert!(response.status().is_success(), "{}", response.status());
+    let set_cookie = response
+        .headers()
+        .get("set-cookie")
+        .expect("a cookie")
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert!(set_cookie.starts_with("lazy_session=lzy_"), "{set_cookie}");
+    let json: serde_json::Value = response.json().await.unwrap();
+    assert!(json.get("token").is_none());
+
+    // The name is taken, said as such.
+    let response = post(body("ada", None)).await.unwrap();
+    assert_eq!(response.status(), 409);
+    let error: lazy_protocol::ApiError = response.json().await.unwrap();
+    assert_eq!(error.code, ErrorCode::UsernameTaken);
 }

@@ -814,7 +814,55 @@ impl Runtime {
             }
             Effect::OpenNotificationSettings => {}
             // ----- What the web client does not offer -----
-            Effect::CreateWorkspace { .. } => self.refuse(ActionKind::CreateWorkspace),
+            Effect::CreateWorkspace { workspace, request } => self.spawn(async move {
+                // One attempt: the core repeats the (idempotent) request with the same id.
+                let result = api::put::<lazy_protocol::JoinedWorkspace, _>(
+                    &paths::workspace(workspace),
+                    &request,
+                )
+                .await
+                .map(|joined| ActionOutcome::Joined(Box::new(joined.workspace)));
+                Input::ActionResult {
+                    kind: ActionKind::CreateWorkspace,
+                    result,
+                }
+            }),
+            Effect::LoadInvitations {
+                workspace,
+                generation,
+            } => self.spawn(async move {
+                let path = paths::invitations(workspace);
+                let result =
+                    api::retry_read(|| api::get::<lazy_protocol::InvitationList>(&path)).await;
+                Input::InvitationsLoaded { generation, result }
+            }),
+            Effect::CancelInvitations => {}
+            Effect::UpdateWorkspace { workspace, request } => self.spawn(async move {
+                // Idempotent: a lost answer is simply asked again.
+                let path = paths::workspace(workspace);
+                let result = api::retry_read(|| {
+                    api::patch::<lazy_protocol::WorkspaceResponse, _>(&path, &request)
+                })
+                .await
+                .map(|response| ActionOutcome::Workspace(response.workspace));
+                Input::ActionResult {
+                    kind: ActionKind::UpdateWorkspace,
+                    result,
+                }
+            }),
+            Effect::CreateInvitation { workspace, request } => self.spawn(async move {
+                // One attempt: creating carries no operation id, so repeating could make two.
+                let result = api::post::<lazy_protocol::CreatedInvitation, _>(
+                    &paths::invitations(workspace),
+                    &request,
+                )
+                .await
+                .map(ActionOutcome::InvitationCreated);
+                Input::ActionResult {
+                    kind: ActionKind::CreateInvitation,
+                    result,
+                }
+            }),
             Effect::SetAvatar { .. } | Effect::RemoveAvatar => self.refuse(ActionKind::SetAvatar),
             other => self.unsupported(&format!("{other:?}").chars().take(60).collect::<String>()),
         }

@@ -29,7 +29,7 @@ web-sys = { version = "0.3", features = [
     "EventTarget", "File", "FileList", "FocusEvent", "Headers", "HtmlElement", "HtmlInputElement",
     "HtmlTextAreaElement", "InputEvent", "KeyboardEvent", "Location", "MessageEvent", "MouseEvent",
     "Node", "NodeList", "Request", "RequestCredentials", "RequestInit", "Response", "Storage",
-    "Url", "WebSocket", "Window", "Notification", "NotificationOptions", "NotificationPermission",
+    "Url", "Clipboard", "WebSocket", "Window", "Notification", "NotificationOptions", "NotificationPermission",
     "VisibilityState", "ScrollBehavior", "ScrollIntoViewOptions", "ScrollLogicalPosition",
     "DragEvent", "CssStyleDeclaration", "AddEventListenerOptions", "HtmlCollection",
     "MediaQueryList", "Navigator", "Selection", "VisualViewport",

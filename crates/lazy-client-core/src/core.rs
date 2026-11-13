@@ -990,7 +990,7 @@ impl ClientCore {
             Input::Authenticated { user } => self.authenticated(user, &mut out),
             Input::AuthFailed(error) => {
                 self.note_request_error("auth", &error);
-                let message = self.admin.auth_failure(&error);
+                let message = self.admin.auth_failure(&error, self.server_facts());
                 self.set_phase(
                     SessionPhase::SignedOut {
                         last_error: Some(message),

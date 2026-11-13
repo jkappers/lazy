@@ -14,7 +14,7 @@ use lazy_domain::workspace::{
 use lazy_domain::{InvitationId, UserId, WorkspaceName, WorkspaceRole};
 use lazy_protocol::{
     CreateInvitationRequest, CreatedInvitation, ErrorCode, Invitation, InvitationList,
-    SetDeactivatedRequest, SetRoleRequest, UpdateWorkspaceRequest, Workspace,
+    ServerRegistration, SetDeactivatedRequest, SetRoleRequest, UpdateWorkspaceRequest, Workspace,
 };
 
 use crate::admin::{CreatedInvite, InvitationsView};
@@ -59,15 +59,33 @@ impl Administration {
 
     /// Words for a refused sign-in or registration. A registration the server refused for its
     /// invitation, or for the workspace being invite-only, says so.
-    pub(super) fn auth_failure(&self, error: &RequestError) -> String {
+    pub(super) fn auth_failure(
+        &self,
+        error: &RequestError,
+        facts: Option<crate::server::ServerFacts>,
+    ) -> String {
         match error {
+            RequestError::Rejected(api) if api.code == ErrorCode::InvalidCredentials => {
+                "That username and password don't match. Check both and try again.".to_owned()
+            }
             RequestError::Rejected(api) if self.registering => match api.code {
                 ErrorCode::InvitationInvalid => "That invite code isn't valid. It may have \
                      expired, been used up, or been revoked. Ask for a new one."
                     .to_owned(),
-                ErrorCode::Forbidden => "This workspace is invite-only. Ask an admin for an \
-                     invite code and enter it to join."
-                    .to_owned(),
+                ErrorCode::UsernameTaken => "That username is taken. Try another one.".to_owned(),
+                ErrorCode::Forbidden => match facts {
+                    Some(facts) if facts.registration == ServerRegistration::Closed => {
+                        "This server isn't taking new accounts. Ask an admin to add you.".to_owned()
+                    }
+                    Some(facts) if facts.setup_code_required => {
+                        "The setup code is missing or wrong. The server prints it when it \
+                         first starts."
+                            .to_owned()
+                    }
+                    _ => "This server is invite-only. Ask a team admin for an invite code or \
+                         link, then use Join a team."
+                        .to_owned(),
+                },
                 _ => error.message(),
             },
             _ => error.message(),

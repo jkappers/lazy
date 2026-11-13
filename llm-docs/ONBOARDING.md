@@ -238,7 +238,13 @@ digits works however it was configured. The old minimum was 16; a server whose s
 19 characters, or had other characters (`openssl rand -base64` output), will not restart until the
 variable is changed or removed.
 
+## The web client
+
+The browser (D47) follows the same ideas with fewer screens: one card with *Sign in*, *Join a team*, and *Start a team*; an invite link (`/web/?invite=CODE`) opens the join form with the code checked; after an owner's account, two optional steps (name the team, copy an invite link). See D47 for the rules.
+
 ## Not built yet
+
+- **Join requests** for people with no invite (they can only be told to ask an admin).
 
 - **A warning for `http://` to a host that is not on a private network.**
 - **A show/hide button on the password** (the field's masking is fixed when it is made).
