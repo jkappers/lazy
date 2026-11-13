@@ -251,17 +251,19 @@ pub(crate) fn header(core: &ClientCore, id: ConversationId) -> String {
     if let Some(partner) = direct_partner(core, id) {
         out.push_str(&presence_dot(core, partner));
     }
-    push!(out, "{}</h1>", esc(&conversation_name(core, id)));
+    if conversation.kind == ConversationKind::Channel
+        && conversation.visibility == lazy_domain::ChannelVisibility::Private
+    {
+        push!(
+            out,
+            "<span class=\"hd-lock\" title=\"Private channel\">{}<span class=\"sr-only\">Private channel: </span></span>",
+            icons::icon("lock")
+        );
+    }
     push!(
         out,
-        "<button type=\"button\" class=\"icon star{}\" data-action=\"favorite\" data-conv=\"{id}\" aria-pressed=\"{favorite}\" title=\"{}\">{}</button>",
-        if favorite { " on" } else { "" },
-        if favorite { "Unstar" } else { "Star" },
-        if favorite {
-            icons::icon("star-filled")
-        } else {
-            icons::icon("star")
-        }
+        "<span class=\"hd-name\">{}</span></h1>",
+        esc(&conversation_name(core, id))
     );
     if let Some(topic) = conversation.topic.as_deref().filter(|t| !t.is_empty()) {
         push!(
@@ -291,6 +293,17 @@ pub(crate) fn header(core: &ClientCore, id: ConversationId) -> String {
             conversation.member_count
         );
     }
+    push!(
+        out,
+        "<button type=\"button\" class=\"icon star{}\" data-action=\"favorite\" data-conv=\"{id}\" aria-pressed=\"{favorite}\" title=\"{}\" aria-label=\"Star\">{}</button>",
+        if favorite { " on" } else { "" },
+        if favorite { "Unstar" } else { "Star" },
+        if favorite {
+            icons::icon("star-filled")
+        } else {
+            icons::icon("star")
+        }
+    );
     push!(
         out,
         "<button type=\"button\" class=\"icon\" data-action=\"conversation-menu\" data-conv=\"{id}\" aria-label=\"More\">{}</button>",
@@ -596,11 +609,11 @@ mod tests {
     fn the_header_names_the_conversation_and_escapes_its_topic() {
         let world = testing::world();
         let html = header(&world.core, world.general);
-        assert!(html.contains("#general</h1>"), "{html}");
+        assert!(html.contains("#general</span></h1>"), "{html}");
         assert!(html.contains("Say &lt;hi&gt;"), "{html}");
         assert!(!html.contains("<hi>"));
         let html = header(&world.core, world.direct);
-        assert!(html.contains("Bo</h1>"), "{html}");
+        assert!(html.contains("Bo</span></h1>"), "{html}");
     }
 
     #[test]

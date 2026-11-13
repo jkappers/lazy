@@ -803,7 +803,7 @@ impl App {
             self.patch("header", String::new());
             self.patch(
                 "rows",
-                "<div class=\"empty\">Pick a conversation on the left.</div>".to_owned(),
+                "<div class=\"empty\"><img class=\"moss\" src=\"moss-welcome.webp\" alt=\"\" width=\"104\" height=\"104\"><p>Pick a conversation to start.</p></div>".to_owned(),
             );
             return;
         };
