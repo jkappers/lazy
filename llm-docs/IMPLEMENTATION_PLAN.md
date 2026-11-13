@@ -564,6 +564,7 @@ Goal: Lazy in a browser for people who cannot install the app, served by the ser
 - [X] Everyday messaging in a real browser: sign in, conversations, sending with Markdown, mentions, and emoji, editing, deleting, reactions, threads, files and pictures, direct and group conversations, channels (browse, join, create, leave, topic, rename), search, Jump to, unread counts, presence, notifications offer, sign-out
 - [X] Build: `scripts/build-web.sh`, and the Docker image builds and serves it
 - [X] The account menu (D48): the username shown, Settings a page at a time, and changing a password (server, core, app, and web)
+- [ ] Addresses (D51): every place has a path under `/web/` (conversation, thread, message), the server serves the page for them, reload and Back/Forward keep the place, and a message can be shared as a link. Built and unit-tested; the browser steps have not run
 - [ ] Deployed behind HTTPS (Coolify) and used by a person
 - [ ] Firefox and Safari, a phone, and a screen reader
 

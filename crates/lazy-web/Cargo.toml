@@ -32,7 +32,7 @@ web-sys = { version = "0.3", features = [
     "Url", "Clipboard", "WebSocket", "Window", "Notification", "NotificationOptions", "NotificationPermission",
     "VisibilityState", "ScrollBehavior", "ScrollIntoViewOptions", "ScrollLogicalPosition",
     "DragEvent", "CssStyleDeclaration", "AddEventListenerOptions", "HtmlCollection",
-    "MediaQueryList", "Navigator", "Selection", "VisualViewport",
+    "MediaQueryList", "Navigator", "History", "PopStateEvent", "Selection", "VisualViewport",
 ] }
 console_error_panic_hook = "0.1"
 

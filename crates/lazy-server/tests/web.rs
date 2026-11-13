@@ -351,6 +351,19 @@ async fn the_web_client_is_served_with_a_strict_policy(pool: PgPool) {
             .unwrap()
             .contains("javascript")
     );
+    // A route of the page (D51) is the page, with the same headers.
+    for path in ["/web/w/abc/c/def", "/web/w/abc/c/def/m/ghi", "/web/w/abc/"] {
+        let page = app.http.get(app.url(path)).send().await.unwrap();
+        assert_eq!(page.status(), 200, "{path}");
+        assert!(
+            page.headers()["content-security-policy"]
+                .to_str()
+                .unwrap()
+                .contains("default-src 'none'"),
+            "{path}"
+        );
+        assert!(page.text().await.unwrap().contains("<title>Lazy</title>"));
+    }
     // Outside the directory: nothing.
     let escape = app
         .http

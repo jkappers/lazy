@@ -292,6 +292,53 @@ await step("A bad code says so before the form is sent", async () => {
   await context.close();
 });
 await bob.screenshot({ path: `${shots}/15-bob.png` });
+// Addresses (D51).
+const route = /^\/web\/w\/[0-9a-f-]{36}\/c\/[0-9a-f-]{36}$/;
+const placeOf = (page) => new URL(page.url()).pathname;
+await step("Choosing a channel puts it in the address; a reload keeps the place", async () => {
+  await bob.locator("#sidebar .conv", { hasText: "plans" }).click();
+  await bob.waitForFunction(() => /\/c\/[0-9a-f-]{36}$/.test(location.pathname));
+  if (!route.test(placeOf(bob))) throw new Error("address: " + placeOf(bob));
+  const before = placeOf(bob);
+  await bob.reload();
+  await bob.locator("#sidebar .conv.active", { hasText: "plans" }).waitFor({ timeout: 15000 });
+  if (placeOf(bob) !== before) throw new Error("after reload: " + placeOf(bob));
+});
+await step("Back and forward move between channels", async () => {
+  const plans = placeOf(bob);
+  await bob.locator("#sidebar .conv:not(.active)").first().click();
+  await bob.waitForFunction((was) => location.pathname !== was, plans);
+  const other = placeOf(bob);
+  await bob.goBack();
+  await bob.locator("#sidebar .conv.active", { hasText: "plans" }).waitFor({ timeout: 8000 });
+  if (placeOf(bob) !== plans) throw new Error("back: " + placeOf(bob));
+  await bob.goForward();
+  await bob.waitForFunction((want) => location.pathname === want, other);
+});
+await step("A copied message link opens that message after signing in", async () => {
+  await bob.locator("#sidebar .conv", { hasText: "plans" }).click();
+  await bob.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: base });
+  const row = bob.locator(".msg", { hasText: "ship the web client" });
+  await row.hover();
+  await row.locator(".msg-actions [data-action=copy-message-link]").click();
+  const link = await bob.evaluate(() => navigator.clipboard.readText());
+  if (!/\/web\/w\/[0-9a-f-]{36}\/c\/[0-9a-f-]{36}\/m\/[0-9a-f-]{36}$/.test(link)) throw new Error("link: " + link);
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const guest = await context.newPage();
+  await guest.goto(link);
+  await guest.fill("input[name=username]", "ada");
+  await guest.fill("input[name=password]", "a brand new password");
+  await guest.click("#signin-submit");
+  await guest.locator(".msg", { hasText: "ship the web client" }).waitFor({ timeout: 15000 });
+  if (!placeOf(guest).includes("/m/")) throw new Error("link lost: " + placeOf(guest));
+  await context.close();
+});
+await step("An address that is nothing shows the default and fixes the address", async () => {
+  const nil = "00000000-0000-0000-0000-000000000000";
+  await bob.goto(`${base}/web/w/${nil}/c/${nil}`);
+  await bob.locator("#sidebar .conv.active").waitFor({ timeout: 15000 });
+  await bob.waitForFunction(() => /\/c\/[0-9a-f-]{36}$/.test(location.pathname) && !location.pathname.includes("00000000-0000"));
+});
 await step("A phone-sized window: the sidebar slides over", async () => {
   await bob.setViewportSize({ width: 390, height: 760 });
   await bob.waitForTimeout(400);

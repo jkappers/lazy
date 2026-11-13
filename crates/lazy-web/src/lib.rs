@@ -11,6 +11,7 @@
 mod api;
 mod app;
 mod realtime;
+mod route;
 mod runtime;
 mod store;
 mod view;

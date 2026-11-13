@@ -32,7 +32,7 @@ use lazy_protocol::api::paths;
 use lazy_protocol::{
     LoginRequest, RegisterRequest, SessionResponse, SessionToken, WebSessionResponse,
 };
-use tower_http::services::ServeDir;
+use tower_http::services::{ServeDir, ServeFile};
 use tower_http::set_header::SetResponseHeaderLayer;
 
 use crate::accounts;
@@ -240,7 +240,11 @@ pub(crate) fn files(web_dir: Option<PathBuf>) -> Router<AppState> {
                 HeaderValue::from_static("no-cache"),
             ))
     };
-    let served = headers(Router::new().nest_service(&app, ServeDir::new(dir).precompressed_gzip()));
+    // A path that is no file is a route of the page (D51): it gets the page, with 200.
+    let page = ServeFile::new(dir.join("index.html"));
+    let served = headers(
+        Router::new().nest_service(&app, ServeDir::new(dir).precompressed_gzip().fallback(page)),
+    );
     Router::new()
         .route(
             paths::WEB_APP,

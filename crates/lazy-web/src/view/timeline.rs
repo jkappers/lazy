@@ -558,6 +558,12 @@ fn actions(
             icon("reply")
         );
     }
+    push!(
+        out,
+        "<button type=\"button\" title=\"Copy link\" aria-label=\"Copy link\"{}>{}</button>",
+        ids("copy-message-link"),
+        icon("link")
+    );
     if core.can_edit_message(conversation, message) {
         push!(
             out,

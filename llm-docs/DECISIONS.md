@@ -1031,3 +1031,14 @@ Found when someone typed a wrong invitation code and noticed nothing slowed them
 - The server binary runs with the limits on. `IntegrationOptions::default()` has them off so tests and embedders are not slowed; `tests/throttle.rs` turns them on.
 
 **Not done.** Usernames can still be found through registration's "taken" (the per-address registration limit slows that but does not stop it). Limits do not hold across several server processes. No lockout notice goes to the account's owner, and sessions are not listed.
+
+## D51. Addresses in the web client
+
+Goal: every place in the web client has a URL, so a reload, Back, and a pasted link all land where the person was. Before this the address never changed from `/web/`. Issues and documents (with ids) will need the same.
+
+- **Paths, not a hash.** Under `/web/`: `w/{workspace}`, `w/{ws}/c/{conversation}`, `w/{ws}/c/{conv}/m/{message}` (a shared message, scrolled to), `w/{ws}/c/{conv}/t/{root}` (a thread open beside its conversation). `?invite=CODE` is unchanged. A path that names nothing is the default place, never an error page. `crates/lazy-web/src/route.rs` is the one place that parses and writes them (pure, tested natively); a new feature adds a variant, a parse and a path arm, and one arm in `App::apply_route`.
+- **Server.** A path under `/web/` that is not a file gets `index.html` with 200 and the same security headers (`ServeDir::fallback`). The page has `<base href="/web/">` so its relative files load from any depth.
+- **Address from page, page from address.** `App::sync_address` writes the address after every batch of inputs: `pushState` for what a person did, `replaceState` for the first sync, for what the address itself caused, and when `?invite=` is still in it. `popstate` and the opening address set a pending route, applied once the session is ready (so a signed-out visitor signs in and then lands there). The core does the work: `SwitchWorkspace`, `SelectConversation`, `OpenThread`, and `OpenPermalink` (which says why when a message cannot be shown). A shared message stays in the address while its conversation is shown.
+- **Back.** A thread opened from a conversation adds an entry, so Back closes it. The phone shell's back (`go_back`) does `history.back()` for such a thread instead of adding a forward entry. Panes, menus, and dialogs are not in the address.
+- **Share.** A message's "Copy link" button puts `https://host/web/w/…/c/…/m/…` on the clipboard.
+- **Not done.** A route to a conversation that is missing or not visible falls back to the default without saying so (a message route gets the core's notice). Slugs are not added; ids decide.

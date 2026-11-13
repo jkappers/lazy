@@ -33,6 +33,7 @@ use web_sys::{
     Document, Element, Event, HtmlElement, HtmlInputElement, HtmlTextAreaElement, KeyboardEvent,
 };
 
+use crate::route::Route;
 use crate::runtime::Runtime;
 use crate::view::time::BrowserClock;
 use crate::view::timeline::{Place, Row};
@@ -91,6 +92,14 @@ pub(crate) struct App {
     page: RefCell<Page>,
     /// A channel joined from the directory, to open once the core has it.
     open_when_joined: Cell<Option<ConversationId>>,
+    /// A route from the address (opened page, back/forward) still to be shown, once signed in.
+    pending_route: Cell<Option<Route>>,
+    /// The next address change replaces the entry instead of adding one (it follows the address).
+    replace_url: Cell<bool>,
+    /// The open thread added a history entry, so Back (or the phone shell's back) can close it.
+    thread_pushed: Cell<bool>,
+    /// The address has been brought in line with the page at least once.
+    url_synced: Cell<bool>,
     /// Which composer the file chooser is for.
     attach_target: Cell<Option<ComposerTarget>>,
     /// Where the emoji picker was opened, to place it.
@@ -168,6 +177,10 @@ pub(crate) fn start() {
             shown_editing: None,
         }),
         open_when_joined: Cell::new(None),
+        pending_route: Cell::new(None),
+        replace_url: Cell::new(false),
+        thread_pushed: Cell::new(false),
+        url_synced: Cell::new(false),
         attach_target: Cell::new(None),
         picker_anchor: RefCell::new(None),
     });
@@ -192,6 +205,18 @@ pub(crate) fn start() {
             .user_agent()
             .is_ok_and(|agent| agent.contains("LazyShell/"));
         view::html::set_in_shell(shell);
+        // The address may name a place to open once signed in (D51).
+        if let Ok(path) = window.location().pathname() {
+            let route = Route::parse(&path);
+            if route != Route::Home {
+                app.pending_route.set(Some(route));
+            }
+        }
+        let on_pop = app.clone();
+        let popped = Closure::<dyn Fn()>::new(move || on_pop.on_popstate());
+        let _ =
+            window.add_event_listener_with_callback("popstate", popped.as_ref().unchecked_ref());
+        popped.forget();
         let back = Closure::<dyn Fn() -> bool>::new(go_back);
         let _ = js_sys::Reflect::set(&window, &JsValue::from_str("lazyBack"), back.as_ref());
         back.forget();
@@ -237,6 +262,7 @@ impl App {
         }
         self.draining.set(false);
         self.after_inputs();
+        self.follow_address();
         self.request_frame();
     }
 
@@ -275,6 +301,132 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    /// Shows the route the address names, once signed in, then keeps the address in line with
+    /// the page (D51): a new entry for what a person does, the same entry for what the address
+    /// itself caused.
+    fn follow_address(self: &Rc<Self>) {
+        if !matches!(self.core.borrow().phase(), SessionPhase::Ready) {
+            return;
+        }
+        if let Some(route) = self.pending_route.take() {
+            let was = self.replace_url.replace(true);
+            self.apply_route(route);
+            self.replace_url.set(was);
+        }
+        self.sync_address();
+    }
+
+    fn apply_route(self: &Rc<Self>, route: Route) {
+        let inputs = {
+            let core = self.core.borrow();
+            let known = |ws| core.workspaces().iter().any(|info| info.workspace.id == ws);
+            let mut inputs = Vec::new();
+            match route {
+                Route::Home => {}
+                Route::Workspace(ws) if known(ws) => {
+                    inputs.push(Input::SwitchWorkspace(ws));
+                    if core.open_thread().is_some() {
+                        inputs.push(Input::CloseThread);
+                    }
+                }
+                Route::Conversation(ws, conversation)
+                    if known(ws) && core.conversation(conversation).is_some() =>
+                {
+                    inputs.push(Input::SwitchWorkspace(ws));
+                    if core.open_thread().is_some() {
+                        inputs.push(Input::CloseThread);
+                    }
+                    inputs.push(Input::SelectConversation(conversation));
+                }
+                Route::Thread(ws, conversation, root)
+                    if known(ws) && core.conversation(conversation).is_some() =>
+                {
+                    inputs.push(Input::SwitchWorkspace(ws));
+                    inputs.push(Input::OpenThread { conversation, root });
+                }
+                // The core says why when it cannot (not a member, deleted, not joined).
+                Route::Message(workspace_id, conversation_id, message_id) => {
+                    inputs.push(Input::OpenPermalink(lazy_domain::Permalink {
+                        workspace_id,
+                        conversation_id,
+                        message_id,
+                    }));
+                }
+                // Not there for this person: the page keeps its own default.
+                Route::Workspace(_) | Route::Conversation(..) | Route::Thread(..) => {}
+            }
+            inputs
+        };
+        if !inputs.is_empty() {
+            self.ui.borrow_mut().sidebar_open = false;
+        }
+        for input in inputs {
+            self.dispatch(input);
+        }
+    }
+
+    /// The route of what the page shows now.
+    fn route_now(&self) -> Option<Route> {
+        let core = self.core.borrow();
+        if !matches!(core.phase(), SessionPhase::Ready) {
+            return None;
+        }
+        let ws = core.primary_workspace()?.workspace.id;
+        Some(match (core.open_thread(), core.selected_conversation()) {
+            (Some(thread), _) => Route::Thread(ws, thread.conversation, thread.root),
+            (None, Some(conversation)) => Route::Conversation(ws, conversation),
+            (None, None) => Route::Workspace(ws),
+        })
+    }
+
+    fn sync_address(&self) {
+        if self.pending_route.get().is_some() {
+            return;
+        }
+        let Some(target) = self.route_now() else {
+            return;
+        };
+        let Some(window) = web_sys::window() else {
+            return;
+        };
+        let location = window.location();
+        let path = location.pathname().unwrap_or_default();
+        let search = location.search().unwrap_or_default();
+        let current = Route::parse(&path);
+        // A shared message stays in the address while its conversation is what is shown.
+        let keeps = matches!((current, target), (Route::Message(w, c, _), Route::Conversation(tw, tc)) if w == tw && c == tc);
+        self.thread_pushed
+            .set(self.thread_pushed.get() && matches!(target, Route::Thread(..)));
+        if (keeps || path == target.to_path()) && search.is_empty() {
+            self.url_synced.set(true);
+            return;
+        }
+        let replace = self.replace_url.get() || !self.url_synced.get() || !search.is_empty();
+        let Ok(history) = window.history() else {
+            return;
+        };
+        let url = target.to_path();
+        let _ = if replace {
+            history.replace_state_with_url(&JsValue::NULL, "", Some(&url))
+        } else {
+            history.push_state_with_url(&JsValue::NULL, "", Some(&url))
+        };
+        if !replace && matches!(target, Route::Thread(..)) && !matches!(current, Route::Thread(..))
+        {
+            self.thread_pushed.set(true);
+        }
+        self.url_synced.set(true);
+    }
+
+    /// Back or forward: the address is the truth now.
+    fn on_popstate(self: &Rc<Self>) {
+        let path = web_sys::window()
+            .and_then(|window| window.location().pathname().ok())
+            .unwrap_or_default();
+        self.pending_route.set(Some(Route::parse(&path)));
+        self.follow_address();
     }
 
     /// Follow-ups that need the inputs to have settled.
@@ -1808,6 +1960,26 @@ impl App {
                 }
                 element.set_text_content(Some("Copied"));
             }
+            // The address of one message (D51): opens in this client for anyone in the team.
+            "copy-message-link" => {
+                let workspace = self
+                    .core
+                    .borrow()
+                    .primary_workspace()
+                    .map(|info| info.workspace.id);
+                if let (Some(workspace), Some(conversation), Some(message), Some(window)) =
+                    (workspace, conv(), msg(), web_sys::window())
+                {
+                    let path = Route::Message(workspace, conversation, message).to_path();
+                    if let Ok(origin) = window.location().origin() {
+                        let _ = window
+                            .navigator()
+                            .clipboard()
+                            .write_text(&format!("{origin}{path}"));
+                        let _ = element.set_attribute("title", "Link copied");
+                    }
+                }
+            }
             "permalink" => {
                 if let Some(link) = lazy_domain::Permalink::parse(&attr("url")) {
                     self.dispatch(Input::OpenPermalink(link));
@@ -2579,6 +2751,13 @@ fn go_back() -> bool {
         return true;
     }
     if app.core.borrow().open_thread().is_some() {
+        // The thread added an entry: leaving it by Back keeps history and page in step.
+        if app.thread_pushed.get()
+            && let Some(history) = web_sys::window().and_then(|window| window.history().ok())
+        {
+            let _ = history.back();
+            return true;
+        }
         app.dispatch(Input::CloseThread);
         return true;
     }
