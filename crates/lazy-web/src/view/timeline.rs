@@ -63,10 +63,7 @@ fn history_row(core: &ClientCore, id: ConversationId) -> String {
                 Some(ConversationKind::Channel) => {
                     format!("This is the very beginning of {}.", esc(&name))
                 }
-                _ => format!(
-                    "This is the beginning of your conversation with {}.",
-                    esc(&name)
-                ),
+                _ => "This is the beginning of your conversation.".to_owned(),
             };
             let quiet = if core.timeline(id).is_empty() {
                 "<p class=\"history-hint\">Nothing here yet. Write the first message below.</p>"
@@ -74,8 +71,7 @@ fn history_row(core: &ClientCore, id: ConversationId) -> String {
                 ""
             };
             format!(
-                "<div class=\"history start\"><h2>{}</h2><p>{text}</p>{quiet}</div>",
-                esc(&name)
+                "<div class=\"history start\"><p>{text}</p>{quiet}</div>"
             )
         }
         HistoryStatus::Failed { message } => format!(

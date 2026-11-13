@@ -263,7 +263,6 @@ button.small, .dlg-buttons button:not(.primary) {
 .empty p { margin: 0; }
 .history { padding: 12px 20px; color: var(--muted); font-size: 14px; text-align: center; }
 .history.start { text-align: left; padding: 24px 20px 8px; }
-.history.start h2 { margin: 0 0 4px; font-size: 22px; color: var(--text); }
 .history.start p { margin: 0; }
 .history.start .history-hint { margin-top: 4px; font-size: 14px; }
 .history.failed { display: flex; align-items: center; justify-content: center; gap: 6px; color: var(--danger); }
