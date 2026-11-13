@@ -132,6 +132,16 @@ pub(crate) enum Setup {
     Invite,
 }
 
+/// An invitation emailed from the setup step, for the list under the form.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Emailed {
+    pub id: lazy_domain::InvitationId,
+    pub email: String,
+    /// The server sent it. When not, `link` is what to send by hand.
+    pub sent: bool,
+    pub link: String,
+}
+
 /// The page's own state.
 #[derive(Debug, Default)]
 pub(crate) struct Ui {
@@ -157,6 +167,10 @@ pub(crate) struct Ui {
     pub setup: Option<Setup>,
     /// A setup step was sent and its answer has not been seen.
     pub setup_sent: bool,
+    /// The link anyone can use (7 days), kept apart from the one-person links that are emailed.
+    pub setup_link: Option<String>,
+    /// Invitations emailed in the invite step, oldest first.
+    pub setup_emailed: Vec<Emailed>,
     /// The sidebar is open over the conversation (narrow screens).
     pub sidebar_open: bool,
     /// A password change was sent and its answer has not been seen.

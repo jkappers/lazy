@@ -154,6 +154,7 @@ Set these in `.env` (Docker Compose) or in the environment, or pass them as opti
 | `LAZY_EVENT_RETENTION_DAYS` | `30` | Days of history kept. `0` keeps everything. |
 | `LAZY_MAX_ATTACHMENT_BYTES` | 25 MiB | The largest upload. |
 | `LAZY_TRUSTED_PROXY` | `false` (`true` in the Coolify file) | Set it when a reverse proxy (Traefik, Caddy, nginx) sits in front of the server. Signing in, registering, and checking a code are limited per address, and behind a proxy the address is the last one in `X-Forwarded-For`. Without it everyone behind the proxy shares one allowance; with it and no proxy, a client can claim any address. |
+| `LAZY_SMTP_URL`, `LAZY_MAIL_FROM` | unset | Send invitation email (D52). Set both or neither: `smtps://user:pass@host:465` (or `smtp://localhost:1025` for a local catcher) and a sender such as `Lazy <invites@example.com>`. Unset, an admin who types an address is shown the invite link to send themself. |
 | `LAZY_LOG`, `LAZY_LOG_FORMAT` | `info,sqlx=warn`, `text` | Logging. Passwords, codes, and message text are never logged. |
 
 Back up the database and the attachments volume together: the database says which files exist, and the volume holds their bytes. The full list of settings is in [llm-docs/DEPLOY.md](llm-docs/DEPLOY.md) and [llm-docs/SERVER.md](llm-docs/SERVER.md).

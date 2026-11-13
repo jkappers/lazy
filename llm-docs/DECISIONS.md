@@ -1042,3 +1042,16 @@ Goal: every place in the web client has a URL, so a reload, Back, and a pasted l
 - **Back.** A thread opened from a conversation adds an entry, so Back closes it. The phone shell's back (`go_back`) does `history.back()` for such a thread instead of adding a forward entry. Panes, menus, and dialogs are not in the address.
 - **Share.** A message's "Copy link" button puts `https://host/web/w/…/c/…/m/…` on the clipboard.
 - **Not done.** A route to a conversation that is missing or not visible falls back to the default without saying so (a message route gets the core's notice). Slugs are not added; ids decide.
+
+## D52. Inviting by email
+
+Goal: an admin types an address and the person gets a link that opens the join form with the code in. Links and codes already worked (D22, D29, D47); only the sending was by hand. This supersedes D29's "no links" line and the "email links" note in `ONBOARDING.md` for invitations only: there is still no email identity, no password reset, and no email sign-in.
+
+- **Not bound to the address.** `POST /v1/workspaces/{id}/invitations` takes an optional `email`. The invitation is made single-use (`max_uses` unset or 1, else `invalid_request`), and the address is stored as `invitee_email` for the admin's list. It is not a check: whoever holds the code can use it, as with any invitation. Binding needs a verified email on the account, which users do not have.
+- **One request, not a re-send.** Only the code's hash is kept, so the email is sent in the request that makes the invitation. The response says `emailed`. If the server has no mail set up or the send fails, the invitation exists anyway, `emailed` is false, and the client shows the link to send by hand. Nothing is retried or queued.
+- **SMTP, optional.** `LAZY_SMTP_URL` (`smtps://user:pass@host:465`, or `smtp://localhost:1025` for a catcher) and `LAZY_MAIL_FROM`, both or neither. `lettre` with rustls (`crates/lazy-server/src/mail.rs`). Unset means `Mailer::Disabled`. Tests use `Mailer::capture()` and read its outbox.
+- **The message** is fixed text and HTML with the workspace name, the inviter's display name, the link (`{public_url}/web/?invite=CODE`), and the expiry. Only the invitee's address (one address, at most 254 characters, parsed) reaches a header; names are escaped in the HTML. The code and address are never logged.
+- **Limit.** An email costs a send, so each signed-in person gets 20 at once and one more every 30 seconds (`AuthLimits::invite_email_per_user`, D50's token buckets). A refused request makes no invitation.
+- **Web client only for now.** The setup step after "Start a team" has an email field; sent addresses are listed, a failed one shows its own link, and the link for anyone stays in its box. There is still no invite screen for an admin later (desktop and phones: later). The protocol additions (`email`, `invitee_email`, `emailed`) are optional and `PROTOCOL_VERSION` is unchanged.
+- **Not done.** Resending, listing a pending address with a revoke button in the web client, bounce handling, and a per-workspace limit.
+

@@ -881,6 +881,10 @@ impl fmt::Debug for Input {
                 .field("expires_in_secs", expires_in_secs)
                 .field("max_uses", max_uses)
                 .finish(),
+            Input::EmailInvitation { email } => f
+                .debug_struct("EmailInvitation")
+                .field("email", &Text(email))
+                .finish(),
             Input::RevokeInvitation(v0) => f.debug_tuple("RevokeInvitation").field(v0).finish(),
             Input::DismissCreatedInvitation => f.write_str("DismissCreatedInvitation"),
             Input::SwitchWorkspace(v0) => f.debug_tuple("SwitchWorkspace").field(v0).finish(),

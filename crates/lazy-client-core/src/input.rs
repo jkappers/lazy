@@ -852,6 +852,11 @@ pub enum Input {
         expires_in_secs: Option<u64>,
         max_uses: Option<u32>,
     },
+    /// Create a single-use invitation (7 days) and have the server email its link to `email`. The
+    /// created invitation says whether the email went out (`emailed`); if not, share the link.
+    EmailInvitation {
+        email: String,
+    },
     RevokeInvitation(InvitationId),
     /// Forget the code that was shown after creating an invitation.
     DismissCreatedInvitation,

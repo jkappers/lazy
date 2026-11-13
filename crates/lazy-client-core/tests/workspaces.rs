@@ -1449,8 +1449,10 @@ fn an_invitation_made_in_one_workspace_never_shows_its_code_in_another() {
             max_uses: None,
             uses: 0,
             state: lazy_protocol::InvitationState::Active,
+            invitee_email: None,
         },
         code: InviteCode::new(CODE),
+        emailed: false,
     };
     fx.driver.send(Input::ActionResult {
         kind: ActionKind::CreateInvitation,

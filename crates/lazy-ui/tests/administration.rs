@@ -476,6 +476,7 @@ impl World {
             max_uses: max,
             uses,
             state,
+            invitee_email: None,
         }
     }
 
@@ -808,6 +809,7 @@ fn an_invitation_is_made_with_the_chosen_expiry_and_uses_and_its_code_shows_once
                 lazy_protocol::CreatedInvitation {
                     invitation: created,
                     code: InviteCode::new(CODE),
+                    emailed: false,
                 },
             )),
         },
@@ -892,6 +894,7 @@ fn closing_the_dialog_forgets_a_code_that_was_never_dismissed(cx: &mut TestAppCo
                         60,
                     ),
                     code: InviteCode::new(CODE),
+                    emailed: false,
                 },
             )),
         },

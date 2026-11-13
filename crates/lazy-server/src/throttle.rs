@@ -47,6 +47,9 @@ pub struct AuthLimits {
     pub login_per_username: Option<Rate>,
     pub register_per_address: Option<Rate>,
     pub preview_per_address: Option<Rate>,
+    /// Invitation emails one signed-in person may send (D52); keeps the server from being used
+    /// to mail strangers.
+    pub invite_email_per_user: Option<Rate>,
 }
 
 impl AuthLimits {
@@ -55,6 +58,7 @@ impl AuthLimits {
         login_per_username: None,
         register_per_address: None,
         preview_per_address: None,
+        invite_email_per_user: None,
     };
 
     /// Ten wrong passwords from one address, then one more every six seconds; five against one
@@ -76,6 +80,11 @@ impl AuthLimits {
         preview_per_address: Some(Rate {
             burst: 30,
             refill_every: Duration::from_secs(2),
+        }),
+        // Twenty invitation emails at once (a team onboarding), then one every thirty seconds.
+        invite_email_per_user: Some(Rate {
+            burst: 20,
+            refill_every: Duration::from_secs(30),
         }),
     };
 }
@@ -171,6 +180,7 @@ pub struct AuthThrottle {
     login_username: Limiter<String>,
     register_address: Limiter<IpAddr>,
     preview_address: Limiter<IpAddr>,
+    invite_email_user: Limiter<uuid::Uuid>,
 }
 
 /// What a person who is out of attempts is told.
@@ -184,6 +194,7 @@ impl AuthThrottle {
             login_username: Limiter::new(limits.login_per_username),
             register_address: Limiter::new(limits.register_per_address),
             preview_address: Limiter::new(limits.preview_per_address),
+            invite_email_user: Limiter::new(limits.invite_email_per_user),
         }
     }
 
@@ -214,6 +225,12 @@ impl AuthThrottle {
     pub fn register_attempt(&self, address: IpAddr) -> Result<(), Wait> {
         self.register_address
             .take(&bucket_address(address), Instant::now())
+            .map_err(Wait)
+    }
+
+    pub fn invite_email_attempt(&self, user: uuid::Uuid) -> Result<(), Wait> {
+        self.invite_email_user
+            .take(&user, Instant::now())
             .map_err(Wait)
     }
 

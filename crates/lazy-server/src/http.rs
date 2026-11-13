@@ -1324,10 +1324,18 @@ async fn create_invitation(
     Auth(principal): Auth,
     ApiPath(workspace_id): ApiPath<WorkspaceId>,
     ApiJson(request): ApiJson<CreateInvitationRequest>,
-) -> Result<Json<CreatedInvitation>, AppError> {
-    admin::create_invitation(&state.pool, principal.user_id, workspace_id, request)
-        .await
-        .map(Json)
+) -> Result<Json<CreatedInvitation>, crate::throttle::Gated> {
+    // An email costs a send, so it counts against the sender's allowance before anything is made.
+    if request.email.is_some() {
+        state
+            .integrations
+            .throttle
+            .invite_email_attempt(principal.user_id.as_uuid())?;
+    }
+    let mut created =
+        admin::create_invitation(&state.pool, principal.user_id, workspace_id, request).await?;
+    admin::email_invitation(&state, principal.user_id, &mut created).await;
+    Ok(Json(created))
 }
 
 async fn revoke_invitation(

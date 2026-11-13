@@ -38,6 +38,8 @@ getrandom.workspace = true
 # Thumbnails and the dimensions of uploaded images: the four raster formats that are shown inline,
 # and nothing else (no AVIF, TIFF, EXR, ..., and no rayon).
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+# Invitation emails over SMTP (rustls, system roots; aws-lc-rs is already built for reqwest).
+lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "tokio1", "tokio1-rustls", "aws-lc-rs", "rustls-native-certs"] }
 # Talking to GitHub's API (rustls).
 reqwest.workspace = true
 serde.workspace = true

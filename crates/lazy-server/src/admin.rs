@@ -301,6 +301,7 @@ type InvitationRow = (
     Option<i32>,
     i32,
     String,
+    Option<String>,
 );
 
 /// The columns of an invitation, with its state worked out by the database's clock: revoked first,
@@ -311,12 +312,13 @@ macro_rules! invitation_columns {
          CASE WHEN i.revoked_at IS NOT NULL THEN 'revoked' \
               WHEN i.max_uses IS NOT NULL AND i.uses >= i.max_uses THEN 'used_up' \
               WHEN i.expires_at <= now() THEN 'expired' \
-              ELSE 'active' END AS state"
+              ELSE 'active' END AS state, i.invitee_email"
     };
 }
 
 fn invitation_from_row(row: InvitationRow) -> Result<Invitation, AppError> {
-    let (id, workspace, created_by, created_at, expires_at, max_uses, uses, state) = row;
+    let (id, workspace, created_by, created_at, expires_at, max_uses, uses, state, invitee_email) =
+        row;
     Ok(Invitation {
         id: InvitationId::from_uuid(id),
         workspace_id: WorkspaceId::from_uuid(workspace),
@@ -336,6 +338,7 @@ fn invitation_from_row(row: InvitationRow) -> Result<Invitation, AppError> {
                 )));
             }
         },
+        invitee_email,
     })
 }
 
@@ -363,6 +366,17 @@ pub async fn create_invitation(
             "an invitation can be used between 1 and {MAX_INVITE_USES} times"
         )));
     }
+    let email = request.email.as_deref().map(parse_invitee).transpose()?;
+    if email.is_some() && request.max_uses.is_some_and(|uses| uses != 1) {
+        return Err(AppError::invalid(
+            "an invitation sent by email is for one person: leave max_uses unset or 1",
+        ));
+    }
+    let max_uses = if email.is_some() {
+        Some(1)
+    } else {
+        request.max_uses
+    };
     let mut tx = pool.begin().await?;
     lock_workspace(&mut tx, workspace).await?;
     require_manager(&mut tx, workspace, actor).await?;
@@ -384,8 +398,8 @@ pub async fn create_invitation(
     let id = InvitationId::generate();
     let row: InvitationRow = sqlx::query_as(concat!(
         "WITH i AS ( \
-             INSERT INTO workspace_invitations (id, workspace_id, code_hash, created_by, expires_at, max_uses) \
-             VALUES ($1, $2, $3, $4, now() + make_interval(secs => $5), $6) RETURNING *) \
+             INSERT INTO workspace_invitations (id, workspace_id, code_hash, created_by, expires_at, max_uses, invitee_email) \
+             VALUES ($1, $2, $3, $4, now() + make_interval(secs => $5), $6, $7) RETURNING *) \
          SELECT ",
         invitation_columns!(),
         " FROM i"
@@ -395,14 +409,73 @@ pub async fn create_invitation(
     .bind(&hash[..])
     .bind(actor.as_uuid())
     .bind(ttl as f64)
-    .bind(request.max_uses.map(|n| n as i32))
+    .bind(max_uses.map(|n| n as i32))
+    .bind(email.as_ref().map(|address| address.to_string()))
     .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;
     Ok(CreatedInvitation {
         invitation: invitation_from_row(row)?,
         code,
+        emailed: false,
     })
+}
+
+/// One address, no display name, at most `MAX_EMAIL_LEN` characters.
+fn parse_invitee(text: &str) -> Result<lettre::Address, AppError> {
+    let text = text.trim();
+    if text.is_empty() || text.len() > lazy_protocol::MAX_EMAIL_LEN {
+        return Err(AppError::invalid("enter one email address"));
+    }
+    text.parse()
+        .map_err(|_| AppError::invalid("that does not look like an email address"))
+}
+
+/// Emails an invitation's link to the address it was made for. Sets `emailed` on the response:
+/// false when the server has no mail set up or the send failed, so the person inviting is shown
+/// the link to send themself. The invitation exists either way, and is not made again.
+pub async fn email_invitation(
+    state: &crate::app::AppState,
+    actor: UserId,
+    created: &mut CreatedInvitation,
+) {
+    let Some(to) = created
+        .invitation
+        .invitee_email
+        .as_deref()
+        .and_then(|text| text.parse::<lettre::Address>().ok())
+    else {
+        return;
+    };
+    let names: Result<(String, String), sqlx::Error> = sqlx::query_as(
+        "SELECT w.name, u.display_name FROM workspaces w, users u WHERE w.id = $1 AND u.id = $2",
+    )
+    .bind(created.invitation.workspace_id.as_uuid())
+    .bind(actor.as_uuid())
+    .fetch_one(&state.pool)
+    .await;
+    let Ok((workspace, inviter)) = names else {
+        tracing::warn!("invitation email: could not read the workspace and inviter names");
+        return;
+    };
+    let link = format!(
+        "{}/web/?invite={}",
+        state.integrations.public_url,
+        created.code.expose()
+    );
+    let seconds = created
+        .invitation
+        .expires_at
+        .as_offset_date_time()
+        .unix_timestamp()
+        - OffsetDateTime::now_utc().unix_timestamp();
+    let days = u64::try_from(seconds.max(0)).unwrap_or(0).div_ceil(86_400);
+    let mail = crate::mail::invitation_mail(to, &workspace, &inviter, &link, days);
+    match state.integrations.mailer.send(mail).await {
+        Ok(()) => created.emailed = true,
+        // Not the address, the code, or the link: they are secrets or personal.
+        Err(error) => tracing::warn!(%error, "invitation email was not sent"),
+    }
 }
 
 /// The workspace's invitations that were made in the last 30 days or are still active, newest

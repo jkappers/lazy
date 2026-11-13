@@ -515,6 +515,7 @@ async fn admin_api(
             max_uses: body["max_uses"].as_u64().map(|n| n as u32),
             uses: 0,
             state,
+            invitee_email: None,
         }
     };
     let path = uri.path();
@@ -545,6 +546,7 @@ async fn admin_api(
                     lazy_protocol::InvitationState::Active,
                 ),
                 code: lazy_protocol::InviteCode::new(STUB_INVITE_CODE),
+                emailed: false,
             })
             .into_response(),
             _ => Json(lazy_protocol::InvitationList {
@@ -4936,6 +4938,7 @@ fn creating_an_invitation_is_one_post_that_is_never_repeated_and_hides_the_code(
         request: lazy_protocol::CreateInvitationRequest {
             expires_in_secs: Some(7200),
             max_uses: Some(5),
+            email: None,
         },
     };
     let before = call_count(&server);

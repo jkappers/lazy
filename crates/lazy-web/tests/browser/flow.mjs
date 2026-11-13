@@ -266,6 +266,17 @@ await step("Cy starts a team: account, name, invite link", async () => {
   inviteLink = await cy.inputValue("#invite-link");
   if (!inviteLink.includes("?invite=")) throw new Error("no invite link: " + inviteLink);
   await cy.screenshot({ path: `${shots}/20c-invite-link.png` });
+  // This server has no mail set up, so the invitation is made and Cy is handed its link to send.
+  await cy.fill("#setup-email-form input[name=email]", "not an address");
+  await cy.click("#setup-email-submit");
+  await cy.locator("#setup-email-form input:invalid").waitFor({ timeout: 4000 });
+  await cy.fill("#setup-email-form input[name=email]", "friend@example.com");
+  await cy.click("#setup-email-submit");
+  await cy.locator(".emailed li", { hasText: "Couldn't email friend@example.com" }).waitFor({ timeout: 8000 });
+  const oneLink = await cy.locator(".emailed input[readonly]").inputValue();
+  if (!oneLink.includes("?invite=") || oneLink === inviteLink) throw new Error("no link for the one person: " + oneLink);
+  if ((await cy.inputValue("#invite-link")) !== inviteLink) throw new Error("the shared link changed");
+  await cy.screenshot({ path: `${shots}/20c2-emailed.png` });
   await cy.click("[data-action=setup-skip]");
   await cy.waitForSelector("#sidebar .conv.active", { timeout: 15000 });
   await context.close();

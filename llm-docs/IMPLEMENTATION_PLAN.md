@@ -565,6 +565,7 @@ Goal: Lazy in a browser for people who cannot install the app, served by the ser
 - [X] Build: `scripts/build-web.sh`, and the Docker image builds and serves it
 - [X] The account menu (D48): the username shown, Settings a page at a time, and changing a password (server, core, app, and web)
 - [ ] Addresses (D51): every place has a path under `/web/` (conversation, thread, message), the server serves the page for them, reload and Back/Forward keep the place, and a message can be shared as a link. Built and unit-tested; the browser steps have not run
+- [ ] Invite by email (D52): the server sends the link over SMTP, the web client's invite step has the email field, and a failed send shows the link. Built and tested on the server and core; the browser steps and a real SMTP server have not run
 - [ ] Deployed behind HTTPS (Coolify) and used by a person
 - [ ] Firefox and Safari, a phone, and a screen reader
 

@@ -289,6 +289,8 @@ pub struct Config {
     /// The server sits behind a proxy it trusts: a request's address is the last one in
     /// `X-Forwarded-For`, which the proxy added. Leave off when clients connect directly, where
     /// the header is whatever the client says. See [`crate::throttle`].
+    /// Where invitation email goes (D52); [`crate::mail::Mailer::Disabled`] when no SMTP is set up.
+    pub mailer: crate::mail::Mailer,
     pub trusted_proxy: bool,
 }
 
@@ -348,6 +350,7 @@ impl Config {
             drop_ins: None,
             web_dir: None,
             trusted_proxy: false,
+            mailer: crate::mail::Mailer::Disabled,
         }
     }
 }
@@ -429,6 +432,9 @@ pub struct IntegrationOptions {
     pub auth_limits: AuthLimits,
     /// See [`Config::trusted_proxy`].
     pub trusted_proxy: bool,
+    /// See [`Config::mailer`]. (Not about integrations; kept here so that adding it does not
+    /// change a struct other crates construct.)
+    pub mailer: crate::mail::Mailer,
 }
 
 /// Where the bytes of attachments live.

@@ -179,6 +179,15 @@ struct ServeArgs {
     /// proxy without it, everyone counts as one address and shares one allowance.
     #[arg(long, env = "LAZY_TRUSTED_PROXY", default_value_t = false, action = clap::ArgAction::Set)]
     trusted_proxy: bool,
+    /// Where invitation email is sent through (`smtps://user:pass@host:465`, or
+    /// `smtp://localhost:1025` for a local catcher). Unset: invitations are not emailed, and the
+    /// person inviting is shown the link to send themself. Needs `LAZY_MAIL_FROM`. Prefer the
+    /// environment variable: it holds a password.
+    #[arg(long, env = "LAZY_SMTP_URL", hide_env_values = true)]
+    smtp_url: Option<String>,
+    /// The sender of invitation email, such as `Lazy <invites@example.com>`.
+    #[arg(long, env = "LAZY_MAIL_FROM")]
+    mail_from: Option<String>,
     #[command(flatten)]
     keys: KeyArgs,
     /// The call server's signaling address as clients reach it (`wss://rtc.example.com`), for
@@ -216,6 +225,7 @@ async fn main() -> ExitCode {
         Command::Migrate(args) => migrate(args).await,
         Command::Worker(args) => worker(args).await,
         Command::RewrapCredentials(args) => rewrap(args).await,
+        Command::SeedDemo(args) => seed_demo(args).await,
         Command::Healthcheck(_) => unreachable!("handled above"),
     };
     match result {
@@ -225,18 +235,8 @@ async fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
-        Command::SeedDemo(args) => seed_demo(args).await,
 }
 
-/// Prints `healthy` or `unhealthy: <kind of failure>` and exits 0 or 1.
-async fn healthcheck(args: &HealthcheckArgs) -> ExitCode {
-    let url = match &args.url {
-        Some(url) => Ok(url.clone()),
-        None => lazy_server::health::default_url(&args.listen),
-    };
-    let outcome = match url {
-        Ok(url) => lazy_server::health::check(&url, lazy_server::health::TIMEOUT).await,
-        Err(reason) => Err(reason),
 async fn seed_demo(args: SeedDemoArgs) -> Result<(), lazy_server::AppError> {
     let summary = lazy_server::seed_demo::run(&args.server_url, args.setup_code.as_deref())
         .await
@@ -252,6 +252,15 @@ async fn seed_demo(args: SeedDemoArgs) -> Result<(), lazy_server::AppError> {
     Ok(())
 }
 
+/// Prints `healthy` or `unhealthy: <kind of failure>` and exits 0 or 1.
+async fn healthcheck(args: &HealthcheckArgs) -> ExitCode {
+    let url = match &args.url {
+        Some(url) => Ok(url.clone()),
+        None => lazy_server::health::default_url(&args.listen),
+    };
+    let outcome = match url {
+        Ok(url) => lazy_server::health::check(&url, lazy_server::health::TIMEOUT).await,
+        Err(reason) => Err(reason),
     };
     match outcome {
         Ok(()) => {
@@ -292,6 +301,22 @@ async fn serve(args: ServeArgs) -> Result<(), lazy_server::AppError> {
     config.credential_keys = args.keys.keys()?;
     config.run_jobs = args.run_jobs;
     config.trusted_proxy = args.trusted_proxy;
+    config.mailer = match (
+        args.smtp_url.as_deref().filter(|u| !u.trim().is_empty()),
+        args.mail_from.as_deref().filter(|f| !f.trim().is_empty()),
+    ) {
+        (Some(url), Some(from)) => {
+            lazy_server::mail::Mailer::smtp(url, from).map_err(|reason| {
+                lazy_server::AppError::internal(format!("{reason}; the server did not start"))
+            })?
+        }
+        (None, None) => lazy_server::mail::Mailer::Disabled,
+        _ => {
+            return Err(lazy_server::AppError::internal(
+                "LAZY_SMTP_URL and LAZY_MAIL_FROM must be set together; the server did not start",
+            ));
+        }
+    };
     config.drop_ins = match (
         args.rtc_url.as_deref().filter(|u| !u.trim().is_empty()),
         args.rtc_secret.as_deref().filter(|s| !s.is_empty()),

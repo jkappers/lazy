@@ -187,7 +187,7 @@ pub(crate) fn no_workspace() -> String {
 }
 
 /// The steps after a workspace owner makes an account: name the team, then invite people.
-pub(crate) fn setup(step: Setup, link: Option<&str>) -> String {
+pub(crate) fn setup(step: Setup, link: Option<&str>, emailed: &[super::Emailed]) -> String {
     let mut out = masthead(Some(match step {
         Setup::Name => "moss-welcome.webp",
         Setup::Invite => "moss-celebrate.webp",
@@ -201,14 +201,34 @@ pub(crate) fn setup(step: Setup, link: Option<&str>) -> String {
             out.push_str("<p class=\"switch\"><button type=\"button\" class=\"link\" data-action=\"setup-skip\">Skip for now</button></p>");
         }
         Setup::Invite => {
-            out.push_str("<h1>Invite people</h1><p class=\"lede\">Step 3 of 3. Send this link to the people you want here. It works for 7 days and they pick their own password.</p>");
+            out.push_str("<h1>Invite people</h1><p class=\"lede\">Step 3 of 3. Email an invite, or send a link yourself. Links work for 7 days and people pick their own password.</p>");
+            out.push_str("<form id=\"setup-email-form\" class=\"stack\"><label>Email an invite<input type=\"email\" name=\"email\" required maxlength=\"254\" autocomplete=\"off\" autocapitalize=\"none\" spellcheck=\"false\" placeholder=\"teammate@example.com\"></label>");
+            out.push_str("<button type=\"submit\" class=\"primary wide\" id=\"setup-email-submit\">Send invite</button></form>");
+            out.push_str("<div id=\"setup-status\" class=\"form-status\" role=\"status\"></div>");
+            if !emailed.is_empty() {
+                out.push_str("<ul class=\"emailed\">");
+                for item in emailed {
+                    if item.sent {
+                        push!(out, "<li>Sent to {}</li>", esc(&item.email));
+                    } else {
+                        push!(
+                            out,
+                            "<li>Couldn't email {0}. Send them this link yourself:<div class=\"stack\"><input readonly value=\"{1}\" aria-label=\"Invite link for {0}\"><button type=\"button\" data-action=\"copy-invite\" data-text=\"{1}\">Copy link</button></div></li>",
+                            esc(&item.email),
+                            esc(&item.link)
+                        );
+                    }
+                }
+                out.push_str("</ul>");
+            }
+            out.push_str("<p class=\"fine\">Or send this link to as many people as you like.</p>");
             match link {
                 Some(link) => push!(
                     out,
                     "<div class=\"stack\"><input id=\"invite-link\" readonly value=\"{0}\" aria-label=\"Invite link\"><button type=\"button\" class=\"primary wide\" data-action=\"copy-invite\" data-text=\"{0}\">Copy link</button></div>",
                     esc(link)
                 ),
-                None => out.push_str("<div id=\"setup-status\" class=\"form-status\" role=\"status\">Making your link…</div>"),
+                None => out.push_str("<p class=\"fine\">Making your link…</p>"),
             }
             out.push_str("<p class=\"switch\"><button type=\"button\" class=\"link\" data-action=\"setup-skip\">Go to your workspace</button></p>");
         }
@@ -313,11 +333,30 @@ mod tests {
 
     #[test]
     fn the_setup_steps_name_then_invite() {
-        assert!(setup(Setup::Name, None).contains("id=\"setup-name-form\""));
-        let html = setup(Setup::Invite, Some("https://x.test/web/?invite=ABC"));
+        assert!(setup(Setup::Name, None, &[]).contains("id=\"setup-name-form\""));
+        let html = setup(Setup::Invite, Some("https://x.test/web/?invite=ABC"), &[]);
         assert!(html.contains("data-action=\"copy-invite\""));
         assert!(html.contains("?invite=ABC"));
-        assert!(setup(Setup::Invite, None).contains("Making your link"));
+        assert!(html.contains("id=\"setup-email-form\""));
+        assert!(setup(Setup::Invite, None, &[]).contains("Making your link"));
+    }
+
+    #[test]
+    fn emailed_invites_are_listed_and_a_failed_one_offers_its_link() {
+        let item = |email: &str, sent| super::super::Emailed {
+            id: lazy_domain::InvitationId::generate(),
+            email: email.to_owned(),
+            sent,
+            link: "https://x.test/web/?invite=ONE".to_owned(),
+        };
+        let html = setup(
+            Setup::Invite,
+            Some("https://x.test/web/?invite=MANY"),
+            &[item("a@x.test", true), item("<b>@x.test", false)],
+        );
+        assert!(html.contains("Sent to a@x.test"));
+        assert!(html.contains("Couldn't email &lt;b&gt;@x.test"), "{html}");
+        assert!(html.contains("?invite=ONE") && html.contains("?invite=MANY"));
     }
 
     #[test]

@@ -1118,6 +1118,7 @@ impl ClientCore {
             | Input::OpenInvitations
             | Input::CloseInvitations
             | Input::CreateInvitation { .. }
+            | Input::EmailInvitation { .. }
             | Input::RevokeInvitation(_)
             | Input::DismissCreatedInvitation
             | Input::InvitationsLoaded { .. }) => self.admin_input(input, &mut out),

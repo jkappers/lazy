@@ -594,6 +594,7 @@ impl World {
             max_uses: Some(25),
             uses: 0,
             state: InvitationState::Active,
+            invitee_email: None,
         }
     }
 
@@ -658,6 +659,7 @@ impl World {
             result: Ok(ActionOutcome::InvitationCreated(CreatedInvitation {
                 invitation: self.invitation(),
                 code: InviteCode::new(CODE),
+                emailed: false,
             })),
         }
     }

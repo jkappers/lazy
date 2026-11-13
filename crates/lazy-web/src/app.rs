@@ -57,7 +57,7 @@ enum Screen {
     /// Signed in, in no workspace: enter an invitation code.
     NoWorkspace,
     /// The guided steps after an owner makes an account.
-    Setup(Setup, Option<String>),
+    Setup(Setup, Option<String>, Vec<view::Emailed>),
     Shell,
 }
 
@@ -500,19 +500,40 @@ impl App {
         }
     }
 
-    /// The link to hand out for the invitation just made: this page's address plus the code.
-    fn invite_link(&self) -> Option<String> {
-        let code = self
-            .core
-            .borrow()
-            .invitations()
-            .created
-            .as_ref()
-            .map(|created| created.code.expose().to_owned())?;
+    /// The link to hand out for an invitation's code: this page's address plus the code.
+    fn link_for(code: &str) -> Option<String> {
         let location = web_sys::window()?.location();
         let origin = location.origin().ok()?;
         let path = location.pathname().ok()?;
         Some(format!("{origin}{path}?invite={code}"))
+    }
+
+    /// Files the invitation just made: a link for anyone goes in the box, one emailed to a person
+    /// goes on the list (with its link, if the email could not be sent), once each.
+    fn track_invitations(&self) {
+        let created = self.core.borrow().invitations().created.clone();
+        let Some(created) = created else { return };
+        let Some(link) = Self::link_for(created.code.expose()) else {
+            return;
+        };
+        let mut ui = self.ui.borrow_mut();
+        match created.invitation.invitee_email {
+            None => ui.setup_link = Some(link),
+            Some(email) => {
+                if !ui
+                    .setup_emailed
+                    .iter()
+                    .any(|e| e.id == created.invitation.id)
+                {
+                    ui.setup_emailed.push(view::Emailed {
+                        id: created.invitation.id,
+                        email,
+                        sent: created.emailed,
+                        link,
+                    });
+                }
+            }
+        }
     }
 
     fn request_frame(self: &Rc<Self>) {
@@ -589,29 +610,41 @@ impl App {
                 }
                 let setup = self.ui.borrow().setup;
                 if let Some(step) = setup {
-                    let link = match step {
-                        Setup::Invite => self.invite_link(),
-                        Setup::Name => None,
+                    if step == Setup::Invite {
+                        self.track_invitations();
+                    }
+                    let (link, emailed) = {
+                        let ui = self.ui.borrow();
+                        match step {
+                            Setup::Invite => (ui.setup_link.clone(), ui.setup_emailed.clone()),
+                            Setup::Name => (None, Vec::new()),
+                        }
                     };
-                    self.show_screen(Screen::Setup(step, link));
-                    let state = self
-                        .core
-                        .borrow()
-                        .action(lazy_client_core::ActionKind::UpdateWorkspace)
-                        .clone();
-                    let state = match state {
-                        lazy_client_core::ActionState::Idle => self
-                            .core
-                            .borrow()
-                            .action(lazy_client_core::ActionKind::CreateWorkspace)
+                    self.show_screen(Screen::Setup(step, link, emailed));
+                    let core = self.core.borrow();
+                    let state = match step {
+                        Setup::Invite => core
+                            .action(lazy_client_core::ActionKind::CreateInvitation)
                             .clone(),
-                        other => other,
+                        Setup::Name => match core
+                            .action(lazy_client_core::ActionKind::UpdateWorkspace)
+                            .clone()
+                        {
+                            lazy_client_core::ActionState::Idle => core
+                                .action(lazy_client_core::ActionKind::CreateWorkspace)
+                                .clone(),
+                            other => other,
+                        },
                     };
+                    drop(core);
                     let text = match state {
                         lazy_client_core::ActionState::Failed(message) => {
                             format!("<span class=\"error\">{}</span>", view::html::esc(&message))
                         }
-                        lazy_client_core::ActionState::InFlight => "Saving…".to_owned(),
+                        lazy_client_core::ActionState::InFlight => match step {
+                            Setup::Invite => "Sending…".to_owned(),
+                            Setup::Name => "Saving…".to_owned(),
+                        },
                         lazy_client_core::ActionState::Idle => String::new(),
                     };
                     self.patch("setup-status", text);
@@ -640,7 +673,9 @@ impl App {
                 view::signin::form(&core, *path, &self.ui.borrow().invite)
             }
             Screen::NoWorkspace => view::signin::no_workspace(),
-            Screen::Setup(step, link) => view::signin::setup(*step, link.as_deref()),
+            Screen::Setup(step, link, emailed) => {
+                view::signin::setup(*step, link.as_deref(), emailed)
+            }
             Screen::Shell => SHELL
                 .replace("{attach}", view::icons::icon("attach"))
                 .replace("{smile}", view::icons::icon("smile")),
@@ -1951,7 +1986,12 @@ impl App {
                 self.request_frame();
             }
             "setup-skip" => {
-                self.ui.borrow_mut().setup = None;
+                {
+                    let mut ui = self.ui.borrow_mut();
+                    ui.setup = None;
+                    ui.setup_link = None;
+                    ui.setup_emailed.clear();
+                }
                 self.dispatch(Input::CloseInvitations);
             }
             "copy-invite" => {
@@ -2033,6 +2073,9 @@ impl App {
             }
             "join-form" => self.dispatch(Input::AcceptInvitation {
                 code: invite_code_from(&value("code")),
+            }),
+            "setup-email-form" => self.dispatch(Input::EmailInvitation {
+                email: value("email"),
             }),
             "setup-name-form" => {
                 let name = value("workspace_name");

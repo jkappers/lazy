@@ -70,6 +70,8 @@ pub struct Integrations {
     pub throttle: crate::throttle::AuthThrottle,
     /// Requests come through a proxy that adds the client's address to `X-Forwarded-For`.
     pub trusted_proxy: bool,
+    /// Sends invitation email (D52).
+    pub mailer: crate::mail::Mailer,
 }
 
 /// The kinds of job this server knows how to run. Integrations add theirs here.
@@ -175,6 +177,7 @@ pub async fn run(
         web_dir: config.web_dir,
         auth_limits: crate::throttle::AuthLimits::DEFAULT,
         trusted_proxy: config.trusted_proxy,
+        mailer: config.mailer,
         ..IntegrationOptions::default()
     };
     let attachments = AttachmentOptions {
@@ -319,6 +322,7 @@ pub async fn serve_all(
             web_dir: integrations.web_dir,
             throttle: crate::throttle::AuthThrottle::new(integrations.auth_limits),
             trusted_proxy: integrations.trusted_proxy,
+            mailer: integrations.mailer,
         }),
         attachments: Arc::clone(&attachments),
         search,

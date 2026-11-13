@@ -167,7 +167,13 @@ impl ClientCore {
             Input::CreateInvitation {
                 expires_in_secs,
                 max_uses,
-            } => self.create_invitation(expires_in_secs, max_uses, out),
+            } => self.create_invitation(expires_in_secs, max_uses, None, out),
+            Input::EmailInvitation { email } => self.create_invitation(
+                Some(lazy_domain::workspace::DEFAULT_INVITE_TTL_SECS),
+                None,
+                Some(email),
+                out,
+            ),
             Input::RevokeInvitation(id) => self.revoke_invitation(id, out),
             Input::DismissCreatedInvitation => {
                 if self.admin.invitations.created.take().is_some() {
@@ -388,6 +394,7 @@ impl ClientCore {
         &mut self,
         expires_in_secs: Option<u64>,
         max_uses: Option<u32>,
+        email: Option<String>,
         out: &mut Output,
     ) {
         let kind = ActionKind::CreateInvitation;
@@ -413,6 +420,12 @@ impl ClientCore {
             let message = format!("An invitation can be used from 1 to {MAX_INVITE_USES} times.");
             return self.fail_action(kind, message, out);
         }
+        let email = email.map(|email| email.trim().to_owned());
+        if let Some(email) = &email
+            && (email.len() > lazy_protocol::MAX_EMAIL_LEN || !email.contains('@'))
+        {
+            return self.fail_action(kind, "Enter one email address.", out);
+        }
         let Some(workspace) = self.primary_workspace_id() else {
             return self.fail_action(kind, "Your workspace hasn't loaded yet.", out);
         };
@@ -424,6 +437,7 @@ impl ClientCore {
                 request: CreateInvitationRequest {
                     expires_in_secs,
                     max_uses,
+                    email,
                 },
             });
         }
@@ -493,6 +507,7 @@ impl ClientCore {
         view.created = Some(CreatedInvite {
             invitation: created.invitation,
             code: created.code,
+            emailed: created.emailed,
         });
         out.changes.push(Change::InvitationsChanged);
     }

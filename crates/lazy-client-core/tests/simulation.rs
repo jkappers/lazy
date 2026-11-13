@@ -3763,12 +3763,14 @@ impl Sim {
             max_uses: request.max_uses,
             uses: 0,
             state: InvitationState::Active,
+            invitee_email: request.email.clone(),
         };
         self.invitations.insert(0, invitation.clone());
         self.codes_issued.push(code.clone());
         CreatedInvitation {
             invitation,
             code: InviteCode::new(code),
+            emailed: request.email.is_some(),
         }
     }
 
