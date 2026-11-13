@@ -198,6 +198,8 @@ scripts/run-client.sh bob        # terminal 3: a second one
 
 In each window choose **Create account**. The first account becomes the workspace owner, and messages sent in one window appear in the other.
 
+For a populated demo, run `scripts/seed-demo.sh` against the running server (add `--setup-code` if it has one and no one has registered). It creates the account `demo` (password `demo-account-pass`) and the organization "Acme Robotics" with five teammates, channels, threads, reactions, and direct messages. It can be run again without adding anything. Messages carry the time they were seeded.
+
 To go through the first-run screens as a new person would, use a server that needs codes and a client that is not told where the server is:
 
 ```sh

@@ -48,6 +48,7 @@ pub mod realtime;
 pub mod receipts;
 pub mod search;
 pub mod slack_compat;
+pub mod seed_demo;
 pub mod threads;
 pub mod throttle;
 pub mod web;

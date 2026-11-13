@@ -35,9 +35,22 @@ enum Command {
     /// Re-seal every integration credential under the current credentials key, so that previous
     /// keys can be removed. Safe to run while the server runs, and to run again.
     RewrapCredentials(RewrapArgs),
+    /// Fill a running server with a demo account (`demo`) and a demo organization (Acme Robotics):
+    /// people, channels, threads, reactions, and direct messages. Safe to run again.
+    SeedDemo(SeedDemoArgs),
     /// Exit 0 only if a running server answers `GET /healthz` with 200 within 3 seconds. For a
     /// container's HEALTHCHECK; needs no curl and no database.
     Healthcheck(HealthcheckArgs),
+}
+
+#[derive(Args)]
+struct SeedDemoArgs {
+    /// The running server's address.
+    #[arg(long, env = "LAZY_SERVER_URL", default_value = "http://127.0.0.1:8080")]
+    server_url: String,
+    /// The server's `LAZY_SETUP_CODE`, needed only if the demo account would be its first account.
+    #[arg(long, env = "LAZY_SETUP_CODE", hide_env_values = true)]
+    setup_code: Option<String>,
 }
 
 #[derive(Args)]
@@ -212,6 +225,7 @@ async fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+        Command::SeedDemo(args) => seed_demo(args).await,
 }
 
 /// Prints `healthy` or `unhealthy: <kind of failure>` and exits 0 or 1.
@@ -223,6 +237,21 @@ async fn healthcheck(args: &HealthcheckArgs) -> ExitCode {
     let outcome = match url {
         Ok(url) => lazy_server::health::check(&url, lazy_server::health::TIMEOUT).await,
         Err(reason) => Err(reason),
+async fn seed_demo(args: SeedDemoArgs) -> Result<(), lazy_server::AppError> {
+    let summary = lazy_server::seed_demo::run(&args.server_url, args.setup_code.as_deref())
+        .await
+        .map_err(lazy_server::AppError::internal)?;
+    println!(
+        "Seeded {} people, {} channels, {} messages.\nSign in as `{}` with password `{}`.",
+        summary.people,
+        summary.channels,
+        summary.messages,
+        lazy_server::seed_demo::DEMO_USERNAME,
+        lazy_server::seed_demo::DEMO_PASSWORD
+    );
+    Ok(())
+}
+
     };
     match outcome {
         Ok(()) => {
@@ -392,7 +421,8 @@ mod tests {
             Command::Migrate(_)
             | Command::Healthcheck(_)
             | Command::Worker(_)
-            | Command::RewrapCredentials(_) => panic!("expected the serve command"),
+            | Command::RewrapCredentials(_)
+            | Command::SeedDemo(_) => panic!("expected the serve command"),
         }
     }
 
