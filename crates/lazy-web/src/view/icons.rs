@@ -64,6 +64,9 @@ pub(crate) fn icon(name: &str) -> &'static str {
             r#"<path d="M14 3H7a2 2 0 00-2 2v14a2 2 0 002 2h10a2 2 0 002-2V8z"/><path d="M14 3v5h5"/>"#
         ),
         "arrow" => svg!(r#"<path d="M5 12h13M13 7l5 5-5 5"/>"#),
+        "eye" => svg!(
+            r#"<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/>"#
+        ),
         _ => "",
     }
 }
@@ -95,6 +98,7 @@ mod tests {
             "people",
             "file",
             "arrow",
+            "eye",
         ] {
             let svg = icon(name);
             assert!(svg.starts_with("<svg class=\"ic\""), "{name}");

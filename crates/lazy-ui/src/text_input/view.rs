@@ -266,6 +266,8 @@ pub struct TextInput {
     /// While a host's suggestion list is open, Up, Down, Enter, and Tab go to it.
     suggestions_open: bool,
     pub(crate) masked: bool,
+    /// A password field: never copied or read out, whether or not it is showing.
+    pub(crate) secret: bool,
     pub(crate) max_lines: usize,
     submit_chord: SubmitChord,
     pub(crate) style: TextInputStyle,
@@ -314,6 +316,7 @@ impl TextInput {
             paste_attachments: options.paste_attachments,
             suggestions_open: false,
             masked: options.masked,
+            secret: options.masked,
             max_lines: options.max_lines.max(1),
             submit_chord: options.submit_chord,
             style: options.style,
@@ -436,6 +439,22 @@ impl TextInput {
 
     pub fn is_focused(&self, window: &Window) -> bool {
         self.focus_handle.is_focused(window)
+    }
+
+    /// Hides or shows the text of a password field. Unmasking only changes what is painted:
+    /// copy and cut stay blocked and assistive technology still gets no value.
+    pub fn set_reveal(&mut self, revealed: bool, cx: &mut Context<Self>) {
+        let masked = !revealed;
+        if self.masked != masked && self.secret {
+            self.masked = masked;
+            self.platform_dirty = true;
+            cx.notify();
+        }
+    }
+
+    /// A password field that is showing its text right now.
+    pub fn is_revealed(&self) -> bool {
+        self.secret && !self.masked
     }
 
     /// A disabled input rejects edits and platform text input and shows no caret. Selection and
@@ -671,7 +690,7 @@ impl TextInput {
 
     /// Word-level units cover the whole field when masked, so they reveal nothing about content.
     fn unit(&self, unit: Unit) -> Unit {
-        if self.masked && unit == Unit::Word {
+        if self.secret && unit == Unit::Word {
             Unit::Document
         } else {
             unit
@@ -721,13 +740,13 @@ impl TextInput {
 
     fn copy(&mut self, _: &CopySelection, _: &mut Window, cx: &mut Context<Self>) {
         let selected = self.model.selected_text();
-        if !self.masked && !selected.is_empty() {
+        if !self.secret && !selected.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(selected.to_owned()));
         }
     }
 
     fn cut(&mut self, _: &CutSelection, window: &mut Window, cx: &mut Context<Self>) {
-        if self.masked || !self.enabled || self.model.selection().is_empty() {
+        if self.secret || !self.enabled || self.model.selection().is_empty() {
             return;
         }
         let selected = self.model.selected_text().to_owned();
@@ -982,7 +1001,7 @@ impl TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.formatting_shortcuts || self.single_line || self.masked {
+        if !self.formatting_shortcuts || self.single_line || self.secret {
             cx.propagate();
             return;
         }
@@ -1025,7 +1044,7 @@ impl TextInput {
         };
         self.goal_x = None;
         self.selecting = true;
-        let masked = self.masked;
+        let masked = self.secret;
         self.select(window, cx, |model| match event.click_count {
             1 => model.move_to(offset, event.modifiers.shift),
             2 if masked => model.select_all(),
@@ -1120,7 +1139,7 @@ impl Render for TextInput {
                 self.style = style;
             }
         }
-        let role = if self.masked {
+        let role = if self.secret {
             Role::PasswordInput
         } else if self.single_line {
             Role::TextInput
@@ -1234,7 +1253,7 @@ impl Render for TextInput {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_scroll(cx.listener(Self::on_scroll_wheel));
         // The value is withheld from assistive technology when masked.
-        if !self.masked {
+        if !self.secret {
             root = root.aria_value(self.shared_text());
         }
         root.child(TextElement { input: cx.entity() })
@@ -1249,7 +1268,7 @@ impl EntityInputHandler for TextInput {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<String> {
-        if self.masked {
+        if self.secret {
             // Surrounding text stays private; only the preedit text itself is readable.
             let bytes = self.model.range_from_utf16(&range_utf16);
             let inside_preedit = self

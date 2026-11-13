@@ -69,6 +69,17 @@ impl PreferencesDialog {
         }
     }
 
+    /// Whether any of the three password fields is showing its text, for tests.
+    pub fn password_shown(&self, cx: &gpui::App) -> bool {
+        [
+            &self.current_password,
+            &self.new_password,
+            &self.confirm_password,
+        ]
+        .iter()
+        .any(|input| input.read(cx).is_revealed())
+    }
+
     /// Whether the three password fields are empty, for tests.
     pub fn password_fields_empty(&self, cx: &gpui::App) -> bool {
         [

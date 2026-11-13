@@ -206,6 +206,7 @@ pub fn labeled_field(
     // Test labels for the text under the box: `field-error-Name`, `field-hint-Name`.
     let error_selector = format!("field-error-{label}");
     let hint_selector = format!("field-hint-{label}");
+    let reveal_id = label.replace(' ', "-").to_lowercase();
     div()
         .flex()
         .flex_col()
@@ -231,7 +232,18 @@ pub fn labeled_field(
                 } else {
                     colors.border_strong
                 })
-                .child(input.clone()),
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(div().flex_1().min_w_0().child(input.clone()))
+                .when(input.read(cx).secret, |row| {
+                    row.child(crate::text_input::reveal_button(
+                        theme,
+                        format!("reveal-{reveal_id}"),
+                        "Hold to show password",
+                        input,
+                    ))
+                }),
         )
         .children(match (error, hint) {
             (Some(error), _) => Some(

@@ -23,6 +23,17 @@ async function person(name, password = "correct horse battery", signsIn = true) 
   await page.goto(base + "/");
   await page.fill("input[name=username]", name);
   await page.fill("input[name=password]", password);
+  // Hold the eye to see the password; letting go hides it. Not a toggle.
+  if (name === "ada") {
+    const eye = page.locator(".pw-eye").first();
+    const box = await eye.boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    if ((await page.locator("input[name=password]").getAttribute("type")) !== "text") throw new Error("not shown while held");
+    if ((await page.inputValue("input[name=password]")) !== password) throw new Error("value changed");
+    await page.mouse.up();
+    if ((await page.locator("input[name=password]").getAttribute("type")) !== "password") throw new Error("still shown after release");
+  }
   await page.click("#signin-submit");
   if (signsIn) {
     await page.waitForSelector("#sidebar .conv.active", { timeout: 15000 });

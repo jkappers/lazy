@@ -55,6 +55,16 @@ fn paths(path: AuthPath, join: bool, create: bool) -> String {
     out
 }
 
+/// A labelled password field with an eye button: hold it to see the password, let go to hide it.
+/// The button sits beside the label, not inside it, so it stays out of the field's name.
+pub(crate) fn password_field(label: &str, name: &str, autocomplete: &str, extra: &str) -> String {
+    format!(
+        "<div class=\"pw\"><label>{label}<input name=\"{name}\" type=\"password\" autocomplete=\"{autocomplete}\" required {extra}></label><button type=\"button\" class=\"pw-eye\" data-reveal aria-pressed=\"false\" aria-label=\"Hold to show {}\">{}</button></div>",
+        label.to_lowercase(),
+        super::icons::icon("eye")
+    )
+}
+
 /// The sign-in screen: sign in, join a workspace with an invitation, or start one.
 pub(crate) fn form(core: &ClientCore, path: AuthPath, invite: &str) -> String {
     let (join, create) = offers(core);
@@ -73,7 +83,16 @@ pub(crate) fn form(core: &ClientCore, path: AuthPath, invite: &str) -> String {
     let account_fields = |out: &mut String| {
         out.push_str("<label>Your name<input name=\"display_name\" autocomplete=\"name\" required maxlength=\"80\"></label>");
         out.push_str("<div class=\"field\"><label>Username<input name=\"username\" autocomplete=\"username\" required autocapitalize=\"none\" spellcheck=\"false\" aria-describedby=\"username-hint\"></label><span class=\"field-hint\" id=\"username-hint\">Letters and numbers. This is how you sign in.</span></div>");
-        out.push_str("<div class=\"field\"><label>Password<input name=\"password\" type=\"password\" autocomplete=\"new-password\" required minlength=\"8\" aria-describedby=\"password-hint\"></label><span class=\"field-hint\" id=\"password-hint\">At least 8 characters.</span></div>");
+        out.push_str("<div class=\"field\">");
+        out.push_str(&password_field(
+            "Password",
+            "password",
+            "new-password",
+            "minlength=\"8\" aria-describedby=\"password-hint\"",
+        ));
+        out.push_str(
+            "<span class=\"field-hint\" id=\"password-hint\">At least 8 characters.</span></div>",
+        );
     };
     match path {
         AuthPath::Join => {
@@ -118,7 +137,12 @@ pub(crate) fn form(core: &ClientCore, path: AuthPath, invite: &str) -> String {
             out.push_str("<h1>Welcome back</h1><form id=\"signin-form\" autocomplete=\"on\">");
             // The hint stays outside the label, or it becomes part of the field's name for screen readers.
             out.push_str("<div class=\"field\"><label>Username<input name=\"username\" autocomplete=\"username\" required autocapitalize=\"none\" spellcheck=\"false\" autofocus aria-describedby=\"username-hint\"></label><span class=\"field-hint\" id=\"username-hint\">The username you picked when you joined, not your email.</span></div>");
-            out.push_str("<label>Password<input name=\"password\" type=\"password\" autocomplete=\"current-password\" required></label>");
+            out.push_str(&password_field(
+                "Password",
+                "password",
+                "current-password",
+                "",
+            ));
             out.push_str("<div id=\"signin-status\" class=\"form-status\" role=\"status\"></div>");
             out.push_str("<button type=\"submit\" class=\"primary wide\" id=\"signin-submit\">Sign in</button></form>");
             if !(join || create) {

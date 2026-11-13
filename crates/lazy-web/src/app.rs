@@ -2503,6 +2503,40 @@ fn report_window_active() {
     }
 }
 
+/// The eye button an event happened on, if any.
+fn reveal_button(event: &Event) -> Option<Element> {
+    event
+        .target()
+        .and_then(|t| t.dyn_into::<Element>().ok())
+        .and_then(|t| t.closest("[data-reveal]").ok().flatten())
+}
+
+/// Shows or hides the password beside an eye button.
+fn reveal(button: &Element, show: bool) {
+    let _ = button.set_attribute("aria-pressed", if show { "true" } else { "false" });
+    let field = button
+        .parent_element()
+        .and_then(|pw| pw.query_selector("input").ok().flatten())
+        .and_then(|input| input.dyn_into::<HtmlInputElement>().ok());
+    if let Some(field) = field {
+        field.set_type(if show { "text" } else { "password" });
+    }
+}
+
+/// Hides every password that is showing.
+fn hide_passwords() {
+    if let Ok(buttons) = document().query_selector_all("[data-reveal][aria-pressed=true]") {
+        for index in 0..buttons.length() {
+            if let Some(button) = buttons
+                .item(index)
+                .and_then(|node| node.dyn_into::<Element>().ok())
+            {
+                reveal(&button, false);
+            }
+        }
+    }
+}
+
 /// Listens to the page: one listener per kind of event, for every element.
 fn listen() {
     let document = document();
@@ -2703,6 +2737,65 @@ fn listen() {
         document.as_ref(),
         "visibilitychange",
         Box::new(|_: Event| report_window_active()),
+    );
+    // Hold the eye button to see a password; any release, cancel, blur, or submit hides it again.
+    on(
+        document.as_ref(),
+        "pointerdown",
+        Box::new(|event: Event| {
+            if let Some(button) = reveal_button(&event) {
+                // Keeps focus in the field and stops a long press from selecting or opening a menu.
+                event.prevent_default();
+                reveal(&button, true);
+            }
+        }),
+    );
+    for kind in ["pointerup", "pointercancel", "submit"] {
+        on(
+            document.as_ref(),
+            kind,
+            Box::new(|_: Event| hide_passwords()),
+        );
+    }
+    if let Some(window) = web_sys::window() {
+        on(
+            window.as_ref(),
+            "blur",
+            Box::new(|_: Event| hide_passwords()),
+        );
+    }
+    on(
+        document.as_ref(),
+        "contextmenu",
+        Box::new(|event: Event| {
+            if reveal_button(&event).is_some() {
+                event.prevent_default();
+            }
+        }),
+    );
+    on(
+        document.as_ref(),
+        "keydown",
+        Box::new(|event: Event| {
+            let Some(button) = reveal_button(&event) else {
+                return;
+            };
+            if let Ok(key) = event.clone().dyn_into::<KeyboardEvent>()
+                && matches!(key.key().as_str(), " " | "Enter")
+            {
+                event.prevent_default();
+                reveal(&button, true);
+            }
+        }),
+    );
+    on(
+        document.as_ref(),
+        "keyup",
+        Box::new(|event: Event| {
+            if reveal_button(&event).is_some() {
+                hide_passwords();
+            }
+        }),
     );
     if let Some(viewport) = web_sys::window().and_then(|w| w.visual_viewport()) {
         for kind in ["resize", "scroll"] {

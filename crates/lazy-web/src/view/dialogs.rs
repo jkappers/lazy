@@ -50,9 +50,17 @@ fn account_shell(core: &ClientCore, page: AccountPage) -> String {
         ),
         AccountPage::Security => push!(
             out,
-            "<form id=\"password-form\" class=\"stack\" autocomplete=\"on\"><div><div class=\"field-label\">Signed in as</div><div class=\"field-value\">@{}</div></div><input type=\"text\" name=\"username\" value=\"{}\" autocomplete=\"username\" hidden><label>Current password<input name=\"current\" type=\"password\" autocomplete=\"current-password\" required></label><label>New password<input name=\"new\" type=\"password\" autocomplete=\"new-password\" required minlength=\"8\"></label><label>Confirm new password<input name=\"confirm\" type=\"password\" autocomplete=\"new-password\" required minlength=\"8\"></label><p class=\"field-hint\">At least 8 characters. Changing it signs you out of Lazy on your other devices and browsers; this one stays signed in.</p><div id=\"dlg-status\" class=\"form-status\" role=\"status\"></div><div class=\"dlg-buttons\"><button type=\"submit\" class=\"primary\">Change password</button></div></form>",
+            "<form id=\"password-form\" class=\"stack\" autocomplete=\"on\"><div><div class=\"field-label\">Signed in as</div><div class=\"field-value\">@{}</div></div><input type=\"text\" name=\"username\" value=\"{}\" autocomplete=\"username\" hidden>{}{}{}<p class=\"field-hint\">At least 8 characters. Changing it signs you out of Lazy on your other devices and browsers; this one stays signed in.</p><div id=\"dlg-status\" class=\"form-status\" role=\"status\"></div><div class=\"dlg-buttons\"><button type=\"submit\" class=\"primary\">Change password</button></div></form>",
             esc(&username),
-            esc(&username)
+            esc(&username),
+            super::signin::password_field("Current password", "current", "current-password", ""),
+            super::signin::password_field("New password", "new", "new-password", "minlength=\"8\""),
+            super::signin::password_field(
+                "Confirm new password",
+                "confirm",
+                "new-password",
+                "minlength=\"8\""
+            ),
         ),
     }
     out

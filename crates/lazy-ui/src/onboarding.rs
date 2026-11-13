@@ -1062,7 +1062,18 @@ impl OnboardingView {
                     } else {
                         colors.border_strong
                     })
-                    .child(input.clone()),
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(div().flex_1().min_w_0().child(input.clone()))
+                    .when(input.read(cx).secret, |row| {
+                        row.child(crate::text_input::reveal_button(
+                            theme,
+                            "onboarding-password-reveal",
+                            "Hold to show password",
+                            input,
+                        ))
+                    }),
             )
             .children(note)
             .into_any_element()

@@ -1150,3 +1150,38 @@ mod suggestions {
         assert!(second.left() > first.left() - gpui::px(1.));
     }
 }
+
+#[gpui::test]
+fn revealing_a_password_shows_the_text_but_keeps_it_secret(cx: &mut TestAppContext) {
+    let (input, _events, cx) = setup(cx, masked(), 300.);
+    cx.write_to_clipboard(ClipboardItem::new_string("sentinel".into()));
+    cx.simulate_input("secret");
+    input.update(cx, |input, cx| input.set_reveal(true, cx));
+    assert_eq!(
+        input.read_with(cx, |i, _| i.display_text()).as_ref(),
+        "secret"
+    );
+    // Showing is not copying: copy and cut stay blocked.
+    cx.simulate_keystrokes(&format!("{MODIFIER}-a {MODIFIER}-c {MODIFIER}-x"));
+    assert_eq!(text(&input, cx), "secret");
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+        Some("sentinel")
+    );
+    input.update(cx, |input, cx| input.set_reveal(false, cx));
+    assert_eq!(
+        input.read_with(cx, |i, _| i.display_text()).as_ref(),
+        "••••••"
+    );
+}
+
+#[gpui::test]
+fn an_ordinary_input_cannot_be_revealed_into_a_mask(cx: &mut TestAppContext) {
+    let (input, _events, cx) = setup(cx, TextInputOptions::new("Name"), 300.);
+    cx.simulate_input("plain");
+    input.update(cx, |input, cx| input.set_reveal(false, cx));
+    assert_eq!(
+        input.read_with(cx, |i, _| i.display_text()).as_ref(),
+        "plain"
+    );
+}
