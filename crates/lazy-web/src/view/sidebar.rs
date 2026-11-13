@@ -164,9 +164,6 @@ fn item(out: &mut String, core: &ClientCore, id: ConversationId, active: bool) {
             count(mentions)
         );
     }
-    if unread && mentions == 0 {
-        out.push_str("<span class=\"unread-mark\" aria-hidden=\"true\"></span>");
-    }
     if unread {
         out.push_str("<span class=\"sr-only\">, unread</span>");
     }
