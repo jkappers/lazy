@@ -246,7 +246,8 @@ button.small, .dlg-buttons button:not(.primary) {
 .avatar.t6 { background: var(--t6); } .avatar.t7 { background: var(--t7); }
 
 /* Header */
-.header {
+/* The wiki's header is the same bar; its own class keeps `.header` the conversation's. */
+.header, .wiki-head {
   display: flex; align-items: center; gap: 12px; padding: calc(10px + env(safe-area-inset-top)) 16px 10px;
   border-bottom: 1px solid var(--border); min-height: 54px;
 }
@@ -790,6 +791,8 @@ button.small.danger { border-color: var(--danger); }
 .doc li + li { margin-top: 4px; }
 .doc ul.tasks { list-style: none; padding-left: 4px; }
 .doc li.task { display: flex; gap: 10px; align-items: baseline; }
+.doc li.task .task-body { flex: 1; min-width: 0; }
+.doc li.task .task-body > p:last-child { margin-bottom: 0; }
 .doc .box { flex: none; width: 15px; height: 15px; border: 1.5px solid var(--border-strong); border-radius: 4px; transform: translateY(2px); }
 .doc li.task.done .box { background: var(--accent); border-color: var(--accent); }
 .doc li.task.done { color: var(--muted); text-decoration: line-through; }

@@ -638,10 +638,10 @@ Goal: long-form markdown documents in spaces, with a live-styled editor, autosav
   - [X] Client core and runtime: the spaces, the showing space and its changes, lists of pages by space, the trash by space, moves between spaces
   - [X] Desktop: compiles and its tests pass; it lists every space's pages and moves between spaces, with no spaces screens
   - [X] End-to-end: pages in shared spaces, and a private space with an editor, a viewer, and an outsider
-- [ ] 8.11 Pages in the web client
+- [X] 8.11 Pages in the web client
   - [X] Addresses (D51): the pages list, a page, spaces, a space, the inbox, files, trash, activity
   - [X] Runtime: the page, space, note, version, and file requests
-  - [ ] Unsaved page edits kept in the browser and sent again after a reload
+  - [X] Unsaved page edits kept in the browser and sent again after a reload
   - [X] Views: the Wiki group in the sidebar, the pages list with space filter and search, spaces and a space's settings, a page with its bar, notes, history, files, trash, and activity
   - [X] Read view and preview from `page_markdown`
 - [ ] 8.12 The live-styled editor on the web (D57)
@@ -649,7 +649,7 @@ Goal: long-form markdown documents in spaces, with a live-styled editor, autosav
   - [ ] Block widgets: task boxes, rules, pictures, tables, alerts, code blocks (task boxes, rules, alerts, and code blocks done; a page's pictures drawn but not yet tried; tables are styled source, not drawn)
   - [ ] The slash menu, `@` page links, formatting keys, the format bar, pasting and dropping files (slash menu, `@` links, and the keys done; no format bar; files not yet tried in a browser)
   - [ ] IME and selection checked by hand and recorded
-- [ ] 8.13 Web gate: Playwright (`tests/browser/pages.mjs`), screenshots read light and dark, and verification recorded
+- [X] 8.13 Web gate: Playwright (`tests/browser/pages.mjs`), screenshots read light and dark, and verification recorded
 
 ---
 

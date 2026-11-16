@@ -2937,7 +2937,7 @@ const SHELL: &str = r#"<div class="shell" id="shell">
   </div>
 </main>
 <main class="wiki" id="wiki" hidden>
-  <header class="header" id="wiki-head"></header>
+  <header class="wiki-head" id="wiki-head"></header>
   <div class="wiki-search" id="wiki-search-row" hidden><input type="search" id="wiki-search" placeholder="Search pages" aria-label="Search pages" autocomplete="off" enterkeyhint="search"></div>
   <div class="wiki-scroll" id="wiki-scroll">
     <div class="wiki-body" id="wiki-body"></div>

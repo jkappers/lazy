@@ -124,6 +124,12 @@ Migrations `0001_init.sql` (messaging), `0002_event_floor.sql` (retention), `000
 | `user_group_members` | PK `(group_id, user_id)`, removed with the group |
 | `operation_receipts` | PK `(user_id, operation_id)`, `kind` (`send_message`, `edit_message`, `create_channel`, `open_conversation`, `create_group`), `request_hash`, and exactly one result: `message_id` (with `message_revision` for an edit), `conversation_id` (both deferrable foreign keys), or `group_id` (**not** a foreign key: the receipt outlives the group, see [User groups](#user-groups)) |
 | `events` | PK `(workspace_id, seq)`; `kind`, nullable `conversation_id`, `operation_id`, the stored `audience` and `target_user_id`, `message_id` for events about a message (messages, edits, deletions, and reaction changes), and the serialized `Event` as `payload`. Positions `1..=event_floor` have been pruned |
+| `spaces` | Where pages live (D56). `workspace_id`, `name`, `visibility` (`open`, `visible`, `private`), `owner_id` (set for a personal space, which is always `private`; one per person per workspace, a partial unique index), `create_hash` (a shared space's create request, so a retried create is recognized). Migration 0029 |
+| `space_members` | PK `(space_id, user_id)`; `role` (`manager`, `editor`, `viewer`). A shared space keeps at least one manager, checked under the space's row lock |
+| `pages` | `space_id` (no cascade: a space with pages, trashed ones included, cannot be deleted), `title`, `body` (markdown), `revision`, `last_operation_id`, `create_hash`, `updated_by`, `trashed_at`, and a generated `search` `tsvector`. Migrations 0029 to 0032 |
+| `page_versions`, `page_notes`, `page_note_replies` | Kept states of a page (at most 100) and the notes on it with their replies; all go with the page. Migrations 0030 and 0031 |
+| `attachments.page_id` | A page's file (migration 0033): never on a message too, and with no `conversation_id`; who may read it is looked up through its page's space |
+| `page_audit` | What happened to pages and spaces, with the space's name and the page's title at the time, and no foreign keys so a purged page or deleted space stays named. Pruned after a year. Migration 0034 |
 
 ## Ordering: how it is implemented
 

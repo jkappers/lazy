@@ -971,6 +971,17 @@ Only while signed out (`SessionPhase::SignedOut`) or when a stored session could
 
 The secret-store key was already `hash(profile, server address)` for both the session token and the key that encrypts local state, so a token stored for one server is never offered to another, and existing sessions keep working (no migration was needed: a profile from before this change finds its session under the same key). Moving to another server deletes the old server's secrets and local state in this profile rather than keeping files that could not be read under the new key; hence the refusal while messages are waiting.
 
+## Pages and spaces (D55 to D57)
+
+Pages are asked for, not pushed, so the core holds what it last asked for and nothing is kept in the content cache.
+
+* **Lists by space.** `page_list(key)` takes a `PageListKey`: `None` for every space the person can see, `Some(space)` for one. A page that arrives (opened, saved, restored, moved) is put in every list it belongs in and taken out of a space's list it has left, so a list never needs asking again after the person's own change. The lists, the spaces, and the showing space belong to one workspace: asking for any of them in another drops what was held (`pages_workspace`).
+* **Spaces.** `spaces()` is the list (the personal space first); `open_space()` is the space whose settings show. Making a space carries an id the core chose, so an unknown outcome is sent again as the same create; renaming, visibility, members, and deleting are sent once each, one at a time (`busy`), and their answer is the space as it now stands, or `None` (deleted, or the person is no longer in it), which shows as gone.
+* **What the person may do** comes from the server on each page and space (`can_edit`, `can_purge`, `can_manage`), never from rules on the client.
+* **Saving** is as D55 describes: the view schedules a save 800 ms after the last edit, and the core sends the edits with the revision they started from and repeats an unknown outcome with the same operation id. Unsaved edits are handed to the runtime to keep (`PersistPageDrafts`): the desktop's encrypted drafts file, the web client's `localStorage`.
+
+The web client draws all of this (`crates/lazy-web/src/view/wiki.rs`, `view/page_doc.rs`, `app/wiki.rs`) and edits a page with CodeMirror (`app/editor.rs`, `editor/src/editor.js`, D57). The desktop shows every space's pages and has no spaces screens.
+
 ## Runtime
 
 ```rust

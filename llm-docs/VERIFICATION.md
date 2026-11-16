@@ -969,3 +969,48 @@ Built and checked on the Coolify host with a user-local Rust 1.99.0 toolchain an
     - `lazy-client-core` `admin` and `behavior` (one each);
     - `lazy-e2e` `emoji` (1) and `gui` (2).
 - *Unverified:* whether these failures also happen on Linux, where CI runs.
+
+## Pages on the web and the page editor (D57, 2026-11-16)
+
+- *Measured:*
+  - `cargo test -p lazy-web` passes 53 tests, covering:
+    - wiki and Markdown views
+    - addresses
+    - UTF-16 and byte offsets
+  - Clippy is clean for wasm.
+  - `crates/lazy-web/tests/browser/pages.mjs` passes all 10 steps in headless Chromium against a real server on the `pages` instance. Four people:
+    - a private space with an editor, a viewer, and an outsider
+    - a page written in the editor, with its marks hidden
+    - the editor writing by address
+    - the viewer reading only, and the outsider refused
+    - a conflict, recovered with "Load their version"
+    - unsaved edits brought back after a reload
+    - a task box ticked that stays ticked
+    - a note for Bob that reaches his inbox
+    - trash and restore
+  - The editor walk-through, light and dark, passes 11 steps:
+    - the live styling
+    - marks hidden off the caret line and faint on it
+    - Mod-B
+    - the slash menu
+    - `@` page links
+    - note marks
+    - no content-security-policy errors once `style-mod` was replaced
+- *Observed:* screenshots of every wiki place and the editor, read in light and dark at 1360 px and the inbox at 390 px.
+- *Failed, not from this work:* the browser suite's `flow.mjs` fails before its first step on this Mac. It fills the sign-in fields before the card redraws after the server check, so it never signs in. A clean `web-onboarding-paths` (`c851aba`) fails the same way. With a wait for the page to settle (a scratch copy only), 7 steps fail on both the clean base and this branch, the same 7:
+  - notifications
+  - signing out
+  - starting a team
+  - the invite link
+  - a bad code
+  - a copied message link
+  - workspace settings
+
+  `scripts/test-web.sh` also used `${user^}`, which macOS's bash 3.2 cannot run; it now works there.
+- *Unverified:*
+  - IME composition and screen readers in the editor
+  - pasting and dropping files into a page in a browser
+  - a page's pictures drawn in the editor
+  - Firefox and Safari
+  - the phone shells
+  - a page of thousands of lines

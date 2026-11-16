@@ -145,6 +145,10 @@ fn list_item(out: &mut String, item: &ListItem) {
         ),
         None => out.push_str("<li>"),
     }
+    // A task's box sits beside its words, which are one element so they wrap as one.
+    if item.task.is_some() {
+        out.push_str("<div class=\"task-body\">");
+    }
     // A tight list item is one paragraph: drawn without the paragraph's margins.
     match item.blocks.as_slice() {
         [Block::Paragraph(inlines)] => inlines_html(out, inlines),
@@ -153,6 +157,9 @@ fn list_item(out: &mut String, item: &ListItem) {
                 block_html(out, block);
             }
         }
+    }
+    if item.task.is_some() {
+        out.push_str("</div>");
     }
     out.push_str("</li>");
 }

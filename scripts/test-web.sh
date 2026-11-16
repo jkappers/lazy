@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Runs the web client's browser tests (crates/lazy-web/tests/browser/): flow.mjs, two people in
-# headless Chromium, then phone.mjs, the same client at phone size with a touchscreen, against a
-# real server on a fresh database in the *test* Postgres (:54330).
+# headless Chromium; pages.mjs, four people using pages in spaces and the page editor (D55-D57);
+# then phone.mjs, the same client at phone size with a touchscreen, against a real server on a
+# fresh database in the *test* Postgres (:54330, or LAZY_PG_INSTANCE's).
 #
 #   scripts/test-web.sh
 #
@@ -21,7 +22,8 @@ SERVER="${LAZY_SERVER_BIN:-target/fast/lazy-server}"
 [[ -d "$PW/node_modules/playwright" ]] || { echo "Playwright is not in $PW (see the top of this script)" >&2; exit 1; }
 
 # A fresh database on the test instance only.
-base="$(LAZY_PG_INSTANCE=test scripts/dev-db.sh start)"
+# Another checkout's tests may use another instance: LAZY_PG_INSTANCE=pages LAZY_PG_PORT=54340.
+base="$(LAZY_PG_INSTANCE="${LAZY_PG_INSTANCE:-test}" scripts/dev-db.sh start)"
 db="lazy_web_e2e"
 psql "$base" -Atqc "DROP DATABASE IF EXISTS $db" >/dev/null 2>&1
 psql "$base" -Atqc "CREATE DATABASE $db"
@@ -32,9 +34,11 @@ trap 'kill "${server_pid:-0}" 2>/dev/null || true; rm -rf "$work"' EXIT
   --attachments-dir "$work/attachments" --open-registration true >"$work/server.log" 2>&1 &
 server_pid=$!
 for _ in $(seq 1 100); do curl -sf "127.0.0.1:$PORT/healthz" >/dev/null && break; sleep 0.1; done
-for user in ada bob; do
+for user in ada bob carol dave; do
+  # "Ada Tester", capitalized in a way macOS's bash 3.2 understands.
+  name="$(printf %s "${user:0:1}" | tr '[:lower:]' '[:upper:]')${user:1} Tester"
   curl -sf -X POST "127.0.0.1:$PORT/v1/auth/register" -H 'content-type: application/json' \
-    -d "{\"username\":\"$user\",\"display_name\":\"${user^} Tester\",\"password\":\"correct horse battery\"}" >/dev/null
+    -d "{\"username\":\"$user\",\"display_name\":\"$name\",\"password\":\"correct horse battery\"}" >/dev/null
 done
 
 # The files the test attaches: a small picture and a text file.
@@ -50,7 +54,9 @@ PY
 
 cp crates/lazy-web/tests/browser/flow.mjs "$PW/lazy-web-flow.mjs"
 cp crates/lazy-web/tests/browser/phone.mjs "$PW/lazy-web-phone.mjs"
+cp crates/lazy-web/tests/browser/pages.mjs "$PW/lazy-web-pages.mjs"
 status=0
 LAZY_WEB_URL="http://127.0.0.1:$PORT" LAZY_WEB_FILES="$work" node "$PW/lazy-web-flow.mjs" || status=$?
+LAZY_WEB_URL="http://127.0.0.1:$PORT" node "$PW/lazy-web-pages.mjs" || status=$?
 LAZY_WEB_URL="http://127.0.0.1:$PORT" node "$PW/lazy-web-phone.mjs" || status=$?
 exit "$status"
