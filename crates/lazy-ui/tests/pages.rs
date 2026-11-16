@@ -250,6 +250,34 @@ impl World {
         cx.debug_bounds(selector).is_some()
     }
 
+    /// Opens the "…" menu of the open page (Move, Move to trash) if it is not already open.
+    fn more(&self, cx: &mut VisualTestContext) {
+        if !self.on_screen(cx, "pages-move") {
+            self.click(cx, "pages-more");
+        }
+    }
+
+    /// Picks a tab of the list. Activity is there only for those who may see it, which moves
+    /// Trash up one.
+    /// Shows the page as it reads, in place of the source.
+    fn preview(&self, cx: &mut VisualTestContext) {
+        if !self.on_screen(cx, "pages-preview") {
+            self.click(cx, "pages-preview-toggle");
+        }
+    }
+
+    fn tab(&self, cx: &mut VisualTestContext, name: &str) {
+        let with_activity = self.on_screen(cx, "pages-tabs-3");
+        let selector = match (name, with_activity) {
+            ("files", _) => "pages-tabs-1",
+            ("audit", _) => "pages-tabs-2",
+            ("trash", true) => "pages-tabs-3",
+            ("trash", false) => "pages-tabs-2",
+            _ => "pages-tabs-0",
+        };
+        self.click(cx, selector);
+    }
+
     fn click(&self, cx: &mut VisualTestContext, selector: &'static str) {
         draw(cx);
         let bounds = cx
@@ -414,13 +442,21 @@ fn an_opened_page_fills_the_inputs_and_shows_a_preview(cx: &mut TestAppContext) 
     );
     assert!(world.on_screen(cx, "pages-title-input"));
     assert!(world.on_screen(cx, "pages-body-input"));
+    // The source is what shows; the page as it reads is one click away, and back.
+    assert!(!world.on_screen(cx, "pages-preview"));
+    world.click(cx, "pages-preview-toggle");
     assert!(
         world.on_screen(cx, "pages-preview"),
         "the page, as it reads"
     );
+    assert!(!world.on_screen(cx, "pages-body-input"));
+    world.click(cx, "pages-preview-toggle");
+    assert!(world.on_screen(cx, "pages-body-input"));
     assert!(!world.on_screen(cx, "pages-reader"));
     assert!(world.open_state(cx, |open| open.load == PageLoad::Ready
         && !open.has_unsaved()));
+    // Nothing is said about a page that is saved, and there is no Save button.
+    assert!(!world.on_screen(cx, "pages-save"));
 }
 
 #[gpui::test]
@@ -550,6 +586,7 @@ fn back_closes_the_page_and_trash_asks_the_core(cx: &mut TestAppContext) {
     let (world, cx) = start(cx, false);
     world.reach(cx);
     let page = world.open_page(cx);
+    world.more(cx);
     world.click(cx, "pages-trash");
     assert!(
         world
@@ -1473,7 +1510,7 @@ fn the_trash_lists_days_left_and_restores_or_removes_after_confirming(cx: &mut T
     );
     world.take_effects();
 
-    world.click(cx, "pages-trash-toggle");
+    world.tab(cx, "trash");
     assert!(world.take_effects().contains(&Effect::LoadTrash {
         conversation: world.general
     }));
@@ -1532,7 +1569,7 @@ fn the_trash_lists_days_left_and_restores_or_removes_after_confirming(cx: &mut T
         },
     );
     assert!(world.on_screen(cx, "pages-trash-empty"));
-    world.click(cx, "pages-trash-toggle");
+    world.tab(cx, "pages");
     assert!(
         world.on_screen(cx, "pages-row-0"),
         "the restored page is back in the list"
@@ -1679,6 +1716,7 @@ fn a_page_is_moved_to_another_channel_from_the_menu(cx: &mut TestAppContext) {
     world.reach(cx);
     let page = world.open_page(cx);
     assert!(!world.on_screen(cx, "pages-move-menu"));
+    world.more(cx);
     world.click(cx, "pages-move");
     assert!(world.on_screen(cx, "pages-move-menu"));
     // Only the other channel is offered.
@@ -1724,6 +1762,7 @@ fn a_move_waits_for_unsaved_edits_and_a_reader_has_no_move(cx: &mut TestAppConte
     let _page = world.open_page(cx);
     world.click(cx, "pages-body-input");
     cx.simulate_input("x");
+    world.more(cx);
     world.click(cx, "pages-move");
     world.take_effects();
     world.click(cx, "pages-move-to-0");
@@ -2112,6 +2151,7 @@ fn a_code_blocks_copy_button_puts_its_code_on_the_clipboard(cx: &mut TestAppCont
             result: Ok(page.clone()),
         },
     );
+    world.preview(cx);
     draw(cx);
     assert!(world.on_screen(cx, "page-code-copy-0") && world.on_screen(cx, "page-code-copy-1"));
     assert!(!world.on_screen(cx, "page-code-copy-2"));
@@ -2537,6 +2577,7 @@ fn a_pictures_of_the_page_are_fetched_and_drawn_when_they_arrive(cx: &mut TestAp
         ),
         "the thumbnail is asked for"
     );
+    world.preview(cx);
     assert!(world.on_screen(cx, "page-picture-missing"));
     assert!(!world.on_screen(cx, "page-picture"));
 
@@ -2589,6 +2630,7 @@ fn a_picture_that_could_not_be_fetched_is_said_not_hidden(cx: &mut TestAppContex
         },
     );
     draw(cx);
+    world.preview(cx);
     assert!(world.on_screen(cx, "page-picture-missing"));
     assert!(!world.on_screen(cx, "page-picture"));
 }
@@ -2612,7 +2654,7 @@ fn the_library_lists_files_filters_them_and_asks_before_removing(cx: &mut TestAp
     world.reach(cx);
     world.click(cx, "sidebar-pages");
     world.take_effects();
-    world.click(cx, "pages-files-toggle");
+    world.tab(cx, "files");
     let asked: Vec<_> = world
         .take_effects()
         .into_iter()
@@ -2680,7 +2722,7 @@ fn the_library_lists_files_filters_them_and_asks_before_removing(cx: &mut TestAp
     );
 
     // The toggle goes back to the pages.
-    world.click(cx, "pages-files-toggle");
+    world.tab(cx, "pages");
     assert!(!world.on_screen(cx, "pages-files-list"));
     assert!(world.on_screen(cx, "pages-new"));
 }
@@ -2690,7 +2732,7 @@ fn a_library_that_failed_to_load_says_so(cx: &mut TestAppContext) {
     let (world, cx) = start(cx, false);
     world.reach(cx);
     world.click(cx, "sidebar-pages");
-    world.click(cx, "pages-files-toggle");
+    world.tab(cx, "files");
     world.dispatch(
         cx,
         Input::FilesLoaded {
@@ -2712,7 +2754,7 @@ fn a_member_cannot_open_the_activity(cx: &mut TestAppContext) {
     world.reach(cx);
     world.click(cx, "sidebar-pages");
     world.take_effects();
-    world.click(cx, "pages-audit-toggle");
+    world.tab(cx, "audit");
     assert!(!world.on_screen(cx, "pages-audit-loading"));
     assert!(
         world
@@ -2729,7 +2771,7 @@ fn the_activity_lists_what_happened_with_older_ones_on_request(cx: &mut TestAppC
     world.reach(cx);
     world.click(cx, "sidebar-pages");
     world.take_effects();
-    world.click(cx, "pages-audit-toggle");
+    world.tab(cx, "audit");
     assert!(
         world
             .take_effects()
@@ -2777,7 +2819,7 @@ fn the_activity_lists_what_happened_with_older_ones_on_request(cx: &mut TestAppC
     )));
 
     // The toggle goes back to the pages and closes the log.
-    world.click(cx, "pages-audit-toggle");
+    world.tab(cx, "pages");
     assert!(!world.on_screen(cx, "pages-audit-list"));
     assert!(world.on_screen(cx, "pages-search"));
 }
@@ -2789,20 +2831,13 @@ fn the_language_button_sets_the_code_block_at_the_caret(cx: &mut TestAppContext)
     let (world, cx) = start(cx, false);
     world.reach(cx);
     let _page = world.open_empty_page(cx);
-    assert!(world.on_screen(cx, "pages-format-language"));
-
-    // Outside a code block it says so, and shows no list.
+    // Outside a code block there is no language button to press.
     cx.simulate_input("intro");
-    world.click(cx, "pages-format-language");
-    assert!(world.on_screen(cx, "pages-language-hint"));
-    assert!(!world.on_screen(cx, "pages-language-menu"));
+    assert!(!world.on_screen(cx, "pages-format-language"));
 
-    // Inside one it lists the languages; choosing one rewrites the opening line.
+    // Inside one it appears and lists the languages; choosing one rewrites the opening line.
     cx.simulate_input("\n```\nlet a = 1;");
-    assert!(
-        !world.on_screen(cx, "pages-language-hint"),
-        "typing clears the hint"
-    );
+    assert!(world.on_screen(cx, "pages-format-language"));
     world.click(cx, "pages-format-language");
     assert!(world.on_screen(cx, "pages-language-menu"));
     world.click(cx, "pages-language-1");

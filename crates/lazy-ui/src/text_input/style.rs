@@ -115,6 +115,8 @@ pub struct TextInputOptions {
     ///
     /// [`TextInputEvent::PasteAttachments`]: super::TextInputEvent::PasteAttachments
     pub paste_attachments: bool,
+    /// Multiplies the themed font size and line height (a page title is larger than body text).
+    pub font_scale: f32,
 }
 
 /// What the formatting shortcuts wrap the selection in: an opening and a closing marker each.
@@ -163,6 +165,7 @@ impl TextInputOptions {
             format_markers: FormatMarkers::MESSAGE,
             report_up_when_empty: false,
             paste_attachments: false,
+            font_scale: 1.0,
         }
     }
 
@@ -230,6 +233,11 @@ impl TextInputOptions {
 
     pub fn report_up_when_empty(mut self, enabled: bool) -> Self {
         self.report_up_when_empty = enabled;
+        self
+    }
+
+    pub fn font_scale(mut self, scale: f32) -> Self {
+        self.font_scale = scale;
         self
     }
 

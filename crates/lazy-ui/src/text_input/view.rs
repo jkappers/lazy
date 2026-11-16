@@ -274,6 +274,7 @@ pub struct TextInput {
     pub(crate) style: TextInputStyle,
     /// Whether `style` is re-derived from the installed theme on every render.
     themed: bool,
+    font_scale: f32,
     enabled: bool,
     /// Shaped text, shared with the element that produces it during layout.
     pub(crate) layout: Rc<RefCell<Option<LayoutState>>>,
@@ -322,6 +323,7 @@ impl TextInput {
             submit_chord: options.submit_chord,
             style: options.style,
             themed: options.themed,
+            font_scale: options.font_scale,
             enabled: options.enabled,
             layout: Rc::new(RefCell::new(None)),
             scroll: point(px(0.), px(0.)),
@@ -1138,7 +1140,9 @@ impl Render for TextInput {
         if self.themed
             && let Some(theme) = cx.try_global::<Theme>()
         {
-            let style = TextInputStyle::from_theme(theme);
+            let mut style = TextInputStyle::from_theme(theme);
+            style.font_size *= self.font_scale;
+            style.line_height *= self.font_scale;
             if self.style != style {
                 self.style = style;
             }

@@ -99,7 +99,7 @@ impl EffectSink for DesktopSink {
                 Effect::NotifyNotes { count } => {
                     self.notifier.show(Toast {
                         tag: NOTES_TAG.to_owned(),
-                        title: "Notes".to_owned(),
+                        title: "Inbox".to_owned(),
                         body: if count == 1 {
                             "1 note needs your attention".to_owned()
                         } else {
@@ -445,7 +445,7 @@ mod tests {
         let shown = rig.fake.showing(NOTES_TAG).expect("showing");
         assert_eq!(
             (shown.title.as_str(), shown.body.as_str()),
-            ("Notes", "3 notes need your attention")
+            ("Inbox", "3 notes need your attention")
         );
         assert!(shown.notes);
         assert!(

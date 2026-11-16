@@ -445,14 +445,14 @@ impl SidebarView {
             ),
             NavKind::Pages => (
                 "sidebar-pages",
-                "Pages",
+                "Wiki",
                 "¶",
                 SidebarEvent::Pages,
                 "badge-pages",
             ),
             NavKind::NoteInbox => (
                 "sidebar-notes",
-                "Notes",
+                "Inbox",
                 "✎",
                 SidebarEvent::NoteInbox,
                 "badge-notes",

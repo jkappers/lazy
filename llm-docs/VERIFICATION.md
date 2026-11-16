@@ -680,3 +680,9 @@ Built and checked on the Coolify host with a user-local Rust 1.99.0 toolchain an
 ## A real MCP client (D42, 2026-11-03)
 
 - *Observed:* the official MCP Inspector CLI (`npx @modelcontextprotocol/inspector --cli`, Streamable HTTP, bearer bot token) against the real `lazy-server` binary on a scratch database: `tools/list` returned the tools the token's scopes allow, and `tools/call create_page` made a page and returned it with `structuredContent`. This replaces the earlier "no real client" note; Claude itself as a client was not tried.
+
+## Inbox and Wiki names, one-column page editor (D42, 2026-11-03)
+
+- *Measured:* `cargo test -p lazy-ui --test pages` (57) and `lazy-desktop` (36) pass after the rename (sidebar "Wiki" and "Inbox", Inbox header, toast "Inbox") and the editor rewrite: one centered column with a large title, a 44 px bar (back, channel, status, Notes, History, Preview, "…" with Move and Move to trash), no Save button (autosave and Cmd+S stay), a Preview toggle (Cmd+Shift+P) instead of the split pane, a body that grows with its text, a format bar that offers Language only inside a code block, list tabs (Pages, Files, Activity, Trash). A new page opens with the caret in its title; leaving it empty sends it to the trash.
+- *Observed:* scenes `8a-01` to `8a-08` rendered offscreen and read (list, editing, conflict). The narrow, dark and code-language scenes were rendered, not read.
+- *Unverified:* IME, selection and scaling in the title and body; screen reader order of the new bar and tabs; the discard-empty-page path and title focus (no test yet); a toast on discard (none shown).

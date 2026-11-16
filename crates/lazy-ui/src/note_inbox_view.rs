@@ -127,7 +127,7 @@ impl Render for NoteInboxView {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_size(theme.type_scale.title)
                     .text_color(colors.text)
-                    .child("Notes for you"),
+                    .child("Inbox"),
             )
             .child(form::button(
                 &theme,
@@ -182,7 +182,7 @@ impl Render for NoteInboxView {
         let mut list = div()
             .id("note-inbox-list")
             .role(Role::List)
-            .aria_label("Notes assigned to you")
+            .aria_label("Inbox")
             .size_full()
             .overflow_y_scroll()
             .p_3()

@@ -126,6 +126,18 @@ pub struct PagesView {
     /// The notes on the open page, as a panel beside it.
     notes_panel: Entity<PageNotesPanel>,
     notes_open: bool,
+    /// The rendered page shows in place of the source.
+    preview_open: bool,
+    /// A page was just made here: put the caret in its title when it opens.
+    focus_title_next: bool,
+    /// The page made here that has had nothing written in it; leaving it empty discards it.
+    fresh_page: Option<PageId>,
+    /// The "…" menu (Move, Move to trash) is showing.
+    more_open: bool,
+    more_focus: FocusHandle,
+    preview_focus: FocusHandle,
+    /// One tab stop for each of Pages, Files, Activity, Trash.
+    tab_focus: Vec<FocusHandle>,
     /// Files whose link or picture has been written into the page, so each is written once.
     uploads_inserted: std::collections::HashSet<AttachmentId>,
     /// The slash menu, while a `/` at the start of a line is being typed.
@@ -146,11 +158,9 @@ pub struct PagesView {
     showing_files: bool,
     /// The record of what happened to pages is showing (admins and owners).
     showing_audit: bool,
-    audit_toggle_focus: FocusHandle,
     /// The name to look for among the files.
     files_input: Entity<TextInput>,
     files_epoch: u64,
-    files_toggle_focus: FocusHandle,
     /// A file the person asked to remove and is being asked to confirm.
     confirming_file: Option<AttachmentId>,
     /// A trashed page the person asked to remove for good and is being asked to confirm.
@@ -164,7 +174,6 @@ pub struct PagesView {
     /// The list of languages for a code block is showing, and the hint when none is at the caret.
     language_menu_open: bool,
     language_hint: bool,
-    trash_toggle_focus: FocusHandle,
     move_focus: FocusHandle,
     /// Tab stops of the buttons on rows, handed out in order on each draw.
     row_focus: Vec<FocusHandle>,
@@ -174,7 +183,6 @@ pub struct PagesView {
     new_focus: FocusHandle,
     close_focus: FocusHandle,
     back_focus: FocusHandle,
-    save_focus: FocusHandle,
     reload_focus: FocusHandle,
     trash_focus: FocusHandle,
     retry_focus: FocusHandle,
@@ -195,13 +203,14 @@ impl PagesView {
                 TextInputOptions::new("Untitled")
                     .accessible_label("Page title")
                     .single_line(true)
+                    .font_scale(1.8)
                     .max_bytes(lazy_domain::page::TITLE_MAX * 4),
                 cx,
             )
         });
         let body_input = cx.new(|cx| {
             TextInput::new(
-                TextInputOptions::new("Write in markdown")
+                TextInputOptions::new("Start writing, or type / for headings, lists and files")
                     .accessible_label("Page body")
                     // Enter writes a new line (Cmd/Ctrl+Enter would submit, which a page does not need).
                     .submit_chord(SubmitChord::ModifierEnter)
@@ -211,7 +220,8 @@ impl PagesView {
                     // a page is written with (not the message syntax).
                     .formatting_shortcuts(true)
                     .format_markers(FormatMarkers::MARKDOWN)
-                    .max_lines(40)
+                    // The page scrolls, not the input: it grows with what is written.
+                    .max_lines(100_000)
                     .max_bytes(lazy_domain::page::BODY_MAX),
                 cx,
             )
@@ -228,6 +238,7 @@ impl PagesView {
                     )
                 }) {
                     this.sync_inputs(cx);
+                    this.focus_new_page_title(window, cx);
                 }
                 if changes
                     .iter()
@@ -241,6 +252,10 @@ impl PagesView {
                     .any(|change| matches!(change, Change::PageUploadsChanged))
                 {
                     this.insert_finished_uploads(window, cx);
+                }
+                if this.model.read(cx).core().open_page().is_none() {
+                    this.preview_open = false;
+                    this.more_open = false;
                 }
                 if this.model.read(cx).core().open_page().is_none() && this.notes_open {
                     this.notes_open = false;
@@ -379,6 +394,13 @@ impl PagesView {
             version_doc: None,
             notes_panel,
             notes_open: false,
+            preview_open: false,
+            focus_title_next: false,
+            fresh_page: None,
+            more_open: false,
+            more_focus: cx.focus_handle().tab_stop(true),
+            preview_focus: cx.focus_handle().tab_stop(true),
+            tab_focus: (0..4).map(|_| cx.focus_handle().tab_stop(true)).collect(),
             uploads_inserted: std::collections::HashSet::new(),
             slash: None,
             at: None,
@@ -391,10 +413,8 @@ impl PagesView {
             showing_trash: false,
             showing_files: false,
             showing_audit: false,
-            audit_toggle_focus: cx.focus_handle().tab_stop(true),
             files_input,
             files_epoch: 0,
-            files_toggle_focus: cx.focus_handle().tab_stop(true),
             confirming_file: None,
             confirming_purge: None,
             search_input,
@@ -402,7 +422,6 @@ impl PagesView {
             move_menu_open: false,
             language_menu_open: false,
             language_hint: false,
-            trash_toggle_focus: cx.focus_handle().tab_stop(true),
             move_focus: cx.focus_handle().tab_stop(true),
             row_focus: Vec::new(),
             confirming_restore: false,
@@ -410,7 +429,6 @@ impl PagesView {
             new_focus: cx.focus_handle().tab_stop(true),
             close_focus: cx.focus_handle().tab_stop(true),
             back_focus: cx.focus_handle().tab_stop(true),
-            save_focus: cx.focus_handle().tab_stop(true),
             reload_focus: cx.focus_handle().tab_stop(true),
             trash_focus: cx.focus_handle().tab_stop(true),
             retry_focus: cx.focus_handle().tab_stop(true),
@@ -498,6 +516,23 @@ impl PagesView {
         }
     }
 
+    /// A page just made here has opened: the caret goes to its title, ready to write.
+    fn focus_new_page_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.focus_title_next {
+            return;
+        }
+        let ready = self.model.read(cx).core().open_page().and_then(|open| {
+            (open.load == PageLoad::Ready && open.title.trim().is_empty() && open.body.is_empty())
+                .then_some(open.id)
+        });
+        if let Some(id) = ready {
+            self.focus_title_next = false;
+            self.fresh_page = Some(id);
+            self.title_input
+                .update(cx, |input, cx| input.focus(window, cx));
+        }
+    }
+
     /// Saves the open page by itself shortly after the last edit. Called whenever the page
     /// changes: an edit starts the wait over, and edits made while a save was on its way get
     /// their own save when it settles. A save that failed waits for the next edit, so a refusal
@@ -535,10 +570,10 @@ impl PagesView {
         self.conversation
             .and_then(|id| core.conversation(id))
             .map_or_else(
-                || "Pages".to_owned(),
+                || "Wiki".to_owned(),
                 |conversation| {
                     format!(
-                        "Pages in {}",
+                        "Wiki in {}",
                         crate::saved_view::place_label(core, conversation)
                     )
                 },
@@ -549,6 +584,7 @@ impl PagesView {
 
     fn new_page(&mut self, cx: &mut Context<Self>) {
         if let Some(conversation) = self.conversation {
+            self.focus_title_next = true;
             self.dispatch(
                 Input::CreatePage {
                     conversation,
@@ -564,6 +600,24 @@ impl PagesView {
     }
 
     fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A page made here and left empty is not worth keeping: it goes to the trash.
+        let empty_new = self
+            .model
+            .read(cx)
+            .core()
+            .open_page()
+            .filter(|open| {
+                Some(open.id) == self.fresh_page
+                    && open.title.trim().is_empty()
+                    && open.body.trim().is_empty()
+            })
+            .map(|open| open.id);
+        self.fresh_page = None;
+        if let Some(page) = empty_new {
+            self.dispatch(Input::TrashPage { page }, cx);
+            window.focus(&self.new_focus, cx);
+            return;
+        }
         self.dispatch(Input::ClosePage, cx);
         window.focus(&self.new_focus, cx);
     }
@@ -1039,27 +1093,35 @@ impl PagesView {
                 Box::new(|v, w, cx| v.add_note_from_selection(w, cx)),
             ),
         ];
-        let buttons = marks.into_iter().map(|(id, label, text, act)| {
-            let to = this.clone();
-            div()
-                .id(id)
-                .debug_selector(move || id.to_owned())
-                .role(Role::Button)
-                .aria_label(label)
-                .px_2()
-                .py_0p5()
-                .rounded(theme.radii.small)
-                .border_1()
-                .border_color(colors.border)
-                .text_size(theme.type_scale.small)
-                .text_color(colors.text)
-                .cursor_pointer()
-                .hover(move |s| s.bg(colors.surface_hover))
-                .on_click(move |_, window, cx| {
-                    to.update(cx, |view, cx| act(view, window, cx)).ok();
-                })
-                .child(text)
-        });
+        // The language is only for a code block, so it is offered only with the caret in one.
+        let in_code_block = {
+            let input = self.body_input.read(cx);
+            page_commands::fence_at(input.text(), input.cursor()).is_some()
+        };
+        let buttons = marks
+            .into_iter()
+            .filter(|(id, ..)| {
+                *id != "pages-format-language" || in_code_block || self.language_menu_open
+            })
+            .map(|(id, label, text, act)| {
+                let to = this.clone();
+                div()
+                    .id(id)
+                    .debug_selector(move || id.to_owned())
+                    .role(Role::Button)
+                    .aria_label(label)
+                    .px_2()
+                    .py_0p5()
+                    .rounded(theme.radii.small)
+                    .text_size(theme.type_scale.small)
+                    .text_color(colors.text_muted)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(colors.surface_hover))
+                    .on_click(move |_, window, cx| {
+                        to.update(cx, |view, cx| act(view, window, cx)).ok();
+                    })
+                    .child(text)
+            });
         let menu =
             self.language_menu_open.then(|| {
                 let current = {
@@ -1107,13 +1169,7 @@ impl PagesView {
                     .bg(colors.surface_raised)
                     .children(rows)
             });
-        let hint = self.language_hint.then(|| {
-            div()
-                .debug_selector(|| "pages-language-hint".into())
-                .text_size(theme.type_scale.small)
-                .text_color(colors.text_muted)
-                .child("Put the caret in a code block first.")
-        });
+        let hint: Option<gpui::Div> = None;
         div()
             .flex()
             .flex_col()
@@ -1443,6 +1499,34 @@ impl PagesView {
         cx.notify();
     }
 
+    /// The tab showing in the list: 0 Pages, 1 Files, 2 Activity, 3 Trash.
+    fn current_tab(&self) -> usize {
+        if self.showing_audit {
+            2
+        } else if self.showing_files {
+            1
+        } else if self.showing_trash {
+            3
+        } else {
+            0
+        }
+    }
+
+    fn select_tab(&mut self, tab: usize, cx: &mut Context<Self>) {
+        let current = self.current_tab();
+        if tab == current {
+            return;
+        }
+        for t in [current, tab] {
+            match t {
+                1 => self.toggle_files(cx),
+                2 => self.toggle_audit(cx),
+                3 => self.toggle_trash(cx),
+                _ => {}
+            }
+        }
+    }
+
     fn toggle_trash(&mut self, cx: &mut Context<Self>) {
         self.leave_audit(cx);
         if self.showing_files {
@@ -1485,6 +1569,21 @@ impl PagesView {
     fn move_to(&mut self, to: ConversationId, cx: &mut Context<Self>) {
         self.move_menu_open = false;
         self.dispatch(Input::MovePage { to }, cx);
+    }
+
+    fn toggle_preview(&mut self, cx: &mut Context<Self>) {
+        self.preview_open = !self.preview_open;
+        self.slash = None;
+        self.at = None;
+        cx.notify();
+    }
+
+    fn toggle_more(&mut self, cx: &mut Context<Self>) {
+        self.more_open = !self.more_open;
+        if !self.more_open {
+            self.move_menu_open = false;
+        }
+        cx.notify();
     }
 
     fn toggle_notes(&mut self, cx: &mut Context<Self>) {
@@ -1562,6 +1661,15 @@ impl PagesView {
                 self.save(cx);
                 cx.stop_propagation();
             }
+            return;
+        }
+        if (modifiers.platform || modifiers.control)
+            && modifiers.shift
+            && key == "p"
+            && self.model.read(cx).core().open_page().is_some()
+        {
+            self.toggle_preview(cx);
+            cx.stop_propagation();
             return;
         }
         if (modifiers.platform || modifiers.control)
@@ -1662,79 +1770,71 @@ impl PagesView {
 
         let new_to = this.clone();
         let close_to = this.clone();
-        let trash_to = this.clone();
+        let tabs_to = this.clone();
         let showing_trash = self.showing_trash;
         let showing_files = self.showing_files;
         let showing_audit = self.showing_audit;
-        let files_to = this.clone();
-        let audit_to = this.clone();
         let can_audit = self.model.read(cx).core().can_view_page_audit();
-        let header = self.header(
-            theme,
-            self.place(cx),
-            vec![
+        // Pages, Files, Activity (for those who may see it), Trash: indexes into `select_tab`.
+        let tab_ids: Vec<usize> = if can_audit {
+            vec![0, 1, 2, 3]
+        } else {
+            vec![0, 1, 3]
+        };
+        let tab_names = ["Pages", "Files", "Activity", "Trash"];
+        let current_tab = self.current_tab();
+        let tab_buttons: Vec<AnyElement> = tab_ids
+            .iter()
+            .enumerate()
+            .map(|(index, tab)| {
+                let tab = *tab;
+                let to = tabs_to.clone();
                 form::button(
                     theme,
-                    "pages-audit-toggle",
-                    if showing_audit { "Pages" } else { "Activity" },
-                    ButtonKind::Secondary,
-                    can_audit,
-                    &self.audit_toggle_focus,
-                    move |_, cx| {
-                        audit_to.update(cx, |view, cx| view.toggle_audit(cx)).ok();
+                    format!("pages-tabs-{index}"),
+                    tab_names[tab],
+                    if tab == current_tab {
+                        ButtonKind::Secondary
+                    } else {
+                        ButtonKind::Ghost
                     },
-                )
-                .into_any_element(),
-                form::button(
-                    theme,
-                    "pages-files-toggle",
-                    if showing_files { "Pages" } else { "Files" },
-                    ButtonKind::Secondary,
                     true,
-                    &self.files_toggle_focus,
+                    &self.tab_focus[tab],
                     move |_, cx| {
-                        files_to.update(cx, |view, cx| view.toggle_files(cx)).ok();
+                        to.update(cx, |view, cx| view.select_tab(tab, cx)).ok();
                     },
                 )
-                .into_any_element(),
-                form::button(
-                    theme,
-                    "pages-trash-toggle",
-                    if showing_trash { "Pages" } else { "Trash" },
-                    ButtonKind::Secondary,
-                    true,
-                    &self.trash_toggle_focus,
-                    move |_, cx| {
-                        trash_to.update(cx, |view, cx| view.toggle_trash(cx)).ok();
-                    },
-                )
-                .into_any_element(),
-                form::button(
-                    theme,
-                    "pages-new",
-                    "New page",
-                    ButtonKind::Primary,
-                    writable,
-                    &self.new_focus,
-                    move |_, cx| {
-                        new_to.update(cx, |view, cx| view.new_page(cx)).ok();
-                    },
-                )
-                .into_any_element(),
-                form::button(
-                    theme,
-                    "pages-close",
-                    "Close",
-                    ButtonKind::Secondary,
-                    true,
-                    &self.close_focus,
-                    move |_, cx| {
-                        close_to.update(cx, |_, cx| cx.emit(PagesEvent::Close)).ok();
-                    },
-                )
-                .into_any_element(),
-            ],
-        );
+                .into_any_element()
+            })
+            .collect();
+        let mut header_items = tab_buttons;
+        header_items.extend([
+            form::button(
+                theme,
+                "pages-new",
+                "New page",
+                ButtonKind::Primary,
+                writable,
+                &self.new_focus,
+                move |_, cx| {
+                    new_to.update(cx, |view, cx| view.new_page(cx)).ok();
+                },
+            )
+            .into_any_element(),
+            form::button(
+                theme,
+                "pages-close",
+                "Close",
+                ButtonKind::Secondary,
+                true,
+                &self.close_focus,
+                move |_, cx| {
+                    close_to.update(cx, |_, cx| cx.emit(PagesEvent::Close)).ok();
+                },
+            )
+            .into_any_element(),
+        ]);
+        let header = self.header(theme, self.place(cx), header_items);
 
         let body = if let (Some(reason), true) = (&error, pages.is_empty()) {
             let retry_to = this.clone();
@@ -1771,7 +1871,7 @@ impl PagesView {
                 "pages-empty",
                 Some("No pages yet"),
                 if writable {
-                    "Pages are longer notes and documents that live in this channel.".to_owned()
+                    "Pages are longer documents that live in this channel.".to_owned()
                 } else {
                     "Nobody has written a page here yet.".to_owned()
                 },
@@ -2773,18 +2873,17 @@ impl PagesView {
             },
         };
         let conflict = open.save == SaveState::Conflict;
-        let can_save = writable
-            && open.has_unsaved()
-            && !matches!(open.save, SaveState::Saving | SaveState::Conflict);
+        let failed = matches!(open.save, SaveState::Failed(_));
 
-        let (back_to, save_to, reload_to, trash_to, history_to) = (
+        let (back_to, reload_to, trash_to, history_to, more_to, preview_to) = (
+            this.clone(),
             this.clone(),
             this.clone(),
             this.clone(),
             this.clone(),
             this.clone(),
         );
-        let history_open = self.model.read(cx).core().page_versions().is_some();
+        let preview_open = self.preview_open;
         let move_to_menu = this.clone();
         let notes_to = this.clone();
         let open_notes = self.model.read(cx).core().page_notes().map_or(0, |view| {
@@ -2793,12 +2892,20 @@ impl PagesView {
                 .filter(|note| note.completed_at.is_none())
                 .count()
         });
+        // A saved page says nothing; only what needs attention is shown.
+        let status = if status == "Saved" {
+            String::new()
+        } else {
+            status
+        };
         let mut right = vec![
             div()
                 .debug_selector(|| "pages-status".into())
                 .flex_none()
+                .max_w(px(280.))
+                .truncate()
                 .text_size(theme.type_scale.small)
-                .text_color(if matches!(open.save, SaveState::Failed(_)) || conflict {
+                .text_color(if failed || conflict {
                     colors.danger
                 } else {
                     colors.text_muted
@@ -2806,17 +2913,26 @@ impl PagesView {
                 .child(status)
                 .into_any_element(),
         ];
-        if conflict {
+        if conflict || failed {
             right.push(
                 form::button(
                     theme,
                     "pages-reload",
-                    "Reload",
+                    if conflict { "Reload" } else { "Retry" },
                     ButtonKind::Primary,
                     true,
                     &self.reload_focus,
                     move |_, cx| {
-                        reload_to.update(cx, |view, cx| view.reload(cx)).ok();
+                        reload_to
+                            .update(cx, |view, cx| {
+                                // A conflict takes the latest; a failed save tries again.
+                                if conflict {
+                                    view.reload(cx)
+                                } else {
+                                    view.save(cx)
+                                }
+                            })
+                            .ok();
                     },
                 )
                 .into_any_element(),
@@ -2828,11 +2944,11 @@ impl PagesView {
                     theme,
                     "pages-notes",
                     if open_notes > 0 {
-                        format!("Notes ({open_notes})")
+                        format!("Notes {open_notes}")
                     } else {
                         "Notes".to_owned()
                     },
-                    ButtonKind::Secondary,
+                    ButtonKind::Ghost,
                     true,
                     &self.notes_focus,
                     move |_, cx| {
@@ -2845,12 +2961,8 @@ impl PagesView {
                 form::button(
                     theme,
                     "pages-history",
-                    if history_open {
-                        "Hide history"
-                    } else {
-                        "History"
-                    },
-                    ButtonKind::Secondary,
+                    "History",
+                    ButtonKind::Ghost,
                     true,
                     &self.history_focus,
                     move |_, cx| {
@@ -2862,76 +2974,75 @@ impl PagesView {
                 .into_any_element(),
             );
         }
-        if writable {
+        if ready {
+            // Reading the page as it will look, or writing it as source.
             right.push(
                 form::button(
                     theme,
-                    "pages-move",
-                    "Move",
-                    ButtonKind::Secondary,
-                    !matches!(move_state, MoveState::Moving),
-                    &self.move_focus,
-                    move |_, cx| {
-                        move_to_menu
-                            .update(cx, |view, cx| view.toggle_move_menu(cx))
-                            .ok();
-                    },
-                )
-                .into_any_element(),
-            );
-            right.push(
-                form::button(
-                    theme,
-                    "pages-save",
-                    "Save",
-                    ButtonKind::Primary,
-                    can_save,
-                    &self.save_focus,
-                    move |_, cx| {
-                        save_to.update(cx, |view, cx| view.save(cx)).ok();
-                    },
-                )
-                .into_any_element(),
-            );
-            right.push(
-                form::button(
-                    theme,
-                    "pages-trash",
-                    "Move to trash",
-                    ButtonKind::Secondary,
+                    "pages-preview-toggle",
+                    if preview_open { "Edit" } else { "Preview" },
+                    ButtonKind::Ghost,
                     true,
-                    &self.trash_focus,
-                    move |window, cx| {
-                        trash_to
-                            .update(cx, |view, cx| view.trash(id, window, cx))
+                    &self.preview_focus,
+                    move |_, cx| {
+                        preview_to
+                            .update(cx, |view, cx| view.toggle_preview(cx))
                             .ok();
                     },
                 )
                 .into_any_element(),
             );
         }
-        right.insert(
-            0,
-            form::button(
+        if writable {
+            right.push(
+                form::button(
+                    theme,
+                    "pages-more",
+                    "…",
+                    ButtonKind::Ghost,
+                    true,
+                    &self.more_focus,
+                    move |_, cx| {
+                        more_to.update(cx, |view, cx| view.toggle_more(cx)).ok();
+                    },
+                )
+                .into_any_element(),
+            );
+        }
+        let place = self.place(cx);
+        let crumb = place.strip_prefix("Wiki in ").unwrap_or(&place).to_owned();
+        let header = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_4()
+            .h(px(44.))
+            .border_b_1()
+            .border_color(colors.border)
+            .child(form::button(
                 theme,
                 "pages-back",
-                "‹ Pages",
+                "‹ Wiki",
                 ButtonKind::Ghost,
                 true,
                 &self.back_focus,
                 move |window, cx| {
                     back_to.update(cx, |view, cx| view.back(window, cx)).ok();
                 },
+            ))
+            .child(
+                div()
+                    .debug_selector(|| "pages-title".into())
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(theme.type_scale.small)
+                    .text_color(colors.text_muted)
+                    .child(crumb),
             )
-            .into_any_element(),
-        );
-
-        let title = if open.title.trim().is_empty() {
-            "Untitled".to_owned()
-        } else {
-            open.title.clone()
-        };
-        let header = self.header(theme, title, right);
+            .children(right)
+            .into_any_element();
         let editing = ready;
         self.title_input
             .update(cx, |input, cx| input.set_enabled(writable, cx));
@@ -2971,49 +3082,64 @@ impl PagesView {
             },
         );
         let content = if editing && writable {
-            // The source on one side, the page as it will read on the other. They wrap under
-            // each other when the window is narrow.
+            // One centered column: the title, then the source (or the page as it reads, when
+            // Preview is on). The page scrolls as a whole.
+            let body: AnyElement = if self.preview_open {
+                div()
+                    .id("pages-preview")
+                    .debug_selector(|| "pages-preview".into())
+                    .role(Role::Document)
+                    .aria_label("Preview")
+                    .child(preview)
+                    .into_any_element()
+            } else {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(self.format_bar(theme, cx))
+                    .children(self.uploads_bar(theme, cx))
+                    .child({
+                        // The blank space under the text is part of the page: a click there
+                        // puts the caret in the body.
+                        let input = self.body_input.clone();
+                        div()
+                            .id("pages-body-area")
+                            .debug_selector(|| "pages-body-input".into())
+                            .min_h(px(240.))
+                            .cursor_text()
+                            .on_click(move |_, window, cx| {
+                                let handle = gpui::Focusable::focus_handle(input.read(cx), cx);
+                                window.focus(&handle, cx);
+                            })
+                            .child(self.body_input.clone())
+                    })
+                    .children(self.slash_menu(theme, cx))
+                    .children(self.at_menu(theme, cx))
+                    .into_any_element()
+            };
             div()
                 .id("pages-editor")
                 .size_full()
                 .overflow_y_scroll()
                 .px_6()
-                .py_4()
+                .py_8()
                 .flex()
-                .flex_wrap()
-                .gap_6()
-                .items_start()
+                .flex_col()
+                .items_center()
                 .child(
                     div()
-                        .flex_1()
-                        .min_w(px(320.))
+                        .w_full()
+                        .max_w(px(680.))
                         .flex()
                         .flex_col()
-                        .gap_3()
+                        .gap_4()
                         .child(
                             div()
                                 .debug_selector(|| "pages-title-input".into())
                                 .child(self.title_input.clone()),
                         )
-                        .child(self.format_bar(theme, cx))
-                        .children(self.uploads_bar(theme, cx))
-                        .child(
-                            div()
-                                .debug_selector(|| "pages-body-input".into())
-                                .child(self.body_input.clone()),
-                        )
-                        .children(self.slash_menu(theme, cx))
-                        .children(self.at_menu(theme, cx)),
-                )
-                .child(
-                    div()
-                        .id("pages-preview")
-                        .debug_selector(|| "pages-preview".into())
-                        .flex_1()
-                        .min_w(px(320.))
-                        .role(Role::Document)
-                        .aria_label("Preview")
-                        .child(preview),
+                        .child(body),
                 )
                 .into_any_element()
         } else if editing {
@@ -3024,25 +3150,33 @@ impl PagesView {
                 .size_full()
                 .overflow_y_scroll()
                 .px_6()
-                .py_4()
+                .py_8()
                 .flex()
                 .flex_col()
-                .gap_3()
-                .child(
-                    crate::fonts::heading(div())
-                        .text_size(theme.type_scale.title * 1.25)
-                        .text_color(colors.text)
-                        .child(if open.title.trim().is_empty() {
-                            "Untitled".to_owned()
-                        } else {
-                            open.title.clone()
-                        }),
-                )
+                .items_center()
                 .child(
                     div()
-                        .id("pages-reader-text")
-                        .role(Role::Document)
-                        .child(preview),
+                        .w_full()
+                        .max_w(px(680.))
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .child(
+                            crate::fonts::heading(div())
+                                .text_size(theme.type_scale.title * 1.25)
+                                .text_color(colors.text)
+                                .child(if open.title.trim().is_empty() {
+                                    "Untitled".to_owned()
+                                } else {
+                                    open.title.clone()
+                                }),
+                        )
+                        .child(
+                            div()
+                                .id("pages-reader-text")
+                                .role(Role::Document)
+                                .child(preview),
+                        ),
                 )
                 .into_any_element()
         } else if let PageLoad::Failed(reason) = &open.load {
@@ -3059,6 +3193,52 @@ impl PagesView {
                 .text_color(colors.text_muted)
                 .child("Loading…")
                 .into_any_element()
+        };
+        let content = if self.more_open && writable {
+            let more_bar = div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_4()
+                .py_1()
+                .border_b_1()
+                .border_color(colors.border)
+                .child(form::button(
+                    theme,
+                    "pages-move",
+                    "Move to another channel",
+                    ButtonKind::Secondary,
+                    !matches!(move_state, MoveState::Moving),
+                    &self.move_focus,
+                    move |_, cx| {
+                        move_to_menu
+                            .update(cx, |view, cx| view.toggle_move_menu(cx))
+                            .ok();
+                    },
+                ))
+                .child(form::button(
+                    theme,
+                    "pages-trash",
+                    "Move to trash",
+                    ButtonKind::Secondary,
+                    true,
+                    &self.trash_focus,
+                    move |window, cx| {
+                        trash_to
+                            .update(cx, |view, cx| view.trash(id, window, cx))
+                            .ok();
+                    },
+                ));
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(more_bar)
+                .child(div().flex_1().min_h_0().child(content))
+                .into_any_element()
+        } else {
+            content
         };
         let content = if self.move_menu_open && writable {
             let current = open.page.as_ref().map(|page| page.conversation_id);
