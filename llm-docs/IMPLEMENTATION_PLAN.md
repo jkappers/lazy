@@ -639,11 +639,11 @@ Goal: long-form markdown documents in spaces, with a live-styled editor, autosav
   - [X] Desktop: compiles and its tests pass; it lists every space's pages and moves between spaces, with no spaces screens
   - [X] End-to-end: pages in shared spaces, and a private space with an editor, a viewer, and an outsider
 - [ ] 8.11 Pages in the web client
-  - [ ] Addresses (D51): the pages list, a page, spaces, a space, the inbox, files, trash, activity
-  - [ ] Runtime: the page, space, note, version, and file requests
+  - [X] Addresses (D51): the pages list, a page, spaces, a space, the inbox, files, trash, activity
+  - [X] Runtime: the page, space, note, version, and file requests
   - [ ] Unsaved page edits kept in the browser and sent again after a reload
-  - [ ] Views: the Wiki group in the sidebar, the pages list with space filter and search, spaces and a space's settings, a page with its bar, notes, history, files, trash, and activity
-  - [ ] Read view and preview from `page_markdown`
+  - [X] Views: the Wiki group in the sidebar, the pages list with space filter and search, spaces and a space's settings, a page with its bar, notes, history, files, trash, and activity
+  - [X] Read view and preview from `page_markdown`
 - [ ] 8.12 The live-styled editor on the web (D57)
   - [ ] CodeMirror 6, vendored and pinned, with marks styled and hidden off the caret's line
   - [ ] Block widgets: task boxes, rules, pictures, tables, alerts, code blocks

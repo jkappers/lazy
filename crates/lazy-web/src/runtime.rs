@@ -99,8 +99,7 @@ impl Runtime {
             journal,
             drafts: store::drafts(),
             thread_drafts: store::thread_drafts(),
-            // Unsaved page edits are not kept in the browser yet (D55, web pages).
-            page_drafts: Vec::new(),
+            page_drafts: store::page_drafts(),
             view: store::view(),
             cache: None,
             emoji_prefs: store::emoji_prefs(),
@@ -931,6 +930,35 @@ impl Runtime {
                 }
             }),
             Effect::SetAvatar { .. } | Effect::RemoveAvatar => self.refuse(ActionKind::SetAvatar),
+            effect @ (Effect::LoadSpaces { .. }
+            | Effect::LoadSpace { .. }
+            | Effect::CreateSpace { .. }
+            | Effect::UpdateSpace { .. }
+            | Effect::SetSpaceMember { .. }
+            | Effect::DeleteSpace { .. }
+            | Effect::LoadPages { .. }
+            | Effect::CreatePage { .. }
+            | Effect::LoadPage { .. }
+            | Effect::SavePage { .. }
+            | Effect::TrashPage { .. }
+            | Effect::UploadPageFile { .. }
+            | Effect::LoadFiles { .. }
+            | Effect::LoadPageAudit { .. }
+            | Effect::DeletePageFile { .. }
+            | Effect::LoadTrash { .. }
+            | Effect::RestorePage { .. }
+            | Effect::PurgePage { .. }
+            | Effect::MovePage { .. }
+            | Effect::SearchPages { .. }
+            | Effect::LoadNotes { .. }
+            | Effect::NoteRequest { .. }
+            | Effect::LoadNoteInbox { .. }
+            | Effect::LoadVersions { .. }
+            | Effect::LoadVersion { .. }
+            | Effect::RestoreVersion { .. }) => self.spawn(crate::pages::run(effect)),
+            Effect::PersistPageDrafts(drafts) => store::save_page_drafts(&drafts),
+            // A desktop notification about notes: the web client shows the inbox's count instead.
+            Effect::NotifyNotes { .. } => {}
             other => self.unsupported(&format!("{other:?}").chars().take(60).collect::<String>()),
         }
     }

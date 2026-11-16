@@ -12,7 +12,7 @@
 
 use std::collections::HashMap;
 
-use lazy_client_core::{EmojiPrefs, JournalEntry, ThreadDraft, ViewState};
+use lazy_client_core::{EmojiPrefs, JournalEntry, PageDraft, ThreadDraft, ViewState};
 use lazy_domain::notification::PromptHistory;
 use lazy_domain::{ConversationId, OperationId, ReactionEmoji, WorkspaceId};
 use serde::de::DeserializeOwned;
@@ -27,6 +27,7 @@ pub(crate) const SIGNED_IN: &str = "signed_in";
 const JOURNAL: &str = "journal";
 const DRAFTS: &str = "drafts";
 const THREAD_DRAFTS: &str = "thread_drafts";
+const PAGE_DRAFTS: &str = "page_drafts";
 const VIEW: &str = "view";
 const EMOJI: &str = "emoji";
 const SEARCHES: &str = "searches";
@@ -204,6 +205,16 @@ pub(crate) fn thread_drafts() -> Vec<ThreadDraft> {
 
 pub(crate) fn save_thread_drafts(drafts: &[ThreadDraft]) {
     write(THREAD_DRAFTS, &drafts);
+}
+
+/// Edits to pages that are not saved yet (D55): they come back after a reload, as unsaved edits,
+/// or as a conflict if the page moved on meanwhile.
+pub(crate) fn page_drafts() -> Vec<PageDraft> {
+    read_or_default(PAGE_DRAFTS)
+}
+
+pub(crate) fn save_page_drafts(drafts: &[PageDraft]) {
+    write(PAGE_DRAFTS, &drafts);
 }
 
 pub(crate) fn view() -> ViewState {

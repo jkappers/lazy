@@ -10,6 +10,7 @@
 
 mod api;
 mod app;
+mod pages;
 mod realtime;
 mod route;
 mod runtime;

@@ -9,12 +9,14 @@ pub(crate) mod dialogs;
 pub(crate) mod document;
 pub(crate) mod html;
 pub(crate) mod icons;
+pub(crate) mod page_doc;
 pub(crate) mod settings;
 pub(crate) mod sidebar;
 pub(crate) mod signin;
 pub(crate) mod suggest;
 pub(crate) mod time;
 pub(crate) mod timeline;
+pub(crate) mod wiki;
 
 use lazy_client_core::{ClientCore, ConnectionState, ItemKey};
 use lazy_domain::notification::PromptKind;
@@ -250,6 +252,28 @@ pub(crate) struct Ui {
     pub password_sent: bool,
     /// The last password change went through.
     pub password_changed: bool,
+    /// The wiki place showing in place of the conversation (D55, D56), if any.
+    pub wiki: Option<crate::route::Wiki>,
+    /// What is typed in the wiki's search box (pages, or file names on the Files tab).
+    pub wiki_query: String,
+    /// The form for a new space is showing on the Spaces list.
+    pub new_space: bool,
+    /// The panel beside an open page.
+    pub page_panel: Option<wiki::PagePanel>,
+    /// The open page shows its markdown drawn instead of its source.
+    pub page_preview: bool,
+    /// The open page's "More" menu is showing.
+    pub page_menu: bool,
+    /// Words chosen in the page for a note that is being written.
+    pub note_quote: Option<NoteQuote>,
+}
+
+/// The words a note is about, and where they were in the page's text (in bytes).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct NoteQuote {
+    pub quote: String,
+    pub from: u32,
+    pub to: u32,
 }
 
 /// The window title, with the count of what needs attention.

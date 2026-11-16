@@ -39,6 +39,8 @@ use crate::view::time::BrowserClock;
 use crate::view::timeline::{Place, Row};
 use crate::view::{self, AuthPath, Dialog, Menu, PickerFor, Setup, Suggesting, Ui};
 
+mod wiki;
+
 /// How often the core is told the time when nothing else happens.
 const CLOCK_EVERY_MS: i32 = 30_000;
 
@@ -111,6 +113,14 @@ pub(crate) struct App {
     applied_brand: RefCell<Option<AppliedBrand>>,
     /// Where the emoji picker was opened, to place it.
     picker_anchor: RefCell<Option<Element>>,
+    /// A page is being made: open it when it arrives (D55).
+    new_page_wanted: Cell<bool>,
+    /// Counts edits to the open page; the save scheduled after the last one is the one that runs.
+    autosave_epoch: Cell<u32>,
+    /// A save of the open page is scheduled.
+    autosave_pending: Cell<bool>,
+    /// Counts keystrokes in the wiki's search; only the last one's search is sent.
+    search_epoch: Cell<u32>,
 }
 
 thread_local! {
@@ -321,6 +331,10 @@ pub(crate) fn start() {
         attach_logo: Cell::new(None),
         applied_brand: RefCell::new(None),
         picker_anchor: RefCell::new(None),
+        new_page_wanted: Cell::new(false),
+        autosave_epoch: Cell::new(0),
+        autosave_pending: Cell::new(false),
+        search_epoch: Cell::new(0),
     });
     let runtime = Runtime::new(Rc::new(dispatch));
     let startup = runtime.startup_state();
@@ -388,6 +402,17 @@ pub(crate) fn start() {
 
 impl App {
     fn dispatch(self: &Rc<Self>, input: Input) {
+        // Going to a conversation, or another workspace, leaves the wiki (D55).
+        if matches!(
+            input,
+            Input::SelectConversation(_)
+                | Input::OpenThread { .. }
+                | Input::OpenPermalink(_)
+                | Input::SwitchWorkspace(_)
+        ) && self.ui.borrow().wiki.is_some()
+        {
+            self.close_wiki();
+        }
         self.queue.borrow_mut().push_back(input);
         if self.draining.replace(true) {
             return;
@@ -466,6 +491,7 @@ impl App {
     }
 
     fn apply_route(self: &Rc<Self>, route: Route) {
+        let mut wiki_place = None;
         let inputs = {
             let core = self.core.borrow();
             let known = |ws| core.workspaces().iter().any(|info| info.workspace.id == ws);
@@ -501,8 +527,15 @@ impl App {
                         message_id,
                     }));
                 }
+                Route::Wiki(ws, place) if known(ws) => {
+                    inputs.push(Input::SwitchWorkspace(ws));
+                    wiki_place = Some(place);
+                }
                 // Not there for this person: the page keeps its own default.
-                Route::Workspace(_) | Route::Conversation(..) | Route::Thread(..) => {}
+                Route::Workspace(_)
+                | Route::Conversation(..)
+                | Route::Thread(..)
+                | Route::Wiki(..) => {}
             }
             inputs
         };
@@ -511,6 +544,9 @@ impl App {
         }
         for input in inputs {
             self.dispatch(input);
+        }
+        if let Some(place) = wiki_place {
+            self.go_wiki(place);
         }
     }
 
@@ -521,6 +557,9 @@ impl App {
             return None;
         }
         let ws = core.primary_workspace()?.workspace.id;
+        if let Some(place) = self.ui.borrow().wiki {
+            return Some(Route::Wiki(ws, place));
+        }
         Some(match (core.open_thread(), core.selected_conversation()) {
             (Some(thread), _) => Route::Thread(ws, thread.conversation, thread.root),
             (None, Some(conversation)) => Route::Conversation(ws, conversation),
@@ -645,6 +684,7 @@ impl App {
                 self.dispatch(Input::SelectConversation(id));
             }
         }
+        self.wiki_after_inputs();
     }
 
     /// The link to hand out for an invitation's code: this page's address plus the code.
@@ -995,6 +1035,15 @@ impl App {
         {
             let _ = element.focus();
         }
+        if let Some(place) = ui.wiki {
+            drop(ui);
+            drop(core);
+            self.draw_wiki(place);
+            self.draw_overlays();
+            return;
+        }
+        set_hidden(&by_id("wiki"), true);
+        set_hidden(&by_id("main"), false);
         let selected = core.selected_conversation();
 
         // The composer follows the conversation.
@@ -1595,7 +1644,11 @@ impl App {
         ui.picker = None;
         ui.picker_query.clear();
         ui.menu = None;
+        let page_menu = std::mem::take(&mut ui.page_menu);
         drop(ui);
+        if page_menu {
+            self.request_frame();
+        }
         if open {
             self.focus_after.set(back);
             self.request_frame();
@@ -1891,6 +1944,9 @@ impl App {
     }
 
     fn on_action(self: &Rc<Self>, action: &str, element: &Element, event: &Event) {
+        if self.on_wiki_action(action, element, event) {
+            return;
+        }
         let attr = |name: &str| {
             element
                 .get_attribute(&format!("data-{name}"))
@@ -2427,6 +2483,9 @@ impl App {
     }
 
     fn on_submit(self: &Rc<Self>, form: &Element) {
+        if self.on_wiki_submit(form) {
+            return;
+        }
         let field = |name: &str| {
             form.query_selector(&format!("[name=\"{name}\"]"))
                 .ok()
@@ -2637,6 +2696,9 @@ impl App {
     }
 
     fn on_input(self: &Rc<Self>, target: &Element) {
+        if self.on_wiki_input(target) {
+            return;
+        }
         if let Some(field) = target.dyn_ref::<HtmlInputElement>()
             && target.closest("#branding-form").ok().flatten().is_some()
         {
@@ -2711,6 +2773,9 @@ impl App {
 
     /// Keys. `true` when the key was used.
     fn on_key(self: &Rc<Self>, event: &KeyboardEvent, target: Option<&Element>) -> bool {
+        if self.on_wiki_key(event) {
+            return true;
+        }
         let key = event.key();
         let composing = event.is_composing() || event.key_code() == 229;
         let id = target.map(|t| t.id()).unwrap_or_default();
@@ -2850,6 +2915,23 @@ const SHELL: &str = r#"<div class="shell" id="shell">
       <div class="hint">Enter to send · Shift+Enter for a new line · **bold** _italic_ `code` · {jump} to jump</div>
     </div>
   </div>
+</main>
+<main class="wiki" id="wiki" hidden>
+  <header class="header" id="wiki-head"></header>
+  <div class="wiki-search" id="wiki-search-row" hidden><input type="search" id="wiki-search" placeholder="Search pages" aria-label="Search pages" autocomplete="off" enterkeyhint="search"></div>
+  <div class="wiki-scroll" id="wiki-scroll">
+    <div class="wiki-body" id="wiki-body"></div>
+    <div class="page" id="page" hidden>
+      <article class="page-col">
+        <div id="page-banner"></div>
+        <textarea id="page-title" class="page-title" rows="1" placeholder="Untitled" aria-label="Title" maxlength="255" spellcheck="true"></textarea>
+        <div id="page-editor" class="page-editor"><textarea id="page-body" class="page-body" aria-label="Page" placeholder="Start writing. Markdown works: # headings, - lists, [ ] tasks, **bold**." spellcheck="true"></textarea></div>
+        <div id="page-preview" class="doc" hidden></div>
+      </article>
+      <aside class="page-side" id="page-side" hidden aria-label="Notes and history"></aside>
+    </div>
+  </div>
+  <div id="page-menu" class="page-menu"></div>
 </main>
 <aside class="thread" id="thread" hidden aria-label="Thread">
   <div class="thread-head" id="thread-head"></div>
@@ -3193,6 +3275,11 @@ fn listen() {
         Box::new(|event: Event| {
             let Some(app) = app() else { return };
             if let Some(target) = event.target().and_then(|t| t.dyn_into::<Element>().ok())
+                && app.on_wiki_change(&target)
+            {
+                return;
+            }
+            if let Some(target) = event.target().and_then(|t| t.dyn_into::<Element>().ok())
                 && target.closest("#branding-form").ok().flatten().is_some()
                 && target
                     .dyn_ref::<HtmlInputElement>()
@@ -3395,6 +3482,27 @@ fn listen() {
             }
         }),
     );
+    if let Some(window) = web_sys::window() {
+        // A page with edits not yet saved asks before the tab closes or reloads; the edits are kept
+        // in the browser either way (D55).
+        on(
+            window.as_ref(),
+            "beforeunload",
+            Box::new(|event: Event| {
+                if let Some(app) = app()
+                    && app.page_unsaved()
+                {
+                    event.prevent_default();
+                    // Older browsers ask only when `returnValue` is set.
+                    let _ = js_sys::Reflect::set(
+                        &event,
+                        &JsValue::from_str("returnValue"),
+                        &JsValue::from_str("unsaved"),
+                    );
+                }
+            }),
+        );
+    }
     if let Some(viewport) = web_sys::window().and_then(|w| w.visual_viewport()) {
         for kind in ["resize", "scroll"] {
             on(viewport.as_ref(), kind, Box::new(|_: Event| fit_viewport()));

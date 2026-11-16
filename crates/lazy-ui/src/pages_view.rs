@@ -231,12 +231,10 @@ impl PagesView {
             window,
             |this, _model, event: &AppEvent, window, cx| {
                 let AppEvent::Changed(changes) = event;
-                if changes.iter().any(|change| {
-                    matches!(
-                        change,
-                        Change::OpenPageChanged | Change::PagesChanged
-                    )
-                }) {
+                if changes
+                    .iter()
+                    .any(|change| matches!(change, Change::OpenPageChanged | Change::PagesChanged))
+                {
                     this.sync_inputs(cx);
                     this.focus_new_page_title(window, cx);
                 }

@@ -67,8 +67,10 @@ pub(crate) fn sidebar(core: &ClientCore, ui: &Ui) -> String {
         icon("search")
     );
     out.push_str("<div class=\"sb-scroll\">");
+    out.push_str(&super::wiki::sidebar_section(core, ui));
     let sidebar = core.sidebar();
-    let selected = core.selected_conversation();
+    // While the wiki is showing, no conversation is the open one.
+    let selected = core.selected_conversation().filter(|_| ui.wiki.is_none());
     section(
         &mut out,
         core,
