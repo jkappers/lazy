@@ -1,4 +1,4 @@
-//! The notes on the open page (D42, task 8.5), as a panel beside it: each note with the words it is
+//! The notes on the open page (D55, task 8.5), as a panel beside it: each note with the words it is
 //! about, its answers, and what can be done to it, and the form that makes a new one.
 //!
 //! A note is made from the words selected in the page's source (the page view hands them over).

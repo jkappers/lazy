@@ -1123,13 +1123,17 @@ impl Sim {
                     self.disk.push(Some(*cache));
                 }
                 Effect::DiscardCache => self.disk = vec![None],
-                // Not modeled here: the open note count a bootstrap asks for (D42), which no
+                // Not modeled here: the open note count a bootstrap asks for (D55), which no
                 // timeline invariant depends on.
                 Effect::PersistDrafts(_)
                 | Effect::PersistThreadDrafts(_)
                 | Effect::PersistPageDrafts(_)
                 | Effect::PersistEmojiPrefs(_)
-                | Effect::LoadNoteInbox { .. } => {}
+                | Effect::LoadNoteInbox { .. }
+                | Effect::PersistNotificationPrompts(_)
+                | Effect::RefreshNotificationPermission
+                | Effect::RequestNotificationPermission
+                | Effect::OpenNotificationSettings => {}
                 Effect::PersistView(view) => self.view_disk.push(view),
                 Effect::SetBadge(count) => {
                     assert_eq!(

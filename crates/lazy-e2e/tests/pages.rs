@@ -1,4 +1,4 @@
-//! Pages (D42) end to end: real clients, a real server, and real Postgres.
+//! Pages (D55) end to end: real clients, a real server, and real Postgres.
 
 mod support;
 

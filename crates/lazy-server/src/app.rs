@@ -39,6 +39,8 @@ pub struct AppState {
     pub integrations: Arc<Integrations>,
     pub attachments: Arc<Attachments>,
     pub search: SearchOptions,
+    /// Who is online (D45), from the realtime connections.
+    pub presence: crate::presence::Presence,
 }
 
 /// What integrations need at run time.
@@ -60,6 +62,10 @@ pub struct Integrations {
     pub http: Option<reqwest::Client>,
     /// Fetches link previews (D41); `None` when no client could be built, and previews are off.
     pub previews: Option<crate::link_previews::Fetcher>,
+    /// The call server drop-ins run on; `None` when drop-ins are off.
+    pub drop_ins: Option<crate::drop_ins::DropInOptions>,
+    /// The built web client served under `/web` (D47); `None` serves none.
+    pub web_dir: Option<std::path::PathBuf>,
 }
 
 /// The kinds of job this server knows how to run. Integrations add theirs here.
@@ -161,6 +167,8 @@ pub async fn run(
         setup_code: config.setup_code,
         credential_keys: config.credential_keys,
         jobs: config.run_jobs.then(crate::jobs::WorkerOptions::default),
+        drop_ins: config.drop_ins,
+        web_dir: config.web_dir,
         ..IntegrationOptions::default()
     };
     let attachments = AttachmentOptions {
@@ -261,6 +269,11 @@ pub async fn serve_all(
                 .map_err(|e| AppError::internal(format!("no local address: {e}")))?
         ),
     };
+    let presence = crate::presence::Presence::new(
+        integrations
+            .presence_grace
+            .unwrap_or(crate::presence::GRACE),
+    );
     let token = CancellationToken::new();
     let (dispatcher, dispatcher_tasks) = Dispatcher::spawn(pool.clone(), token.child_token());
     let pruner = pruner::spawn(pool.clone(), options.retention, token.child_token());
@@ -296,10 +309,20 @@ pub async fn serve_all(
             github: integrations.github,
             http: crate::github::http_client(),
             previews: crate::link_previews::Fetcher::new(integrations.previews),
+            drop_ins: integrations.drop_ins,
+            web_dir: integrations.web_dir,
         }),
         attachments: Arc::clone(&attachments),
         search,
+        presence,
     };
+    if let Some(drop_ins) = &state.integrations.drop_ins {
+        state.tasks.spawn(crate::drop_ins::sweep(
+            state.pool.clone(),
+            drop_ins.clone(),
+            token.child_token(),
+        ));
+    }
     let attachment_jobs =
         crate::attachments::spawn_jobs(state.pool.clone(), attachments, token.child_token());
     let tasks = state.tasks.clone();

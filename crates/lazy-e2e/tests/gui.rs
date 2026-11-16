@@ -23,6 +23,18 @@ use lazy_ui::root_view::RootView;
 use sqlx::PgPool;
 use sqlx::postgres::PgConnectOptions;
 
+/// The rows people wrote in a conversation: the server's notices (someone joined; D44) are left
+/// out, as these flows are about messages.
+fn rows_of(
+    core: &lazy_client_core::ClientCore,
+    conversation: lazy_domain::ConversationId,
+) -> Vec<&lazy_client_core::TimelineItem> {
+    core.timeline(conversation)
+        .iter()
+        .filter(|item| item.notice.is_none())
+        .collect()
+}
+
 const DEADLINE: Duration = Duration::from_secs(30);
 const PASSWORD: &str = "correct horse battery";
 
@@ -79,6 +91,22 @@ fn uuid_hex() -> String {
         .to_string()
 }
 
+thread_local! {
+    /// The executor of every client this test started. A client runs only while the test drives
+    /// it, so a wait on one client runs the others' pending work too: as two apps would run side
+    /// by side, Alice's message goes out while the test waits for Bob to see it.
+    static CLIENTS: std::cell::RefCell<Vec<gpui::BackgroundExecutor>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Runs every client's pending work.
+fn run_every_client() {
+    let executors = CLIENTS.with(|clients| clients.borrow().clone());
+    for executor in executors {
+        executor.run_until_parked();
+    }
+}
+
 /// One client: a headless window running the real views, the model, and the real runtime.
 struct GuiClient {
     name: &'static str,
@@ -97,11 +125,14 @@ impl GuiClient {
         );
         // The runtime reports from other threads, so the executor may wait for them.
         cx.allow_parking();
+        CLIENTS.with(|clients| clients.borrow_mut().push(cx.background_executor.clone()));
 
         let mut config = RuntimeConfig::new(server_url);
         config.profile_dir = Some(profile.to_owned());
         config.secure_storage = SecureStorageChoice::Custom(MemoryStorage::new());
         config.request_timeout = Duration::from_secs(5);
+        // Drop-ins send a test pattern: there is no camera here.
+        config.drop_in_media = lazy_client_runtime::DropInMedia::TestPattern;
         let (runtime, inputs) = Runtime::start(config).expect("start the runtime");
         let runtime = Rc::new(runtime);
 
@@ -175,6 +206,7 @@ impl GuiClient {
     ) {
         let deadline = Instant::now() + DEADLINE;
         loop {
+            run_every_client();
             self.settle();
             if self.read(|core| condition(core)) {
                 return;
@@ -196,7 +228,7 @@ impl GuiClient {
             let conversation = core
                 .selected_conversation()
                 .expect("a selected conversation");
-            core.timeline(conversation)
+            rows_of(core, conversation)
                 .iter()
                 .map(|item| item.document.plain_text())
                 .collect()
@@ -277,9 +309,18 @@ fn two_gui_clients_exchange_messages_through_a_real_server() {
     // Alice writes with the keyboard and presses Enter; Bob sees it arrive.
     alice.type_text("Hello Bob, welcome to Lazy!");
     alice.key("enter");
+    // Alice's message goes once her own window has run on: it is journaled first, and the send
+    // follows when her window takes the answer (each client runs only while the test drives it).
+    alice.wait_until("her message to be sent", |core| {
+        core.selected_conversation().is_some_and(|c| {
+            rows_of(core, c).iter().any(|i| {
+                i.document.plain_text() == "Hello Bob, welcome to Lazy!" && i.is_confirmed()
+            })
+        })
+    });
     bob.wait_until("Alice's message", |core| {
         core.selected_conversation().is_some_and(|c| {
-            core.timeline(c)
+            rows_of(core, c)
                 .iter()
                 .any(|i| i.document.plain_text() == "Hello Bob, welcome to Lazy!")
         })
@@ -292,7 +333,7 @@ fn two_gui_clients_exchange_messages_through_a_real_server() {
     bob.key("enter");
     alice.wait_until("Bob's reply", |core| {
         core.selected_conversation().is_some_and(|c| {
-            core.timeline(c)
+            rows_of(core, c)
                 .iter()
                 .any(|i| i.document.plain_text() == "Thanks Alice!\nGlad to be here.")
         })
@@ -302,7 +343,7 @@ fn two_gui_clients_exchange_messages_through_a_real_server() {
     for client in [&mut alice, &mut bob] {
         client.wait_until("both messages confirmed", |core| {
             core.selected_conversation().is_some_and(|c| {
-                let rows = core.timeline(c);
+                let rows = rows_of(core, c);
                 rows.len() == 2
                     && rows
                         .iter()
@@ -318,7 +359,7 @@ fn two_gui_clients_exchange_messages_through_a_real_server() {
     assert_eq!(bob.texts(), expected);
     let authors = bob.read(|core| {
         let c = core.selected_conversation().unwrap();
-        core.timeline(c)
+        rows_of(core, c)
             .iter()
             .map(|i| core.display_name(i.author_id).to_owned())
             .collect::<Vec<_>>()
@@ -361,7 +402,7 @@ fn two_gui_clients_format_edit_and_delete_through_the_real_views() {
     alice.key("enter");
     bob.wait_until("the formatted message", |core| {
         core.selected_conversation().is_some_and(|c| {
-            core.timeline(c).iter().any(|i| {
+            rows_of(core, c).iter().any(|i| {
                 i.document.plain_text() == "hello world"
                     && matches!(
                         &i.document.blocks()[0],
@@ -375,7 +416,7 @@ fn two_gui_clients_format_edit_and_delete_through_the_real_views() {
     });
     alice.wait_until("the message confirmed", |core| {
         core.selected_conversation()
-            .is_some_and(|c| core.timeline(c).iter().all(|r| r.is_confirmed()))
+            .is_some_and(|c| rows_of(core, c).iter().all(|r| r.is_confirmed()))
     });
 
     // Up in the empty composer edits the latest message, starting from its source text. Select
@@ -387,7 +428,7 @@ fn two_gui_clients_format_edit_and_delete_through_the_real_views() {
     for client in [&mut alice, &mut bob] {
         client.wait_until("the edit on both screens", |core| {
             core.selected_conversation().is_some_and(|c| {
-                core.timeline(c)
+                rows_of(core, c)
                     .iter()
                     .any(|i| i.document.plain_text() == "hello there" && i.is_edited())
             })
@@ -402,7 +443,7 @@ fn two_gui_clients_format_edit_and_delete_through_the_real_views() {
     for client in [&mut alice, &mut bob] {
         client.wait_until("the rocket reaction on both screens", |core| {
             core.selected_conversation().is_some_and(|c| {
-                core.timeline(c)
+                rows_of(core, c)
                     .iter()
                     .any(|i| i.reactions.len() == 1 && i.reactions[0].emoji.to_string() == "🚀")
             })
@@ -431,7 +472,7 @@ fn two_gui_clients_format_edit_and_delete_through_the_real_views() {
     for client in [&mut alice, &mut bob] {
         client.wait_until("the deletion on both screens", |core| {
             core.selected_conversation()
-                .is_some_and(|c| core.timeline(c).is_empty())
+                .is_some_and(|c| rows_of(core, c).is_empty())
         });
     }
 
@@ -479,7 +520,7 @@ fn two_gui_clients_mention_through_the_autocomplete() {
     let bob_id = bob.read(|core| core.me().unwrap().id);
     bob.wait_until("the mention", move |core| {
         core.selected_conversation().is_some_and(|c| {
-            core.timeline(c).iter().any(|i| {
+            rows_of(core, c).iter().any(|i| {
                 i.document.plain_text() == "hey @bob look at this"
                     && i.document.mentions() == [lazy_domain::MentionTarget::User { id: bob_id }]
             })
@@ -487,7 +528,7 @@ fn two_gui_clients_mention_through_the_autocomplete() {
     });
     alice.wait_until("the message confirmed", |core| {
         core.selected_conversation()
-            .is_some_and(|c| core.timeline(c).iter().all(|r| r.is_confirmed()))
+            .is_some_and(|c| rows_of(core, c).iter().all(|r| r.is_confirmed()))
     });
 
     if let Some(dir) = std::env::var_os("LAZY_SCREENSHOT_DIR").map(PathBuf::from) {
@@ -524,9 +565,18 @@ fn two_gui_clients_hold_a_thread_through_the_real_views() {
 
     alice.type_text("shall we ship on friday");
     alice.key("enter");
+    // Alice's message goes once her own window has run on: it is journaled first, and the send
+    // follows when her window takes the answer (each client runs only while the test drives it).
+    alice.wait_until("her message to be sent", |core| {
+        core.selected_conversation().is_some_and(|c| {
+            rows_of(core, c)
+                .iter()
+                .any(|i| i.document.plain_text() == "shall we ship on friday" && i.is_confirmed())
+        })
+    });
     bob.wait_until("Alice's message", |core| {
         core.selected_conversation().is_some_and(|c| {
-            core.timeline(c)
+            rows_of(core, c)
                 .iter()
                 .any(|i| i.document.plain_text() == "shall we ship on friday" && i.is_confirmed())
         })
@@ -542,10 +592,10 @@ fn two_gui_clients_hold_a_thread_through_the_real_views() {
     // Alice's channel shows the root with its summary, not the reply itself.
     alice.wait_until("the summary under her message", |core| {
         core.selected_conversation().is_some_and(|c| {
-            core.timeline(c).iter().any(|i| {
+            rows_of(core, c).iter().any(|i| {
                 i.document.plain_text() == "shall we ship on friday"
                     && i.thread.as_ref().is_some_and(|t| t.reply_count == 1)
-            }) && core.timeline(c).len() == 1
+            }) && rows_of(core, c).len() == 1
         })
     });
 
@@ -602,7 +652,7 @@ fn a_gui_client_searches_and_opens_a_result_with_the_keyboard() {
     }
     bob.wait_until("the three messages", |core| {
         core.selected_conversation()
-            .is_some_and(|c| core.timeline(c).len() == 3)
+            .is_some_and(|c| rows_of(core, c).len() == 3)
     });
 
     // Ctrl+F from the composer, a word, Enter to search now.
@@ -632,6 +682,225 @@ fn a_gui_client_searches_and_opens_a_result_with_the_keyboard() {
     if let Some(dir) = std::env::var_os("LAZY_SCREENSHOT_DIR").map(PathBuf::from) {
         bob.screenshot_as(&dir, "search-opened");
     }
+
+    alice.stop();
+    bob.stop();
+    rt.block_on(async {
+        server.shutdown().await.unwrap();
+        database.drop().await;
+    });
+}
+
+/// The drop-in MVP on the real views: a real SFU, a real server that hands out join tokens, and two
+/// clients whose runtimes run the calls. Each sees the other's video (a test pattern) in the
+/// drop-in stage, switching to another camera from the device list reaches the other side, and
+/// turning video off and leaving do too.
+#[test]
+fn two_gui_clients_see_each_other_in_a_drop_in() {
+    const SECRET: &str = "an e2e secret for drop-ins, long enough";
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let database = rt.block_on(TempDatabase::create());
+    // The SFU's address is known before it starts (its listener first), so the server can hand
+    // it out, and the SFU reports who is in each room to the server (D44).
+    let sfu_listener = rt
+        .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+        .unwrap();
+    let sfu_url = format!("ws://{}", sfu_listener.local_addr().unwrap());
+    let server = rt.block_on(async {
+        testing::spawn_test_server_configured(
+            database.pool.clone(),
+            lazy_server::ServerOptions {
+                open_registration: true,
+                open_workspace_creation: true,
+                password_cost: lazy_server::PasswordCost::FAST_FOR_TESTS,
+                retention: lazy_server::RetentionPolicy::disabled(),
+            },
+            lazy_server::IntegrationOptions {
+                drop_ins: Some(
+                    lazy_server::drop_ins::DropInOptions::new(&sfu_url, SECRET).unwrap(),
+                ),
+                ..lazy_server::IntegrationOptions::default()
+            },
+        )
+        .await
+    });
+    let report_url = format!(
+        "{}{}",
+        server.base_url,
+        lazy_protocol::api::paths::RTC_REPORT_ROUTE
+    );
+    rt.block_on(async {
+        let sfu = rtc_sfu::Sfu::start(rtc_sfu::SfuConfig {
+            secret: SECRET.as_bytes().to_vec(),
+            udp_bind: "127.0.0.1:0".parse().unwrap(),
+            public_ip: None,
+            max_per_room: 12,
+            report_url: Some(report_url),
+        })
+        .unwrap();
+        tokio::spawn(async move { axum::serve(sfu_listener, sfu.router()).await.unwrap() });
+    });
+    let dir = tempfile::tempdir().unwrap();
+
+    let mut alice = GuiClient::start("alice", &server.base_url, &dir.path().join("alice"));
+    let mut bob = GuiClient::start("bob", &server.base_url, &dir.path().join("bob"));
+    alice.register_with_the_keyboard("alice", "Alice Nguyen");
+    bob.register_with_the_keyboard("bob", "Bob Okafor");
+    let general = alice.read(|core| core.selected_conversation().unwrap());
+
+    // What the header's Drop-in button does.
+    for client in [&mut alice, &mut bob] {
+        let model = client.model.clone();
+        client.cx.update(|app| {
+            model.update(app, |m, cx| {
+                m.dispatch(lazy_client_core::Input::JoinDropIn(general), cx)
+            })
+        });
+    }
+    let live_with = |name: &'static str| {
+        move |core: &lazy_client_core::ClientCore| {
+            core.drop_in().is_some_and(|h| {
+                h.status == lazy_client_core::DropInStatus::Live
+                    && h.peers.len() == 1
+                    && h.peers[0].name == name
+                    && h.peers[0].video_on
+            })
+        }
+    };
+    alice.wait_until("a live drop-in with Bob", live_with("Bob Okafor"));
+    bob.wait_until("a live drop-in with Alice", live_with("Alice Nguyen"));
+
+    // Seen from outside the call too (D44): #general says a drop-in goes on with both of them,
+    // and its notice is in the timeline.
+    for client in [&mut alice, &mut bob] {
+        client.wait_until("the drop-in announced in #general", |core| {
+            core.conversation(general)
+                .and_then(|c| c.drop_in.as_ref())
+                .is_some_and(|live| live.participants.len() == 2)
+                && core.timeline(general).iter().any(|item| {
+                    item.notice
+                        .as_ref()
+                        .and_then(lazy_domain::Notice::as_drop_in)
+                        .is_some()
+                })
+        });
+    }
+
+    // Each window has the other's picture, and its own.
+    for client in [&mut alice, &mut bob] {
+        let peer = client.read(|core| core.drop_in().unwrap().peers[0].id);
+        let frames = {
+            let model = client.model.clone();
+            client.cx.update(|app| model.read(app).frames().clone())
+        };
+        client.wait_until("the other's video", |_| {
+            frames.get(rtc_video::TileKey::Remote(peer)).is_some()
+                && frames.get(rtc_video::TileKey::Local).is_some()
+        });
+    }
+    if let Some(dir) = std::env::var_os("LAZY_SCREENSHOT_DIR").map(PathBuf::from) {
+        alice.screenshot_as(&dir, "drop-in");
+        bob.screenshot_as(&dir, "drop-in");
+    }
+
+    // Alice picks the other (test) camera from the device list: Bob sees her picture change.
+    alice.wait_until("the devices listed", |core| {
+        core.media_devices().cameras.len() == 2
+    });
+    let second = alice.read(|core| core.media_devices().cameras[1].id.clone());
+    let alice_id = bob.read(|core| core.drop_in().unwrap().peers[0].id);
+    let bob_frames = {
+        let model = bob.model.clone();
+        bob.cx.update(|app| model.read(app).frames().clone())
+    };
+    let alice_color = |frames: &rtc_video::FrameStore| {
+        frames
+            .get(rtc_video::TileKey::Remote(alice_id))
+            .map(|tile| tile.frame.pixel(2, tile.frame.height / 2))
+    };
+    let before = alice_color(&bob_frames).expect("Alice's picture");
+    let model = alice.model.clone();
+    alice.cx.update(|app| {
+        model.update(app, |m, cx| {
+            m.dispatch(
+                lazy_client_core::Input::ChooseDevice {
+                    kind: lazy_client_core::DeviceKind::Camera,
+                    id: Some(second),
+                },
+                cx,
+            )
+        })
+    });
+    bob.wait_until("Alice's other camera", |_| {
+        alice_color(&bob_frames).is_some_and(|now| {
+            now.iter()
+                .zip(before)
+                .map(|(a, b)| u32::from(a.abs_diff(b)))
+                .sum::<u32>()
+                > 120
+        })
+    });
+
+    // Bob stops his video: Alice's tile for him shows his avatar again.
+    let model = bob.model.clone();
+    bob.cx.update(|app| {
+        model.update(app, |m, cx| {
+            m.dispatch(lazy_client_core::Input::SetDropInVideo(false), cx)
+        })
+    });
+    let bob_id = alice.read(|core| core.drop_in().unwrap().peers[0].id);
+    let alice_frames = {
+        let model = alice.model.clone();
+        alice.cx.update(|app| model.read(app).frames().clone())
+    };
+    alice.wait_until("Bob's video off", |core| {
+        core.drop_in().is_some_and(|h| !h.peers[0].video_on)
+            && alice_frames
+                .get(rtc_video::TileKey::Remote(bob_id))
+                .is_none()
+    });
+
+    // Bob leaves: Alice is alone in it.
+    let model = bob.model.clone();
+    bob.cx.update(|app| {
+        model.update(app, |m, cx| {
+            m.dispatch(lazy_client_core::Input::LeaveDropIn, cx)
+        })
+    });
+    bob.wait_until("out of the drop-in", |core| core.drop_in().is_none());
+    alice.wait_until("alone in the drop-in", |core| {
+        core.drop_in().is_some_and(|h| h.peers.is_empty())
+    });
+    bob.wait_until("Alice still waiting, seen from outside", |core| {
+        core.conversation(general)
+            .and_then(|c| c.drop_in.as_ref())
+            .is_some_and(|live| live.participants.len() == 1)
+    });
+    if let Some(dir) = std::env::var_os("LAZY_SCREENSHOT_DIR").map(PathBuf::from) {
+        bob.screenshot_as(&dir, "drop-in-waiting");
+    }
+
+    // Alice leaves too: it ended, and the notice says so.
+    let model = alice.model.clone();
+    alice.cx.update(|app| {
+        model.update(app, |m, cx| {
+            m.dispatch(lazy_client_core::Input::LeaveDropIn, cx)
+        })
+    });
+    bob.wait_until("the drop-in over", |core| {
+        core.conversation(general)
+            .is_some_and(|c| c.drop_in.is_none())
+            && core.timeline(general).iter().any(|item| {
+                item.notice
+                    .as_ref()
+                    .and_then(lazy_domain::Notice::as_drop_in)
+                    .is_some_and(|d| !d.is_live())
+            })
+    });
 
     alice.stop();
     bob.stop();

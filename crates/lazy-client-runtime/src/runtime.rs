@@ -102,10 +102,10 @@ pub struct Runtime {
     tokio: Option<tokio::runtime::Runtime>,
 }
 
-struct Inner {
-    handle: tokio::runtime::Handle,
-    config: RuntimeConfig,
-    api: Arc<Api>,
+pub(crate) struct Inner {
+    pub(crate) handle: tokio::runtime::Handle,
+    pub(crate) config: RuntimeConfig,
+    pub(crate) api: Arc<Api>,
     /// The secrets of this profile on the server in use; replaced when the server is changed.
     vault: Mutex<SecretVault>,
     /// The server in use and where its address came from.
@@ -132,6 +132,8 @@ struct Inner {
     browse: ReadSlot,
     /// And for the workspace's invitations.
     invitations: ReadSlot,
+    /// The drop-in being run.
+    pub(crate) drop_in: crate::drop_in::DropInSlot,
 }
 
 /// The emoji preferences waiting to be written. Kept apart from [`Persistence`] because they
@@ -147,6 +149,10 @@ struct PrefsSaver {
     /// The active workspace (deleted at sign-out) and the device's appearance (kept).
     pending_active: Mutex<Option<Option<WorkspaceId>>>,
     pending_appearance: Mutex<Option<lazy_client_core::Appearance>>,
+    /// The devices chosen for drop-ins (kept at sign-out, like the appearance).
+    pending_devices: Mutex<Option<lazy_client_core::DeviceChoices>>,
+    /// What was last asked about notifications: the device's, so kept at sign-out too.
+    pending_prompts: Mutex<Option<lazy_domain::notification::PromptHistory>>,
     dirty: Notify,
     /// Incremented by sign-out so a write in flight cannot bring the file back.
     epoch: Arc<std::sync::atomic::AtomicU64>,
@@ -219,6 +225,7 @@ impl Runtime {
             profile: Mutex::new(None),
             browse: Mutex::new(None),
             invitations: Mutex::new(None),
+            drop_in: crate::drop_in::DropInSlot::default(),
         });
 
         let startup = inner.clone();
@@ -230,6 +237,11 @@ impl Runtime {
             },
             receiver,
         ))
+    }
+
+    /// Where drop-in video frames go; the UI draws from it.
+    pub fn frames(&self) -> crate::FrameStore {
+        self.inner.config.frames.clone()
     }
 
     /// The directory holding this client's encrypted local state.
@@ -274,6 +286,7 @@ impl Runtime {
             return;
         };
         self.inner.cancel.cancel();
+        self.inner.drop_in.leave_any();
         let inner = self.inner.clone();
         tokio.block_on(async move {
             // Closing the journal channel lets its actor finish the commands already queued.
@@ -311,7 +324,7 @@ impl Drop for Runtime {
 }
 
 impl Inner {
-    /// Reads a chosen file (or takes pasted bytes) and sends it to a page (D42, task 8.6). The file
+    /// Reads a chosen file (or takes pasted bytes) and sends it to a page (D55, task 8.6). The file
     /// is read whole, since a page's files are at most [`lazy_domain::attachment::MAX_ATTACHMENT_BYTES`]
     /// and a repeat after an unknown outcome needs the same bytes again.
     async fn upload_page_file(
@@ -366,7 +379,7 @@ impl Inner {
             .map_err(TransferError::Request)
     }
 
-    /// Sends one change to a note and says what it came to (D42, task 8.5).
+    /// Sends one change to a note and says what it came to (D55, task 8.5).
     async fn note_request(
         &self,
         request: lazy_client_core::NoteRequest,
@@ -444,7 +457,7 @@ impl Inner {
         }
     }
 
-    async fn emit(&self, input: Input) {
+    pub(crate) async fn emit(&self, input: Input) {
         // A closed channel means the host is gone; there is nobody to tell.
         let _ = self.inputs.send(input).await;
     }
@@ -539,11 +552,25 @@ impl Inner {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take();
+        let devices = self
+            .prefs
+            .pending_devices
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        let prompts = self
+            .prefs
+            .pending_prompts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
         if saved.is_none()
             && searches.is_none()
             && conversations.is_none()
             && active.is_none()
             && appearance.is_none()
+            && devices.is_none()
+            && prompts.is_none()
         {
             return;
         }
@@ -559,6 +586,16 @@ impl Inner {
                 && let Err(error) = crate::appearance::save(&dir, appearance)
             {
                 tracing::warn!(%error, "could not save the appearance");
+            }
+            if let Some(devices) = devices
+                && let Err(error) = crate::device_choices::save(&dir, &devices)
+            {
+                tracing::warn!(%error, "could not save the drop-in devices");
+            }
+            if let Some(prompts) = prompts
+                && let Err(error) = crate::notification_prompts::save(&dir, prompts)
+            {
+                tracing::warn!(%error, "could not save the notification prompts");
             }
             if signed_out() {
                 return;
@@ -733,6 +770,8 @@ impl Inner {
             recent_searches: searches::load(&self.profile_dir),
             recent_conversations: recent_conversations::load(&self.profile_dir),
             appearance: crate::appearance::load(&self.profile_dir),
+            device_choices: crate::device_choices::load(&self.profile_dir),
+            notification_prompts: crate::notification_prompts::load(&self.profile_dir),
             active_workspace: crate::active_workspace::load(&self.profile_dir),
             ..StartupState::default()
         };
@@ -966,6 +1005,20 @@ impl Inner {
                     inner.emit(Input::ActionResult { kind, result }).await;
                 });
             }
+            Effect::ChangePassword { request } => {
+                let inner = self.clone();
+                self.spawn(async move {
+                    // One attempt: after a change that went through, the same request would be
+                    // refused (its current password is the old one).
+                    let result = inner
+                        .api
+                        .put_unit(paths::ME_PASSWORD_ROUTE, &request)
+                        .await
+                        .map(|()| ActionOutcome::Done);
+                    let kind = ActionKind::ChangePassword;
+                    inner.emit(Input::ActionResult { kind, result }).await;
+                });
+            }
             Effect::SetAvatar { source } => self.set_avatar(source),
             Effect::RemoveAvatar => {
                 let inner = self.clone();
@@ -990,6 +1043,34 @@ impl Inner {
                     .pending_active
                     .lock()
                     .unwrap_or_else(|e| e.into_inner()) = Some(workspace);
+                self.prefs.dirty.notify_one();
+            }
+            Effect::PersistDeviceChoices(devices) => {
+                *self
+                    .prefs
+                    .pending_devices
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = Some(devices);
+                self.prefs.dirty.notify_one();
+            }
+            Effect::ListMediaDevices => {
+                let inner = self.clone();
+                let media = self.config.drop_in_media;
+                self.spawn(async move {
+                    let listed =
+                        tokio::task::spawn_blocking(move || crate::drop_in::list_devices(media))
+                            .await;
+                    if let Ok(devices) = listed {
+                        inner.emit(Input::MediaDevicesListed(devices)).await;
+                    }
+                });
+            }
+            Effect::PersistNotificationPrompts(history) => {
+                *self
+                    .prefs
+                    .pending_prompts
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = Some(history);
                 self.prefs.dirty.notify_one();
             }
             Effect::PersistAppearance(appearance) => {
@@ -2133,6 +2214,23 @@ impl Inner {
                         .await;
                 });
             }
+            Effect::JoinDropIn {
+                session,
+                conversation,
+                muted,
+                video_on,
+                devices,
+            } => {
+                self.drop_in.want(session, muted, video_on, devices);
+                let inner = self.clone();
+                self.spawn(inner.join_drop_in(session, conversation));
+            }
+            Effect::LeaveDropIn { session } => self.drop_in.leave(session),
+            Effect::SetDropInMuted { session, muted } => self.drop_in.set_muted(session, muted),
+            Effect::SetDropInVideo { session, on } => self.drop_in.set_video(session, on),
+            Effect::SetDropInDevice { session, kind, id } => {
+                self.drop_in.set_device(session, kind, id);
+            }
             Effect::LoadPreviews { message, revision } => {
                 let inner = self.clone();
                 self.spawn(async move {
@@ -2433,7 +2531,10 @@ impl Inner {
             | Effect::NotifyNotes { .. }
             | Effect::ClearNotifications { .. }
             | Effect::RetractNotification { .. }
-            | Effect::SetBadge(_) => {}
+            | Effect::SetBadge(_)
+            | Effect::RefreshNotificationPermission
+            | Effect::RequestNotificationPermission
+            | Effect::OpenNotificationSettings => {}
             Effect::FetchMessage { message } => {
                 let inner = self.clone();
                 self.spawn(async move {
@@ -3207,6 +3308,8 @@ pub fn inspect_state(profile_dir: &Path, key: &[u8; 32]) -> StartupState {
         recent_searches: searches::load(profile_dir),
         recent_conversations: recent_conversations::load(profile_dir),
         appearance: crate::appearance::load(profile_dir),
+        device_choices: crate::device_choices::load(profile_dir),
+        notification_prompts: crate::notification_prompts::load(profile_dir),
         active_workspace: crate::active_workspace::load(profile_dir),
         problems: recovered.problems,
         server: ServerInfo::default(),

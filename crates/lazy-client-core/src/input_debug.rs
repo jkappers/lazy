@@ -563,6 +563,43 @@ impl fmt::Debug for Input {
                 .field("page", page)
                 .field("ok", &result.is_ok())
                 .finish(),
+            Input::JoinDropIn(conversation) => {
+                f.debug_tuple("JoinDropIn").field(conversation).finish()
+            }
+            Input::LeaveDropIn => f.write_str("LeaveDropIn"),
+            Input::SetDropInMuted(muted) => f.debug_tuple("SetDropInMuted").field(muted).finish(),
+            Input::SetDropInVideo(on) => f.debug_tuple("SetDropInVideo").field(on).finish(),
+            Input::DismissDropInError => f.write_str("DismissDropInError"),
+            Input::ListMediaDevices => f.write_str("ListMediaDevices"),
+            // Device names stay out of logs.
+            Input::MediaDevicesListed(devices) => f
+                .debug_struct("MediaDevicesListed")
+                .field("cameras", &devices.cameras.len())
+                .field("microphones", &devices.microphones.len())
+                .field("speakers", &devices.speakers.len())
+                .finish(),
+            Input::ChooseDevice { kind, id } => f
+                .debug_struct("ChooseDevice")
+                .field("kind", kind)
+                .field("automatic", &id.is_none())
+                .finish(),
+            // Names and device descriptions stay out of logs.
+            Input::DropInReport { session, report } => {
+                let kind = match report {
+                    crate::DropInReport::Joined => "Joined".to_owned(),
+                    crate::DropInReport::Connected => "Connected".to_owned(),
+                    crate::DropInReport::Peers(peers) => format!("Peers({})", peers.len()),
+                    crate::DropInReport::Speaking(s) => format!("Speaking({})", s.len()),
+                    crate::DropInReport::DeviceProblem(_) => "DeviceProblem".to_owned(),
+                    crate::DropInReport::Ended(reason) => {
+                        format!("Ended(failed: {})", reason.is_some())
+                    }
+                };
+                f.debug_struct("DropInReport")
+                    .field("session", session)
+                    .field("report", &kind)
+                    .finish()
+            }
             Input::LoadPreviews { message, revision } => f
                 .debug_struct("LoadPreviews")
                 .field("message", message)
@@ -956,6 +993,12 @@ impl fmt::Debug for Input {
                 .field("conversation", conversation)
                 .field("message", message)
                 .finish(),
+            Input::NotificationPermissionChanged(v0) => f
+                .debug_tuple("NotificationPermissionChanged")
+                .field(v0)
+                .finish(),
+            Input::TurnOnNotifications => f.write_str("TurnOnNotifications"),
+            Input::DismissNotificationPrompt => f.write_str("DismissNotificationPrompt"),
             Input::OpenInbox => f.write_str("OpenInbox"),
             Input::LoadInbox { unread_only } => f
                 .debug_struct("LoadInbox")
@@ -1071,6 +1114,8 @@ impl fmt::Debug for Input {
                 .debug_struct("UpdateProfile")
                 .field("display_name", &OptText(display_name))
                 .finish(),
+            // Passwords are never shown, not even their length.
+            Input::ChangePassword { .. } => f.write_str("ChangePassword { .. }"),
             Input::SetAvatar { source } => f
                 .debug_struct("SetAvatar")
                 .field("source", &Source(source))

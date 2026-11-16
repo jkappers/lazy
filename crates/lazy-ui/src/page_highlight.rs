@@ -1,4 +1,4 @@
-//! Colors for code in a page (D42, task 8.2): a small scanner that finds comments, strings, numbers,
+//! Colors for code in a page (D55, task 8.2): a small scanner that finds comments, strings, numbers,
 //! and keywords for the languages a page's code blocks offer, and marks added and removed lines of a
 //! diff. It is a reader for color, not a parser: a wrong guess colors a word wrongly and nothing
 //! else, and text it does not understand comes back plain.

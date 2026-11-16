@@ -4,7 +4,7 @@ The desktop client ships as installers for Linux, macOS, and Windows, built by a
 by hand (like CI, it never runs on a push): **Actions, release, Run workflow**, or
 
 ```sh
-gh workflow run release -f version=0.8.2 -f publish=true
+gh workflow run release -f version=0.13.0 -f publish=true
 ```
 
 `version` is stamped into the apps (Help, Diagnostics shows it) and into the file names;
@@ -47,6 +47,58 @@ that cannot make HTTPS requests runs on with GitHub unavailable. The client is u
 Release 0.8.2 (2026-11-01) draws link underlines at 45% of the link color, so a line of links
 reads as text (the GitHub feed's look was polished on the server at the same time). The protocol
 is still 14.
+
+Release 0.9.0 (2026-11-01) draws apps' rich messages with buttons (D40) and previews of links
+in messages (D41), and adds the Buttons section to an app's settings. The protocol is still 14:
+0.8 clients keep working and show a rich message's plain text, without previews. Buttons and
+previews need a server with migrations 0024 and 0025; `chat.lazyto.day` was updated first.
+
+Release 0.10.0 (2026-11-02) adds drop-ins: video calls in a conversation (D42, D43). The protocol
+is still 14, so 0.9 clients keep working without the Drop in button. Drop-ins need a server
+started with `LAZY_RTC_URL` and `LAZY_RTC_SECRET` and the call server (`DEPLOY.md`, "Drop-ins");
+`chat.lazyto.day` and its call server were set up first. It is the first release with camera,
+microphone and video code (nokhwa, cpal, OpenH264, Opus); its macOS and Windows builds of that code
+succeeded on the first run. On macOS, the app asks for camera and microphone access the first time
+someone drops in.
+
+Release 0.10.1 (2026-11-02) fixes Start video on cameras without a 640x480 YUYV mode (common on
+laptop and HD webcams), which 0.10.0 refused with "Failed to Fufill" (`VERIFICATION.md`). The
+protocol is still 14 and the server is unchanged.
+
+Release 0.10.2 (2026-11-02) adds a Devices menu to drop-ins (camera, microphone, speakers; the
+choice switches the call and is remembered on the computer) and makes "Automatic" try every
+camera, webcams before raw laptop sensor feeds, which 0.10.1 did not (it tried only the first
+camera Linux listed, an Intel IPU6 sensor feed on the owner's laptop). On Linux, audio devices
+come from PulseAudio when a server answers. Buttons are square with slightly rounded corners
+instead of pills. The protocol is still 14 and the server is unchanged.
+
+Release 0.11.0 (2026-11-02) draws notices (D44): joins, leaves, people added or removed, and
+changes to a channel are quiet lines in the conversation (not unread, never notifying), and a
+drop-in shows from outside it: "started a drop-in" with a Join button (which notifies the other
+person in a direct conversation), a Live mark in the sidebar, "Join drop-in · N" in the header, and
+"Ended · 23 min" afterwards. The protocol is still 14, so 0.10 clients keep working and show
+notices as plain messages. Notices need a server with migration 0026, and drop-ins seen from
+outside also need the call server started with `RTC_REPORT_URL` (`DEPLOY.md`, "Drop-ins").
+
+Release 0.12.0 (2026-11-02) shows who is online (D45): a direct conversation in the sidebar has a
+green dot on the person's avatar while they are connected, a hollow ring when they are not, and
+nothing while that isn't known. On macOS, notifications are native (D46): from the installed app,
+under Lazy's name and icon, after a banner that explains them and only then raises the system's
+permission dialog. The protocol is still 14 and there is no migration; presence needs a server
+from this release (older servers send none, and the dots simply do not appear), and older clients
+skip the presence frames.
+
+Release 0.12.1 (2026-11-02) fixes emoji on Windows: the bell, the paperclip and emoji buttons, and
+the emoji picker drew nothing, because GPUI's Windows renderer cannot draw the bundled emoji font's
+bitmap glyphs. Windows now draws emoji with its own Segoe UI Emoji. Client only: the protocol is
+still 14, there is no migration, and no server needs redeploying.
+
+Release 0.13.0 (2026-11-03) adds the account menu (D48): clicking your name shows your username and
+opens Settings, now a page at a time (Profile, Notifications, Status, Appearance, Password &
+security), where you can change your password; the change signs out your other devices. Sign-in
+accepts a username written as `@name`. The server from this release also serves Lazy in a browser
+(D47) and the password change: redeploy it. The protocol is still 14, there is no migration, and
+older clients keep working with the new server (they just have no password change).
 
 ## What you get
 
@@ -124,9 +176,9 @@ you work with."
 
 ## Known gaps
 
-- **Desktop notifications exist only on Linux.** On macOS and Windows the app runs, shows unread
-  counts and the window title badge, but sends no operating system notifications (the platform
-  notifier there is a stub). This matters for dogfooding on those systems.
+- **Desktop notifications exist on Linux and macOS, not Windows.** On macOS they come from the
+  installed app (D46) and are unverified on screen; on Windows the app shows unread counts and the
+  window title badge but sends no operating system notifications. This matters for dogfooding there.
 - Updating from inside Lazy (D28) exists from 0.6.0, the first release after 0.5.0, which has no
   updater and is replaced by hand once. Its tests pass in CI, but it has never updated a real
   install: that needs a release newer than 0.6.0 (`VERIFICATION.md`).

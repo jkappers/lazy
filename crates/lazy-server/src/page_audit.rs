@@ -1,4 +1,4 @@
-//! The record of what happened to pages (D42, task 8.8): who created, changed, moved, trashed,
+//! The record of what happened to pages (D55, task 8.8): who created, changed, moved, trashed,
 //! restored and removed them, and who added and removed their files.
 //!
 //! Written in the same transaction as the change where there is one. Edits by one person to one

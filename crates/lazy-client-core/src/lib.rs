@@ -15,6 +15,7 @@ mod change;
 mod core;
 mod diagnostics;
 mod discovery;
+mod drop_in;
 mod effect;
 mod effect_debug;
 mod input;
@@ -49,6 +50,10 @@ pub use diagnostics::{DiagnosticEvent, Diagnostics, MAX_DIAGNOSTIC_EVENTS, Works
 pub use discovery::{
     BrowseView, DIRECTORY_PAGE, MAX_RECENT_CONVERSATIONS, PeopleView, ProfileView,
     QUICK_SWITCHER_LIMIT, QuickSwitcherItem, QuickSwitcherTarget, SAVED_PAGE, SavedView,
+};
+pub use drop_in::{
+    DeviceChoices, DeviceKind, DropIn, DropInPeer, DropInReport, DropInStatus, MediaDevice,
+    MediaDevices,
 };
 pub use effect::Effect;
 pub use input::{Input, SocketEvent};

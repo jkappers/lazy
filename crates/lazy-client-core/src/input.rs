@@ -378,7 +378,7 @@ pub enum Input {
         action_id: String,
         label: String,
     },
-    // ----- Pages (D42) -----
+    // ----- Pages (D55) -----
     /// Ask for a channel's pages. Answered with `PagesLoaded`.
     LoadPages {
         conversation: ConversationId,
@@ -433,7 +433,7 @@ pub enum Input {
         page: lazy_domain::PageId,
         result: Result<lazy_protocol::Page, RequestError>,
     },
-    // ----- Files on pages (D42, task 8.6) -----
+    // ----- Files on pages (D55, task 8.6) -----
     /// Add a file to the open page. `name` is what the person calls it (a path's file name, or a
     /// name made for pasted bytes).
     AttachFile {
@@ -480,7 +480,7 @@ pub enum Input {
         result: Result<(), RequestError>,
     },
 
-    // ----- The trash, moving, and searching pages (D42, task 8.7) -----
+    // ----- The trash, moving, and searching pages (D55, task 8.7) -----
     /// Ask for a channel's trash.
     LoadTrash {
         conversation: ConversationId,
@@ -525,7 +525,7 @@ pub enum Input {
         result: Result<lazy_protocol::PageSearchResponse, RequestError>,
     },
 
-    // ----- Notes on pages (D42, task 8.5) -----
+    // ----- Notes on pages (D55, task 8.5) -----
     /// Ask again for the open page's notes.
     LoadNotes,
     /// The open page's notes arrived (or could not be read).
@@ -583,7 +583,7 @@ pub enum Input {
         result: Result<lazy_protocol::PageNoteInbox, RequestError>,
     },
 
-    // ----- Page history (D42, task 8.4) -----
+    // ----- Page history (D55, task 8.4) -----
     /// Show the open page's history and ask for its versions.
     OpenVersions,
     /// Hide the history.
@@ -612,6 +612,27 @@ pub enum Input {
         page: lazy_domain::PageId,
         operation: OperationId,
         result: Result<lazy_protocol::Page, RequestError>,
+    },
+    /// Join the drop-in in a conversation (starting it if nobody is in it), leaving any other.
+    JoinDropIn(ConversationId),
+    LeaveDropIn,
+    SetDropInMuted(bool),
+    SetDropInVideo(bool),
+    /// Forget why the last drop-in ended.
+    DismissDropInError,
+    /// Ask which cameras, microphones, and speakers this device offers now (answered with
+    /// `MediaDevicesListed`).
+    ListMediaDevices,
+    MediaDevicesListed(crate::MediaDevices),
+    /// Use this device for drop-ins from now on (`None`: automatic), in the current one too.
+    ChooseDevice {
+        kind: crate::DeviceKind,
+        id: Option<String>,
+    },
+    /// What the runtime says about the call of join number `session`.
+    DropInReport {
+        session: u64,
+        report: crate::DropInReport,
     },
     /// Ask for the link previews of a message at this revision, if not asked yet (D41).
     LoadPreviews {
@@ -951,6 +972,14 @@ pub enum Input {
         conversation: ConversationId,
         message: MessageId,
     },
+    /// The platform reports what the operating system lets this device do about notifications:
+    /// at startup, when the window becomes active again, and after the system dialog is answered.
+    NotificationPermissionChanged(lazy_domain::notification::NotificationPermission),
+    /// Turn notifications on, from the offer or from Preferences: raises the system dialog, or
+    /// opens the system settings when it was already answered.
+    TurnOnNotifications,
+    /// "Not now" on the offer.
+    DismissNotificationPrompt,
     /// Open the thread inbox and load its first page.
     OpenInbox,
     /// Load the first page again, with or without only the threads that have unread replies.
@@ -1081,6 +1110,15 @@ pub enum Input {
     /// `action(ActionKind::UpdateProfile)`.
     UpdateProfile {
         display_name: Option<String>,
+    },
+    /// Change the person's password. `confirm` must repeat `new`, which must follow the same
+    /// length rules as at registration; refused on the spot otherwise. Progress and failure are
+    /// `action(ActionKind::ChangePassword)`; success leaves a notice. The server signs out the
+    /// person's other sessions.
+    ChangePassword {
+        current: String,
+        new: String,
+        confirm: String,
     },
     /// Set the person's avatar from a picture (a path or pasted bytes; the runtime reads it, off
     /// the core's thread). Progress and failure are `action(ActionKind::SetAvatar)`.

@@ -1,4 +1,4 @@
-//! Pages (D42): markdown documents in a channel.
+//! Pages (D55): markdown documents in a channel.
 //!
 //! Who may do what follows the channel (`lazy_domain::PageFacts`). Pages are fetched, not pushed:
 //! a client asks for a channel's pages when it shows them, and learns of someone else's change

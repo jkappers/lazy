@@ -98,6 +98,9 @@ pub fn router(state: AppState) -> Router {
         .route(paths::REGISTER, post(register))
         .route(paths::LOGIN, post(login))
         .route(paths::LOGOUT, post(logout))
+        .route(paths::WEB_LOGIN, post(crate::web::login))
+        .route(paths::WEB_REGISTER, post(crate::web::register))
+        .route(paths::WEB_LOGOUT, post(crate::web::logout))
         .route(paths::BOOTSTRAP, get(bootstrap_snapshot))
         .route(paths::REALTIME, get(realtime_upgrade))
         .route(paths::MESSAGES_ROUTE, get(history).post(send_message))
@@ -213,6 +216,8 @@ pub fn router(state: AppState) -> Router {
         .route(paths::APP_INTERACTIVITY_ROUTE, put(app_set_interactivity))
         .route(paths::MESSAGE_ACTIONS_ROUTE, post(press_button))
         .route(paths::MESSAGE_PREVIEWS_ROUTE, get(message_previews))
+        .route(paths::DROP_IN_ROUTE, post(join_drop_in))
+        .route(paths::RTC_REPORT_ROUTE, post(rtc_report))
         .route(paths::WORKSPACE_COMMANDS_ROUTE, get(workspace_commands))
         .route(paths::RUN_COMMAND_ROUTE, post(run_command))
         .route(paths::COMMAND_RESPOND_ROUTE, post(command_respond))
@@ -227,6 +232,7 @@ pub fn router(state: AppState) -> Router {
             patch(update_workspace).put(create_workspace),
         )
         .route(paths::ME_ROUTE, patch(update_profile))
+        .route(paths::ME_PASSWORD_ROUTE, put(change_password))
         .route(paths::ACCEPT_INVITATION_ROUTE, post(accept_invitation))
         .route(paths::PERSON_ROLE_ROUTE, put(put_person_role))
         .route(paths::PERSON_DEACTIVATED_ROUTE, put(put_person_deactivated))
@@ -276,7 +282,9 @@ pub fn router(state: AppState) -> Router {
             StatusCode::REQUEST_TIMEOUT,
             REQUEST_TIMEOUT,
         ));
+    let web = crate::web::files(state.integrations.web_dir.clone());
     api.merge(files)
+        .merge(web)
         // Outermost: every request is logged by its matched route pattern (never its path, which
         // can hold a webhook secret), given an id, and a panic in a handler becomes a logged 500.
         .layer(axum::middleware::from_fn(logging::log_requests))
@@ -832,6 +840,33 @@ async fn message_previews(
     Ok(Json(lazy_protocol::LinkPreviewsResponse { previews }))
 }
 
+/// `POST /v1/rtc/report`: public, no `Authorization`; the body's signature is the credential.
+async fn rtc_report(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Result<StatusCode, AppError> {
+    let signature = headers
+        .get(rtc_proto::webhook::SIGNATURE_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    if crate::drop_ins::report(&state, signature, &body).await? {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(AppError::unauthenticated())
+    }
+}
+
+async fn join_drop_in(
+    State(state): State<AppState>,
+    Auth(principal): Auth,
+    ApiPath(conversation_id): ApiPath<ConversationId>,
+) -> Result<Json<lazy_protocol::JoinDropInResponse>, AppError> {
+    crate::drop_ins::join(&state, principal.user_id, conversation_id)
+        .await
+        .map(Json)
+}
+
 async fn workspace_commands(
     State(state): State<AppState>,
     Auth(principal): Auth,
@@ -1329,6 +1364,15 @@ async fn update_profile(
 ) -> Result<Json<ProfileResponse>, AppError> {
     let user = profile::update_profile(&state.pool, principal.user_id, request).await?;
     Ok(Json(ProfileResponse { user }))
+}
+
+async fn change_password(
+    State(state): State<AppState>,
+    Auth(principal): Auth,
+    ApiJson(request): ApiJson<lazy_protocol::ChangePasswordRequest>,
+) -> Result<StatusCode, AppError> {
+    accounts::change_password(&state, principal, request).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn upload_avatar(
@@ -1972,6 +2016,7 @@ async fn realtime_upgrade(
             let connection = realtime::serve_connection(
                 state.pool.clone(),
                 state.dispatcher.clone(),
+                state.presence.clone(),
                 principal,
                 socket,
                 state.shutdown.child_token(),
@@ -1990,25 +2035,34 @@ async fn realtime_upgrade(
         })
 }
 
-/// The authenticated caller, from `Authorization: Bearer <token>`.
+/// The authenticated caller, from `Authorization: Bearer <token>`, or else from the web client's
+/// session cookie, which must also pass [`crate::web::check_cookie_request`] (D47).
 pub struct Auth(pub Principal);
 
 impl FromRequestParts<AppState> for Auth {
     type Rejection = AppError;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, AppError> {
-        let header = parts
-            .headers
-            .get(AUTHORIZATION)
-            .and_then(|value| value.to_str().ok())
-            .ok_or_else(AppError::unauthenticated)?;
-        let (scheme, token) = header
-            .split_once(' ')
-            .ok_or_else(AppError::unauthenticated)?;
-        if !scheme.eq_ignore_ascii_case("bearer") {
-            return Err(AppError::unauthenticated());
-        }
-        let principal = accounts::authenticate(&state.pool, token.trim()).await?;
+        let token = match parts.headers.get(AUTHORIZATION) {
+            Some(header) => {
+                let header = header.to_str().map_err(|_| AppError::unauthenticated())?;
+                let (scheme, token) = header
+                    .split_once(' ')
+                    .ok_or_else(AppError::unauthenticated)?;
+                if !scheme.eq_ignore_ascii_case("bearer") {
+                    return Err(AppError::unauthenticated());
+                }
+                token.trim().to_owned()
+            }
+            None => {
+                let token = crate::web::session_cookie(&parts.headers)
+                    .ok_or_else(AppError::unauthenticated)?
+                    .to_owned();
+                crate::web::check_cookie_request(parts)?;
+                token
+            }
+        };
+        let principal = accounts::authenticate(&state.pool, &token).await?;
         // For the request line: who made the request (their id, nothing else).
         if let Some(info) = parts.extensions.get::<logging::RequestInfo>() {
             info.note_user(principal.user_id);

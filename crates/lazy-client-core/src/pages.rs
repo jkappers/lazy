@@ -1,4 +1,4 @@
-//! What the client shows of pages (D42): a channel's list and the one page that is open.
+//! What the client shows of pages (D55): a channel's list and the one page that is open.
 
 use lazy_domain::{
     AttachmentId, OperationId, PageId, PageNoteId, PageNoteReplyId, PageVersionId, WorkspaceId,

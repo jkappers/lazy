@@ -1,4 +1,4 @@
-//! The markdown of a page, read into blocks (D42).
+//! The markdown of a page, read into blocks (D55).
 //!
 //! Pages are written in standard markdown (CommonMark with GitHub's tables, task lists,
 //! strikethrough, and alerts), not the Slack-style syntax of messages. [`PageDocument::parse`]

@@ -31,6 +31,23 @@ pub mod paths {
     pub const REGISTER: &str = "/v1/auth/register";
     pub const LOGIN: &str = "/v1/auth/login";
     pub const LOGOUT: &str = "/v1/auth/logout";
+    /// The web client's sign-in (D47): `POST` a [`crate::LoginRequest`]; the session goes in an
+    /// `HttpOnly` cookie ([`WEB_SESSION_COOKIE`]) and the answer is a [`crate::WebSessionResponse`],
+    /// which carries no token.
+    pub const WEB_LOGIN: &str = "/v1/web/login";
+    /// The web client's registration (D47): `POST` a [`crate::RegisterRequest`]; answered like
+    /// [`WEB_LOGIN`].
+    pub const WEB_REGISTER: &str = "/v1/web/register";
+    /// The web client's sign-out (D47): `POST`; revokes the cookie's session and clears it.
+    pub const WEB_LOGOUT: &str = "/v1/web/logout";
+    /// The cookie that carries a web client's session token (D47).
+    pub const WEB_SESSION_COOKIE: &str = "lazy_session";
+    /// Every request the web client makes carries this header (value `1`). A request authenticated
+    /// by the cookie that changes something is refused without it, which a page on another site
+    /// cannot add (D47).
+    pub const WEB_REQUEST_HEADER: &str = "x-lazy-web";
+    /// Where the server serves the web client (D47).
+    pub const WEB_APP: &str = "/web";
     pub const BOOTSTRAP: &str = "/v1/bootstrap";
     /// WebSocket upgrade. Authenticate with the `Authorization: Bearer` header.
     pub const REALTIME: &str = "/v1/realtime";
@@ -40,7 +57,7 @@ pub mod paths {
     pub const MESSAGE_ROUTE: &str = "/v1/messages/{message_id}";
     /// `PUT` sets or clears the caller's reaction with one emoji.
     pub const REACTIONS_ROUTE: &str = "/v1/messages/{message_id}/reactions";
-    /// `GET` lists a conversation's pages, `POST` creates one (D42).
+    /// `GET` lists a conversation's pages, `POST` creates one (D55).
     pub const PAGES_ROUTE: &str = "/v1/conversations/{conversation_id}/pages";
     /// `GET` returns one page, `PATCH` changes it, `DELETE` puts it in the trash.
     pub const PAGE_ROUTE: &str = "/v1/pages/{page_id}";
@@ -48,18 +65,18 @@ pub mod paths {
     pub const PAGE_RESTORE_ROUTE: &str = "/v1/pages/{page_id}/restore";
     /// `DELETE` removes a trashed page for good.
     pub const PAGE_PURGE_ROUTE: &str = "/v1/pages/{page_id}/purge";
-    /// `PUT` uploads a file to a page (D42, task 8.6); the body is the file, as for a message's file.
+    /// `PUT` uploads a file to a page (D55, task 8.6); the body is the file, as for a message's file.
     pub const PAGE_FILE_UPLOAD_ROUTE: &str = "/v1/pages/{page_id}/files/{attachment_id}";
     /// `GET` lists the files on the workspace's pages.
     pub const WORKSPACE_PAGE_FILES_ROUTE: &str = "/v1/workspaces/{workspace_id}/page-files";
     /// `DELETE` removes a file from its page.
     pub const PAGE_FILE_ROUTE: &str = "/v1/page-files/{attachment_id}";
-    /// `POST` moves a page to another channel (D42).
+    /// `POST` moves a page to another channel (D55).
     pub const PAGE_MOVE_ROUTE: &str = "/v1/pages/{page_id}/move";
     /// `GET` searches the pages of a workspace.
     pub const WORKSPACE_PAGE_SEARCH_ROUTE: &str = "/v1/workspaces/{workspace_id}/page-search";
     pub const WORKSPACE_PAGE_AUDIT_ROUTE: &str = "/v1/workspaces/{workspace_id}/page-audit";
-    /// `GET` lists a page's notes, `POST` makes one (D42).
+    /// `GET` lists a page's notes, `POST` makes one (D55).
     pub const PAGE_NOTES_ROUTE: &str = "/v1/pages/{page_id}/notes";
     /// `PATCH` changes a note's words or assignee, `DELETE` removes it.
     pub const NOTE_ROUTE: &str = "/v1/notes/{note_id}";
@@ -95,6 +112,9 @@ pub mod paths {
     pub const ME_ROUTE: &str = "/v1/me";
     /// `PUT` sets the caller's avatar from the image in the request body, `DELETE` removes it.
     pub const ME_AVATAR_ROUTE: &str = "/v1/me/avatar";
+    /// `PUT` changes the caller's password ([`crate::ChangePasswordRequest`]); answered `204`. The
+    /// caller's other sessions are signed out; the one that asked stays.
+    pub const ME_PASSWORD_ROUTE: &str = "/v1/me/password";
     /// `GET` a person's avatar as a PNG, for anyone who shares a workspace with them.
     pub const USER_AVATAR_ROUTE: &str = "/v1/users/{user_id}/avatar";
     /// `POST` joins the workspace an invitation code belongs to.
@@ -194,7 +214,7 @@ pub mod paths {
     pub const BOT_CONVERSATIONS_ROUTE: &str = "/v1/bot/conversations";
     pub const BOT_JOIN_ROUTE: &str = "/v1/bot/conversations/{conversation_id}/join";
     pub const BOT_MESSAGES_ROUTE: &str = "/v1/bot/messages";
-    /// The MCP endpoint (Streamable HTTP; D42): pages as tools for AI clients, with a bot token.
+    /// The MCP endpoint (Streamable HTTP; D55): pages as tools for AI clients, with a bot token.
     pub const BOT_MCP_ROUTE: &str = "/v1/bot/mcp";
     /// `POST` adds a slash command to an app (or changes it). Admins and owners (D36).
     pub const APP_COMMANDS_ROUTE: &str = "/v1/apps/{app_id}/commands";
@@ -214,6 +234,11 @@ pub mod paths {
     pub const MESSAGE_ACTIONS_ROUTE: &str = "/v1/messages/{message_id}/actions";
     /// `GET` the link previews of a message (D41).
     pub const MESSAGE_PREVIEWS_ROUTE: &str = "/v1/messages/{message_id}/previews";
+    /// `POST` asks for a way into a conversation's drop-in (a call with video).
+    pub const DROP_IN_ROUTE: &str = "/v1/conversations/{conversation_id}/drop-in";
+    /// `POST`: the call server reports who is in a room (`rtc_proto::webhook`, signed with the
+    /// secret it shares with this server; D44). Not for clients.
+    pub const RTC_REPORT_ROUTE: &str = "/v1/rtc/report";
     /// Where an app sends a later answer to a command (Slack's `response_url`). Public; the token
     /// is the credential.
     pub const COMMAND_RESPOND_ROUTE: &str = "/commands/respond/{token}";
@@ -456,6 +481,10 @@ pub mod paths {
 
     pub fn message_previews(message_id: MessageId) -> String {
         format!("/v1/messages/{message_id}/previews")
+    }
+
+    pub fn drop_in(conversation_id: ConversationId) -> String {
+        format!("/v1/conversations/{conversation_id}/drop-in")
     }
 
     pub fn app_signing_secret(app_id: lazy_domain::AppId) -> String {
@@ -736,6 +765,21 @@ pub struct Conversation {
     /// membership can be large and is not listed here.
     pub participants: Vec<UserId>,
     pub member_count: u32,
+    /// The drop-in going on in it, if one is (D44). Older servers never send it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drop_in: Option<LiveDropIn>,
+}
+
+/// A drop-in going on in a conversation, as everyone who sees the conversation sees it (D44). The
+/// server learns who is in it from the call server and keeps it current with
+/// [`crate::Event::ConversationUpdated`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveDropIn {
+    /// Its notice ([`lazy_domain::Notice::DropIn`]), which says who started it.
+    pub message_id: MessageId,
+    pub started_at: Timestamp,
+    /// Who is in it, in the order they joined.
+    pub participants: Vec<UserId>,
 }
 
 /// One person's private state for one conversation.
@@ -1066,6 +1110,10 @@ pub struct Message {
     /// by clients that know them. Only bots post them. Older clients ignore the field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rich: Option<lazy_domain::RichContent>,
+    /// For a notice the server posted (someone joined, a drop-in started; D44): what happened.
+    /// `document` says it in words, for older clients. Only the server posts notices.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<lazy_domain::Notice>,
     pub created_at: Timestamp,
     /// Starts at 1 and increases by one with each edit, and with deletion. A client keeps the
     /// highest revision it has seen, so a late or repeated event never undoes a newer one.
@@ -1137,6 +1185,13 @@ pub struct LoginRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionResponse {
     pub token: SessionToken,
+    pub user: User,
+}
+
+/// Response of the web client's sign-in and registration (D47): who signed in. The session token
+/// is in the `HttpOnly` cookie, never in the body.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebSessionResponse {
     pub user: User,
 }
 
@@ -1504,6 +1559,17 @@ pub struct LinkPreview {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinkPreviewsResponse {
     pub previews: Vec<LinkPreview>,
+}
+
+/// Response of `POST /v1/conversations/{id}/drop-in`: where the call server is and a short-lived
+/// token that lets this person into the conversation's room there. The call itself runs between
+/// the client and the call server (the media library's SFU, `llm-docs/DROP_INS.md`); this server
+/// only decides who may join. `unavailable` when the server has no call server configured.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JoinDropInResponse {
+    /// The call server's signaling address (`wss://…/rtc`).
+    pub url: String,
+    pub token: String,
 }
 
 /// `PUT /v1/apps/{id}/interactivity`. An empty `url` turns button presses off.
@@ -2226,6 +2292,15 @@ pub struct UpdateProfileRequest {
     pub display_name: Option<DisplayName>,
 }
 
+/// `PUT /v1/me/password`: a new password, with the current one to show it is the person. A wrong
+/// current password is `invalid_credentials`; a new one outside the length rules is
+/// `invalid_request`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangePasswordRequest {
+    pub current_password: Password,
+    pub new_password: Password,
+}
+
 /// Response of `PATCH /v1/me`, `PUT /v1/me/avatar`, and `DELETE /v1/me/avatar`: the caller as
 /// others now see them (without a workspace's status or deactivation).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2274,7 +2349,7 @@ pub struct UserStateResponse {
     pub state: ConversationUserState,
 }
 
-// --- Pages (D42) -------------------------------------------------------------------------------
+// --- Pages (D55) -------------------------------------------------------------------------------
 
 /// A page: a markdown document in one channel. `revision` starts at 1 and rises by one with every
 /// change to the title or body.
@@ -2711,6 +2786,7 @@ mod tests {
             reactions: Vec::new(),
             reactions_as_of: EventSeq::ZERO,
             rich: None,
+            notice: None,
         }
     }
 

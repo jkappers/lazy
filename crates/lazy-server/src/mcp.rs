@@ -1,4 +1,4 @@
-//! Pages as tools for AI clients (D42, task 8.8): an MCP endpoint at `POST /v1/bot/mcp`.
+//! Pages as tools for AI clients (D55, task 8.8): an MCP endpoint at `POST /v1/bot/mcp`.
 //!
 //! Written against the MCP specification's Streamable HTTP transport (revisions 2026-07-28,
 //! 2025-11-25 and 2025-06-18, read from modelcontextprotocol.io on 2026-11-02). The endpoint is

@@ -1,4 +1,4 @@
-//! Unsaved page edits kept across a crash or a quit (D42, task 8.1): they are handed to the
+//! Unsaved page edits kept across a crash or a quit (D55, task 8.1): they are handed to the
 //! runtime as they change, let go once saved, and come back when the page opens again, as a
 //! conflict if the page moved on meanwhile.
 

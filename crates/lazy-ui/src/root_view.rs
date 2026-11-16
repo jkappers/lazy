@@ -53,7 +53,7 @@ pub struct RootView {
     join_link_focus: FocusHandle,
     _onboarding_events: Option<Subscription>,
     /// The window was asked to close while a page had edits that were not saved: they are being
-    /// saved, and the window closes when they are (D42, task 8.3).
+    /// saved, and the window closes when they are (D55, task 8.3).
     closing: bool,
     /// Edits that cannot be saved (a conflict, a failed save) held up a close once; a second try
     /// closes anyway, so nobody is trapped.

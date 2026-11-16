@@ -29,9 +29,11 @@ pub struct AppModel {
     /// The width the person last dragged the thread pane to, kept for the session. A wish, not
     /// the drawn width: see [`crate::thread_layout::pane_width`].
     thread_pane_width: f32,
-    /// Whether the selected channel's pages stand in place of the conversation (D42). A view
+    /// Whether the selected channel's pages stand in place of the conversation (D55). A view
     /// choice, kept here so the sidebar can show it and the shell can draw it.
     pages_open: bool,
+    /// Drop-in video frames, shared with the runtime that fills it.
+    frames: rtc_video::FrameStore,
 }
 
 impl EventEmitter<AppEvent> for AppModel {}
@@ -43,6 +45,7 @@ impl AppModel {
             sink,
             thread_pane_width: crate::thread_layout::DEFAULT_PANE_WIDTH,
             pages_open: false,
+            frames: rtc_video::FrameStore::new(),
         }
     }
 
@@ -57,6 +60,16 @@ impl AppModel {
             self.pages_open = open;
             cx.notify();
         }
+    }
+
+    /// Where drop-in frames are drawn from.
+    pub fn frames(&self) -> &rtc_video::FrameStore {
+        &self.frames
+    }
+
+    /// Draws drop-in frames from `frames` (the store the runtime fills).
+    pub fn set_frames(&mut self, frames: rtc_video::FrameStore) {
+        self.frames = frames;
     }
 
     /// The thread pane width the person wants, before it is fitted to the window.

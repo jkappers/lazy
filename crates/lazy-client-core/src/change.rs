@@ -15,6 +15,8 @@ pub enum Change {
     ConnectionChanged,
     /// Workspaces, conversations, members, or display names changed.
     DirectoryChanged,
+    /// Who is online changed, or stopped being known (D45).
+    PresenceChanged,
     SelectionChanged,
     DraftChanged {
         conversation: ConversationId,
@@ -174,6 +176,10 @@ pub enum Change {
     VersionsChanged,
     /// `ClientCore::open_page` changed: it opened, closed, arrived, was edited, or its save moved.
     OpenPageChanged,
+    /// `ClientCore::drop_in` or `ClientCore::drop_in_error` changed.
+    DropInChanged,
+    /// `ClientCore::media_devices` or `ClientCore::device_choices` changed.
+    MediaDevicesChanged,
     /// `ClientCore::link_previews` of this message arrived.
     PreviewsChanged {
         message: MessageId,

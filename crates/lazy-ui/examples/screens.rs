@@ -399,6 +399,7 @@ impl Cast {
             created_by: Some(self.me.id),
             participants: vec![],
             member_count: 12,
+            drop_in: None,
         }
     }
 
@@ -422,6 +423,7 @@ impl Cast {
             created_by: Some(self.me.id),
             participants,
             member_count: 1 + others.len() as u32,
+            drop_in: None,
         }
     }
 
@@ -920,6 +922,7 @@ impl Cast {
             reactions: vec![],
             reactions_as_of: EventSeq::ZERO,
             rich: None,
+            notice: None,
             deleted: false,
         }
     }
@@ -1351,6 +1354,15 @@ fn reach_chat_threads(
             seq: EventSeq::ZERO,
         }),
     );
+    // Bob is online: his direct conversation shows the green dot (D45).
+    dispatch(
+        cx,
+        model,
+        Input::Frame(ServerFrame::Presence {
+            workspace_id: cast.workspace,
+            online: vec![cast.me.id, cast.bob.id],
+        }),
+    );
     let generation = recorder
         .0
         .borrow()
@@ -1616,7 +1628,7 @@ fn saved_scene(
     draw(cx, win);
 }
 
-/// A channel's pages, and optionally one of them open (D42).
+/// A channel's pages, and optionally one of them open (D55).
 fn pages_scene(
     cx: &mut HeadlessAppContext,
     model: &Entity<AppModel>,
@@ -3020,6 +3032,15 @@ fn reach_chat_custom(
             seq: EventSeq::ZERO,
         }),
     );
+    // Bob is online: his direct conversation shows the green dot (D45).
+    dispatch(
+        cx,
+        model,
+        Input::Frame(ServerFrame::Presence {
+            workspace_id: cast.workspace,
+            online: vec![cast.me.id, cast.bob.id],
+        }),
+    );
     let generation = recorder
         .0
         .borrow()
@@ -4350,6 +4371,7 @@ impl Gallery {
                 reactions: vec![],
                 reactions_as_of: EventSeq::ZERO,
                 rich: None,
+                notice: None,
             }
         };
         let handles = |cx: &mut Context<Self>| [(); 4].map(|()| cx.focus_handle().tab_stop(true));
@@ -4703,6 +4725,7 @@ impl Render for Gallery {
                 on_press: None,
                 pressing: None,
                 link_previews: &[],
+                notice: None,
                 index,
                 item: &row.item,
                 author_name: row.author.into(),
@@ -8715,7 +8738,11 @@ fn main() {
                     .unwrap(),
                 );
                 reach_chat(cx, model, cast, rec, true);
-                open_dialog(cx, win, ShellDialog::Preferences);
+                open_dialog(
+                    cx,
+                    win,
+                    ShellDialog::Settings(lazy_ui::dialogs::SettingsPage::Status),
+                );
             },
         },
         Scene {
@@ -8725,7 +8752,11 @@ fn main() {
             appearance: WindowAppearance::Dark,
             build: &|model, cast, cx, rec, win| {
                 reach_chat(cx, model, cast, rec, true);
-                open_dialog(cx, win, ShellDialog::Preferences);
+                open_dialog(
+                    cx,
+                    win,
+                    ShellDialog::Settings(lazy_ui::dialogs::SettingsPage::Status),
+                );
                 // To the status field, then more than a status can hold, then Save.
                 press(cx, win, "tab tab tab tab tab tab tab tab tab");
                 type_text(cx, win, &"x".repeat(101));
@@ -10345,7 +10376,11 @@ fn main() {
             appearance: WindowAppearance::Light,
             build: &|model, cast, cx, rec, win| {
                 reach_chat(cx, model, cast, rec, true);
-                open_dialog(cx, win, ShellDialog::Preferences);
+                open_dialog(
+                    cx,
+                    win,
+                    ShellDialog::Settings(lazy_ui::dialogs::SettingsPage::Profile),
+                );
             },
         },
         Scene {
@@ -10356,7 +10391,11 @@ fn main() {
             build: &|model, cast, cx, rec, win| {
                 cast.avatars.borrow_mut().push("alice");
                 reach_chat(cx, model, cast, rec, true);
-                open_dialog(cx, win, ShellDialog::Preferences);
+                open_dialog(
+                    cx,
+                    win,
+                    ShellDialog::Settings(lazy_ui::dialogs::SettingsPage::Profile),
+                );
             },
         },
         Scene {
@@ -10366,7 +10405,11 @@ fn main() {
             appearance: WindowAppearance::Light,
             build: &|model, cast, cx, rec, win| {
                 reach_chat(cx, model, cast, rec, true);
-                open_dialog(cx, win, ShellDialog::Preferences);
+                open_dialog(
+                    cx,
+                    win,
+                    ShellDialog::Settings(lazy_ui::dialogs::SettingsPage::Profile),
+                );
                 dispatch(
                     cx,
                     model,
@@ -10399,7 +10442,11 @@ fn main() {
             build: &|model, cast, cx, rec, win| {
                 cast.avatars.borrow_mut().push("alice");
                 reach_chat(cx, model, cast, rec, true);
-                open_dialog(cx, win, ShellDialog::Preferences);
+                open_dialog(
+                    cx,
+                    win,
+                    ShellDialog::Settings(lazy_ui::dialogs::SettingsPage::Profile),
+                );
                 dispatch(
                     cx,
                     model,
@@ -10417,7 +10464,11 @@ fn main() {
             appearance: WindowAppearance::Light,
             build: &|model, cast, cx, rec, win| {
                 reach_chat(cx, model, cast, rec, true);
-                open_dialog(cx, win, ShellDialog::Preferences);
+                open_dialog(
+                    cx,
+                    win,
+                    ShellDialog::Settings(lazy_ui::dialogs::SettingsPage::Appearance),
+                );
                 dispatch(
                     cx,
                     model,
@@ -10441,11 +10492,83 @@ fn main() {
             build: &|model, cast, cx, rec, win| {
                 cast.avatars.borrow_mut().push("alice");
                 reach_chat(cx, model, cast, rec, true);
-                open_dialog(cx, win, ShellDialog::Preferences);
+                open_dialog(
+                    cx,
+                    win,
+                    ShellDialog::Settings(lazy_ui::dialogs::SettingsPage::Profile),
+                );
                 // Down to the Profile section with the keyboard.
                 for _ in 0..16 {
                     press(cx, win, "tab");
                 }
+            },
+        },
+        Scene {
+            name: "3i-01-account-menu-light",
+            width: 1000.0,
+            height: 720.0,
+            appearance: WindowAppearance::Light,
+            build: &|model, cast, cx, rec, win| {
+                reach_chat(cx, model, cast, rec, true);
+                draw(cx, win);
+                win.update(cx, |root, window, app| {
+                    let shell = root.shell().expect("the shell").clone();
+                    let sidebar = shell.read(app).sidebar().clone();
+                    sidebar.update(app, |sidebar, cx| sidebar.open_account_menu(window, cx));
+                })
+                .expect("open the account menu");
+                draw(cx, win);
+            },
+        },
+        Scene {
+            name: "3i-02-settings-security-light",
+            width: 1000.0,
+            height: 900.0,
+            appearance: WindowAppearance::Light,
+            build: &|model, cast, cx, rec, win| {
+                reach_chat(cx, model, cast, rec, true);
+                open_dialog(
+                    cx,
+                    win,
+                    ShellDialog::Settings(lazy_ui::dialogs::SettingsPage::Security),
+                );
+            },
+        },
+        Scene {
+            name: "3i-03-settings-password-refused-dark",
+            width: 1000.0,
+            height: 900.0,
+            appearance: WindowAppearance::Dark,
+            build: &|model, cast, cx, rec, win| {
+                reach_chat(cx, model, cast, rec, true);
+                open_dialog(
+                    cx,
+                    win,
+                    ShellDialog::Settings(lazy_ui::dialogs::SettingsPage::Security),
+                );
+                dispatch(
+                    cx,
+                    model,
+                    Input::ChangePassword {
+                        current: "old password".into(),
+                        new: "a new password".into(),
+                        confirm: "a new password".into(),
+                    },
+                );
+                dispatch(
+                    cx,
+                    model,
+                    Input::ActionResult {
+                        kind: lazy_client_core::ActionKind::ChangePassword,
+                        result: Err(lazy_client_core::RequestError::Rejected(
+                            lazy_protocol::ApiError::new(
+                                lazy_protocol::ErrorCode::InvalidCredentials,
+                                "your current password is not right",
+                            ),
+                        )),
+                    },
+                );
+                draw(cx, win);
             },
         },
         Scene {

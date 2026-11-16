@@ -62,6 +62,7 @@ fn channel(
         created_by: None,
         participants: vec![],
         member_count: 2,
+        drop_in: None,
     }
 }
 
@@ -199,6 +200,7 @@ impl Fixture {
             reactions: vec![],
             reactions_as_of: EventSeq::ZERO,
             rich: None,
+            notice: None,
             deleted: false,
         }
     }
@@ -748,11 +750,11 @@ fn the_shell_can_be_driven_entirely_from_the_keyboard(cx: &mut TestAppContext) {
 
     // Shift+Tab walks back through everything between Send and the sidebar's channel list:
     // the emoji button, the Attach button, the composer, the timeline (one stop for all its messages), Details,
-    // Favorite, the notification bell, Sign out, Preferences, "Find people", the Direct
+    // Favorite, Drop-in, the notification bell, Sign out, Preferences, "Find people", the Direct
     // messages "+", and then the last channel row (random).
     cx.simulate_keystrokes(
         "shift-tab shift-tab shift-tab shift-tab shift-tab shift-tab shift-tab shift-tab shift-tab shift-tab \
-         shift-tab shift-tab",
+         shift-tab shift-tab shift-tab",
     );
     cx.simulate_keystrokes("enter");
     let selected = app
@@ -769,4 +771,245 @@ fn the_shell_can_be_driven_entirely_from_the_keyboard(cx: &mut TestAppContext) {
         ),
         "switching channels loads its history"
     );
+}
+
+#[gpui::test]
+fn the_devices_menu_lists_the_devices_and_switches_the_call(cx: &mut TestAppContext) {
+    use lazy_client_core::{DeviceKind, DropInReport, MediaDevice, MediaDevices};
+    let (app, cx) = start(cx);
+    app.reach_general(cx);
+    app.dispatch(cx, Input::JoinDropIn(app.general));
+    for report in [DropInReport::Joined, DropInReport::Connected] {
+        app.dispatch(cx, Input::DropInReport { session: 1, report });
+    }
+    app.take_effects();
+
+    // Opening the menu lists the devices again; the list arrives while it is open.
+    app.click(cx, "drop-in-devices");
+    assert!(app.take_effects().contains(&Effect::ListMediaDevices));
+    let device = |id: &str, name: &str| MediaDevice {
+        id: id.into(),
+        name: name.into(),
+    };
+    app.dispatch(
+        cx,
+        Input::MediaDevicesListed(MediaDevices {
+            cameras: vec![
+                device("Integrated Camera", "Integrated Camera"),
+                device("Logitech BRIO", "Logitech BRIO"),
+            ],
+            microphones: vec![device("pulseaudio:brio-mic", "BRIO Microphone")],
+            speakers: Vec::new(),
+        }),
+    );
+
+    // Choosing the second camera switches the call and is remembered.
+    app.click(cx, "drop-in-devices-camera-1");
+    let effects = app.take_effects();
+    assert!(
+        effects.contains(&Effect::SetDropInDevice {
+            session: 1,
+            kind: DeviceKind::Camera,
+            id: Some("Logitech BRIO".into()),
+        }),
+        "{effects:?}"
+    );
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::PersistDeviceChoices(_)))
+    );
+    let camera = app
+        .model
+        .read_with(cx, |m, _| m.core().device_choices().camera.clone());
+    assert_eq!(camera.as_deref(), Some("Logitech BRIO"));
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("drop-in-devices-camera-1").is_none(),
+        "choosing closes the menu"
+    );
+
+    // The microphone is on its own tab; speakers say none were found but keep Automatic.
+    app.click(cx, "drop-in-devices");
+    app.click(cx, "drop-in-devices-tab-Microphone");
+    app.click(cx, "drop-in-devices-microphone-0");
+    assert!(app.take_effects().contains(&Effect::SetDropInDevice {
+        session: 1,
+        kind: DeviceKind::Microphone,
+        id: Some("pulseaudio:brio-mic".into()),
+    }));
+    app.click(cx, "drop-in-devices");
+    app.click(cx, "drop-in-devices-tab-Speakers");
+    assert!(cx.debug_bounds("drop-in-devices-speakers-none").is_some());
+    app.click(cx, "drop-in-devices-tab-Camera");
+    app.click(cx, "drop-in-devices-camera-auto");
+    assert!(app.take_effects().contains(&Effect::SetDropInDevice {
+        session: 1,
+        kind: DeviceKind::Camera,
+        id: None,
+    }));
+}
+
+/// Notices (D44) are quiet lines of their own, and a drop-in going on shows who is in it with a
+/// Join button, in the timeline, the sidebar, and the header.
+#[gpui::test]
+fn notices_are_lines_and_a_live_drop_in_can_be_joined(cx: &mut TestAppContext) {
+    use lazy_domain::{DropInNotice, Notice};
+    let (app, cx) = start(cx);
+    let bob = user("bob");
+    let mut joined = app.message("joined #general", 1);
+    joined.author_id = bob.id;
+    joined.notice = Some(Notice::Joined);
+    let mut started = app.message("started a drop-in", 2);
+    started.author_id = bob.id;
+    started.notice = Some(Notice::DropIn(DropInNotice {
+        started_at: Timestamp::now(),
+        ended_at: None,
+        participants: vec![bob.id],
+        joined: vec![bob.id],
+    }));
+
+    // The bootstrap says a drop-in goes on in #general, the one the notice starts.
+    let mut bootstrap = app.bootstrap();
+    let workspace = &mut bootstrap.workspaces[0];
+    workspace.members = vec![app.me.clone(), bob.clone()];
+    workspace.conversations[0].drop_in = Some(lazy_protocol::LiveDropIn {
+        message_id: started.id,
+        started_at: Timestamp::now(),
+        participants: vec![bob.id],
+    });
+    app.dispatch(
+        cx,
+        Input::Started(StartupState {
+            session_restored: true,
+            ..Default::default()
+        }),
+    );
+    app.dispatch(cx, Input::BootstrapLoaded(Box::new(bootstrap)));
+    let generation = app.fetch_generation();
+    app.dispatch(
+        cx,
+        Input::HistoryLoaded {
+            conversation: app.general,
+            generation,
+            result: Ok(HistoryPage {
+                messages: vec![joined, started],
+                has_more: false,
+            }),
+        },
+    );
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+
+    assert!(
+        cx.debug_bounds("notice-0").is_some(),
+        "the join is a notice line"
+    );
+    assert!(cx.debug_bounds("notice-1").is_some());
+    assert!(cx.debug_bounds("drop-in-notice-1").is_some());
+    assert!(
+        cx.debug_bounds("drop-in-badge-general").is_some(),
+        "the sidebar shows it"
+    );
+    assert!(cx.debug_bounds("drop-in-button").is_some());
+
+    // Join, from the notice.
+    app.take_effects();
+    app.click(cx, "drop-in-join-1");
+    assert!(
+        app.take_effects()
+            .iter()
+            .any(|e| matches!(e, Effect::JoinDropIn { .. })),
+        "the Join button joins"
+    );
+
+    // Once it has ended, the notice says so and offers nothing to join.
+    let mut ended = app.bootstrap().workspaces[0].conversations[0].clone();
+    ended.drop_in = None;
+    app.dispatch(
+        cx,
+        Input::Frame(lazy_protocol::ServerFrame::Event(
+            lazy_protocol::EventEnvelope {
+                workspace_id: app.workspace,
+                seq: EventSeq::new(3).unwrap(),
+                occurred_at: Timestamp::now(),
+                event: lazy_protocol::Event::ConversationUpdated {
+                    conversation: ended,
+                },
+            },
+        )),
+    );
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("drop-in-badge-general").is_none());
+}
+
+/// Presence (D45): a direct conversation in the sidebar shows whether the other person is online,
+/// and shows nothing while that isn't known.
+#[gpui::test]
+fn direct_conversations_show_whether_the_other_person_is_online(cx: &mut TestAppContext) {
+    let (app, cx) = start(cx);
+    let bob = user("bob");
+    let mut dm = channel(app.workspace, ConversationId::generate(), "dm", None);
+    dm.kind = ConversationKind::Direct;
+    dm.name = None;
+    dm.is_default = false;
+    dm.participants = vec![app.me.id, bob.id];
+    let mut bootstrap = app.bootstrap();
+    let workspace = &mut bootstrap.workspaces[0];
+    workspace.members = vec![app.me.clone(), bob.clone()];
+    workspace.conversations.push(dm.clone());
+    workspace.user_state.push(read_state(dm.id));
+    app.dispatch(
+        cx,
+        Input::Started(StartupState {
+            session_restored: true,
+            ..Default::default()
+        }),
+    );
+    app.dispatch(cx, Input::BootstrapLoaded(Box::new(bootstrap)));
+    let refresh = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    };
+    refresh(cx);
+    let title = "User bob";
+    assert!(
+        cx.debug_bounds("conv-User bob").is_some(),
+        "the DM is listed as {title}"
+    );
+    assert!(cx.debug_bounds("presence-User bob-online").is_none());
+    assert!(
+        cx.debug_bounds("presence-User bob-offline").is_none(),
+        "unknown: no mark"
+    );
+
+    app.dispatch(
+        cx,
+        Input::Socket(lazy_client_core::SocketEvent::Opened {
+            workspace: app.workspace,
+        }),
+    );
+    app.dispatch(
+        cx,
+        Input::Frame(lazy_protocol::ServerFrame::Presence {
+            workspace_id: app.workspace,
+            online: vec![app.me.id, bob.id],
+        }),
+    );
+    refresh(cx);
+    assert!(cx.debug_bounds("presence-User bob-online").is_some());
+
+    app.dispatch(
+        cx,
+        Input::Frame(lazy_protocol::ServerFrame::PresenceChanged {
+            workspace_id: app.workspace,
+            user_id: bob.id,
+            online: false,
+        }),
+    );
+    refresh(cx);
+    assert!(cx.debug_bounds("presence-User bob-online").is_none());
+    assert!(cx.debug_bounds("presence-User bob-offline").is_some());
 }

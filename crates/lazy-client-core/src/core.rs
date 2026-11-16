@@ -34,6 +34,7 @@ mod connectors;
 mod conversations;
 mod diagnostics;
 mod discovery;
+mod drop_ins;
 mod emoji;
 mod github;
 mod groups;
@@ -130,6 +131,9 @@ pub struct ClientCore {
     timelines: HashMap<ConversationId, Timeline>,
     ops: HashMap<OperationId, LocalOp>,
     sockets: HashMap<WorkspaceId, ConnectionState>,
+    /// Who is online in each workspace (D45), as its live connection last said; absent while the
+    /// connection is not live, when nobody's presence is known.
+    presence: HashMap<WorkspaceId, HashSet<UserId>>,
     connection: ConnectionState,
     /// Last event position applied, per workspace.
     applied: HashMap<WorkspaceId, EventSeq>,
@@ -277,10 +281,19 @@ pub struct ClientCore {
     pressed: HashMap<ConversationId, (MessageId, u32, String)>,
     /// Link previews asked for, by message (D41).
     previews: HashMap<MessageId, previews::PreviewEntry>,
-    /// Pages: each channel's list and the open page (D42).
+    /// Pages: each channel's list and the open page (D55).
     pages: pages::PagesState,
-    /// Notes on the open page and the inbox of notes assigned to the person (D42).
+    /// Notes on the open page and the inbox of notes assigned to the person (D55).
     notes: page_notes::NotesState,
+    /// The drop-in this person is in.
+    drop_in: Option<crate::drop_in::DropIn>,
+    /// Why the last drop-in ended, if it failed.
+    drop_in_error: Option<String>,
+    /// Numbers each join, so reports from a call already left are ignored.
+    drop_in_session: u64,
+    /// The devices drop-ins use on this device, and those it offers as last listed.
+    device_choices: crate::drop_in::DeviceChoices,
+    media_devices: crate::drop_in::MediaDevices,
     /// A token just made, for its app, until dismissed. Never cached or saved.
     app_token: Option<(lazy_domain::AppId, crate::model::SecretUrl)>,
     /// A signing secret Lazy just made, for its provider, until dismissed. Never cached or saved.
@@ -375,6 +388,7 @@ impl ClientCore {
             timelines: HashMap::new(),
             ops: HashMap::new(),
             sockets: HashMap::new(),
+            presence: HashMap::new(),
             connection: ConnectionState::Offline,
             applied: HashMap::new(),
             recovered_journal: Vec::new(),
@@ -444,6 +458,11 @@ impl ClientCore {
             previews: HashMap::new(),
             pages: pages::PagesState::default(),
             notes: page_notes::NotesState::default(),
+            drop_in: None,
+            drop_in_error: None,
+            drop_in_session: 0,
+            device_choices: crate::drop_in::DeviceChoices::default(),
+            media_devices: crate::drop_in::MediaDevices::default(),
             created_webhook: None,
             draft_selections: HashMap::new(),
             thread_selections: HashMap::new(),
@@ -508,6 +527,15 @@ impl ClientCore {
     }
 
     /// A conversation of any workspace the person belongs to.
+    /// Whether `user` is online in the workspace on screen (D45): `None` while that isn't known
+    /// (the connection is not live, or the server is older than presence).
+    pub fn is_online(&self, user: UserId) -> Option<bool> {
+        let workspace = self.active?;
+        self.presence
+            .get(&workspace)
+            .map(|people| people.contains(&user))
+    }
+
     pub fn conversation(&self, id: ConversationId) -> Option<&Conversation> {
         self.find_conversation(id)
     }
@@ -920,6 +948,17 @@ impl ClientCore {
             Input::LoadPreviews { message, revision } => {
                 self.load_previews(message, revision, &mut out)
             }
+            Input::JoinDropIn(conversation) => self.join_drop_in(conversation, &mut out),
+            Input::LeaveDropIn => self.leave_drop_in(&mut out),
+            Input::SetDropInMuted(muted) => self.set_drop_in_muted(muted, &mut out),
+            Input::SetDropInVideo(on) => self.set_drop_in_video(on, &mut out),
+            Input::DismissDropInError => self.dismiss_drop_in_error(&mut out),
+            Input::ListMediaDevices => out.effects.push(Effect::ListMediaDevices),
+            Input::MediaDevicesListed(devices) => self.media_devices_listed(devices, &mut out),
+            Input::ChooseDevice { kind, id } => self.choose_device(kind, id, &mut out),
+            Input::DropInReport { session, report } => {
+                self.drop_in_report(session, report, &mut out)
+            }
             Input::PreviewsLoaded {
                 message,
                 revision,
@@ -1050,6 +1089,9 @@ impl ClientCore {
             Input::DismissAction(kind) => self.dismiss_action(kind, &mut out),
             Input::WindowActive(active) => {
                 self.window_active = active;
+                if active {
+                    out.effects.push(Effect::RefreshNotificationPermission);
+                }
                 self.mark_failed.clear();
             }
             Input::TimelineAtBottom {
@@ -1196,6 +1238,7 @@ impl ClientCore {
             | Input::CreateWorkspace { .. }
             | Input::AcceptInvitation { .. }
             | Input::UpdateProfile { .. }
+            | Input::ChangePassword { .. }
             | Input::SetAvatar { .. }
             | Input::RemoveAvatar
             | Input::LoadAvatar(_)
@@ -1219,7 +1262,10 @@ impl ClientCore {
             | Input::ConversationPrefsResult { .. }
             | Input::SetStatus(_)
             | Input::StatusResult { .. }
-            | Input::NotificationActivated { .. }) => self.notify_input(input, &mut out),
+            | Input::NotificationActivated { .. }
+            | Input::NotificationPermissionChanged(_)
+            | Input::TurnOnNotifications
+            | Input::DismissNotificationPrompt) => self.notify_input(input, &mut out),
             input @ (Input::OpenInbox
             | Input::LoadInbox { .. }
             | Input::LoadMoreInbox
@@ -1298,6 +1344,9 @@ impl ClientCore {
             return self.reject_sign_in(SERVER_UNSETTLED.into(), out);
         }
         self.admin.set_registering(false);
+        // Written as people see it in a mention (`@ada`) or with a stray space: still the name.
+        let username = username.trim();
+        let username = username.strip_prefix('@').unwrap_or(username);
         let username = match Username::parse(username) {
             Ok(username) => username,
             Err(_) if username.trim().is_empty() => {
@@ -1370,8 +1419,10 @@ impl ClientCore {
         self.restore_view(state.view);
         self.emoji_prefs = state.emoji_prefs.sanitized();
         self.appearance = state.appearance;
+        self.device_choices = state.device_choices;
         self.preferred_active = state.active_workspace;
         self.restore_recent_searches(state.recent_searches);
+        self.restore_prompt_history(state.notification_prompts);
         self.restore_recent_conversations(state.recent_conversations);
         self.recompute_shown_prefs();
         self.recovered_journal = state.journal;
@@ -1420,6 +1471,8 @@ impl ClientCore {
 
     /// Drops everything learned from the server for the current person.
     fn clear_session_data(&mut self, out: &mut Output) {
+        self.leave_drop_in(out);
+        self.drop_in_error = None;
         self.me = None;
         self.users.clear();
         self.workspaces.clear();
@@ -1429,6 +1482,7 @@ impl ClientCore {
         self.ops.clear();
         self.clear_files(out);
         self.sockets.clear();
+        self.presence.clear();
         self.subscribed.clear();
         self.members.clear();
         self.applied.clear();
@@ -1518,6 +1572,7 @@ impl ClientCore {
         self.close_admin_views(out);
         self.permalink = None;
         self.sockets.clear();
+        self.presence.clear();
         self.subscribed.clear();
         self.recompute_connection(out);
         out.effects.push(Effect::ForgetSession);
@@ -1556,6 +1611,7 @@ impl ClientCore {
         let me = response.user.id;
         self.me = Some(response.user.clone());
         self.settings_known = true;
+        self.consider_prompt(false, out);
 
         let held_workspace = self.held_workspace();
         let held_all: Vec<WorkspaceInfo> = self.workspaces.clone();
@@ -2712,6 +2768,32 @@ impl ClientCore {
                 }
             }
             ServerFrame::SnapshotRequired { .. } => self.snapshot_required(out),
+            ServerFrame::Presence {
+                workspace_id,
+                online,
+            } => {
+                if self.sockets.contains_key(&workspace_id) {
+                    self.presence
+                        .insert(workspace_id, online.into_iter().collect());
+                    out.changes.push(Change::PresenceChanged);
+                }
+            }
+            ServerFrame::PresenceChanged {
+                workspace_id,
+                user_id,
+                online,
+            } => {
+                if let Some(people) = self.presence.get_mut(&workspace_id) {
+                    let changed = if online {
+                        people.insert(user_id)
+                    } else {
+                        people.remove(&user_id)
+                    };
+                    if changed {
+                        out.changes.push(Change::PresenceChanged);
+                    }
+                }
+            }
             ServerFrame::Error { code, message } => {
                 self.note_error(
                     "realtime",
@@ -2931,6 +3013,12 @@ impl ClientCore {
         };
         if let Some(slot) = self.sockets.get_mut(&workspace) {
             *slot = state;
+            // Until the connection says again, nobody's presence there is known.
+            if !matches!(event, SocketEvent::Opened { .. })
+                && self.presence.remove(&workspace).is_some()
+            {
+                out.changes.push(Change::PresenceChanged);
+            }
             self.recompute_connection(out);
             if matches!(event, SocketEvent::Opened { .. }) {
                 self.retry_revalidation(out);
@@ -3026,7 +3114,7 @@ pub(crate) fn parse_composer(
     MessageDocument::from_markdown_with(&lazy_domain::emoji::replace_shortcodes(text), directory)
 }
 
-fn password_problem(password: &str) -> Option<String> {
+pub(crate) fn password_problem(password: &str) -> Option<String> {
     if password.len() < MIN_PASSWORD_BYTES {
         Some(format!(
             "Password must be at least {MIN_PASSWORD_BYTES} characters."

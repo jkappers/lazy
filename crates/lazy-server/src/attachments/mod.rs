@@ -126,7 +126,7 @@ struct AttachmentRow {
     has_thumbnail: bool,
     thumbnail_type: Option<String>,
     message_id: Option<Uuid>,
-    /// The page this file is on, instead of a message (D42).
+    /// The page this file is on, instead of a message (D55).
     page_id: Option<Uuid>,
     deleted_at: Option<OffsetDateTime>,
 }
@@ -290,7 +290,7 @@ pub async fn upload(
     upload_for(state, actor, conversation, None, id, headers, body).await
 }
 
-/// [`upload`] for a file that is on a page (D42, task 8.6) when `page` is given. The caller has
+/// [`upload`] for a file that is on a page (D55, task 8.6) when `page` is given. The caller has
 /// already checked that the person may add files to the page. A page's file is not waiting to be
 /// sent, so the limits on what one person has pending do not count it.
 pub(crate) async fn upload_for(
@@ -1101,7 +1101,7 @@ mod tests {
     }
 }
 
-// --- Files on pages (D42, task 8.6) -------------------------------------------------------------
+// --- Files on pages (D55, task 8.6) -------------------------------------------------------------
 
 /// A file on a page, as the library and the delete check read it.
 pub(crate) struct PageFileRow {

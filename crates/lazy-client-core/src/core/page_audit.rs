@@ -1,4 +1,4 @@
-//! The page audit log (D42, task 8.8): what happened to the workspace's pages, for the people who
+//! The page audit log (D55, task 8.8): what happened to the workspace's pages, for the people who
 //! manage the workspace. The server decides who may read it; the core only offers it to admins
 //! and owners.
 

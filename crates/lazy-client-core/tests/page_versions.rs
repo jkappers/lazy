@@ -1,4 +1,4 @@
-//! Page history in the core (D42, task 8.4): the list of versions, choosing one to look at,
+//! Page history in the core (D55, task 8.4): the list of versions, choosing one to look at,
 //! and restoring it.
 
 mod common;

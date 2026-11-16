@@ -1,4 +1,4 @@
-//! The slash menu of a page's body (D42, task 8.2): what typing `/` at the start of a line offers,
+//! The slash menu of a page's body (D55, task 8.2): what typing `/` at the start of a line offers,
 //! and what choosing each thing inserts.
 //!
 //! Pure: the text and the caret go in, and what to show and what to write come out. Each command

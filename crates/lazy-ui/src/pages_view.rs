@@ -1,4 +1,4 @@
-//! Pages (D42): a channel's pages in place of the conversation, and the page that is open.
+//! Pages (D55): a channel's pages in place of the conversation, and the page that is open.
 //!
 //! The list shows each page's title, the start of its body, and when it changed; a click opens
 //! it. An open page is a title and a body that the person edits, with a status that says whether

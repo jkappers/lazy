@@ -1,4 +1,4 @@
-//! A page, drawn (D42): its markdown read into blocks by `lazy_domain::page_markdown` and shown
+//! A page, drawn (D55): its markdown read into blocks by `lazy_domain::page_markdown` and shown
 //! as headings, text with marks and links, lists with tasks, tables, alerts, quotes, and code.
 //!
 //! Drawing only; nothing here changes the page. Pictures are not loaded yet (they need the

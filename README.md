@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>A native, Slack-familiar workplace chat app, written in Rust.</strong><br>
-  A desktop client, a server you run yourself, and a shared core for future phone apps.
+  A desktop client, a web client, phone apps built on it (`mobile/`), and a server you run yourself.
 </p>
 
 <p align="center">
@@ -26,6 +26,7 @@ Lazy has two parts, and you set each up once:
 | --- | --- | --- |
 | **The server** | Runs on a machine your team can reach, with a Postgres database behind it. | One person |
 | **The desktop app** | Windows, macOS, and Linux. Pointed at the server with an address and an invitation code. | Everyone |
+| **Lazy in a browser** | Served by the server: open its address and sign in, for anyone who cannot install the app. | Nobody: it comes with the server |
 
 ```mermaid
 flowchart LR
@@ -79,19 +80,19 @@ curl -s localhost:8080/healthz          # {"protocol_version":...}
 
 ### Step 2: install the app
 
-Download **Lazy 0.8.2** from the [latest release](https://github.com/last-refuge/lazy/releases/latest):
+Download **Lazy 0.13.0** from the [latest release](https://github.com/last-refuge/lazy/releases/latest):
 
 | Your computer | Download |
 | --- | --- |
-| **Windows** 10 or 11 (64-bit) | `Lazy-Setup-0.8.2-windows-x64.exe`, or the portable `lazy-0.8.2-windows-x64.zip` |
-| **macOS** 11 or later (Apple silicon or Intel) | `Lazy-0.8.2-macos-universal.dmg` |
-| **Linux** (64-bit Intel or AMD) | `lazy-chat_0.8.2_amd64.deb` or `lazy-0.8.2-linux-x86_64.tar.gz` |
+| **Windows** 10 or 11 (64-bit) | `Lazy-Setup-0.13.0-windows-x64.exe`, or the portable `lazy-0.13.0-windows-x64.zip` |
+| **macOS** 11 or later (Apple silicon or Intel) | `Lazy-0.13.0-macos-universal.dmg` |
+| **Linux** (64-bit Intel or AMD) | `lazy-chat_0.13.0_amd64.deb` or `lazy-0.13.0-linux-x86_64.tar.gz` |
 
 - **Windows.** Run the setup program. It installs for you alone and needs no administrator. If Windows says "Windows protected your PC", choose **More info**, then **Run anyway**.
 - **macOS.** Open the disk image and drag **Lazy** to **Applications**. The first time, if macOS says it cannot verify Lazy, open **System Settings, Privacy & Security** and choose **Open Anyway**. On macOS 14 or earlier, right-click **Lazy**, choose **Open**, then **Open**.
-- **Linux.** On Debian and Ubuntu, `sudo apt install ./lazy-chat_0.8.2_amd64.deb`. On anything else, unpack the tarball and run `./install.sh` (`--system` for everyone on the machine, `--uninstall` to remove it). You need a Vulkan driver and a keyring such as GNOME Keyring or KWallet.
+- **Linux.** On Debian and Ubuntu, `sudo apt install ./lazy-chat_0.13.0_amd64.deb`. On anything else, unpack the tarball and run `./install.sh` (`--system` for everyone on the machine, `--uninstall` to remove it). You need a Vulkan driver and a keyring such as GNOME Keyring or KWallet.
 
-The installers are not code-signed yet, which is why Windows and macOS ask you to confirm once. `SHA256SUMS` on the release page lists a checksum for every file. Desktop notifications work on Linux only for now; on macOS and Windows you get unread counts and the title badge.
+The installers are not code-signed yet, which is why Windows and macOS ask you to confirm once. `SHA256SUMS` on the release page lists a checksum for every file. Desktop notifications work on Linux and, in the installed app, on macOS (Lazy asks once, in context, then the system's own dialog); on Windows you get unread counts and the title badge. A macOS client run with `cargo run` shows none (use `scripts/run-client-bundled.sh`).
 
 ### Step 3: create the owner account, then invite everyone else
 
@@ -115,6 +116,14 @@ The code works for up to 25 people until Nov 6 3:45 PM.
 ```
 
 A code lasts from an hour to 30 days and can be used once or many times. It is shown only once, so copy it then. Capitals, small letters, spaces, and dashes all work when someone types it.
+
+### Lazy in a browser
+
+Anyone who cannot install the app (a work computer that does not allow it, a borrowed one) can open the server's address in a browser, such as `https://chat.example.com`, and sign in with their Lazy username and password. Someone with an invitation code can create their account there too. The browser version has channels, direct and group conversations, threads, reactions, mentions, files and pictures, search, **Jump to** (Ctrl+K), and notifications while the page is open. Drop-ins, workspace administration, integrations, and changing your profile need the app. Signing out deletes everything the browser kept. It works in current Chrome, Edge, Firefox, and Safari.
+
+### Your account
+
+Click your name at the bottom of the sidebar, in the app or in a browser: the menu shows your username (what you sign in with) and opens **Profile**, **Notifications**, **Status**, **Appearance**, and **Password & security**, where you change your password. Changing it signs you out of Lazy on your other devices and browsers.
 
 ### Updates
 
@@ -200,6 +209,13 @@ env -u LAZY_SERVER_URL LAZY_PROFILE_DIR=.dev/profiles/newcomer cargo run -p lazy
 
 Enter `http://127.0.0.1:8080` and the setup code. Profiles live in `.dev/profiles/<name>`: delete one to start fresh. `scripts/dev-db.sh reset` wipes the dev database.
 
+To try the browser version locally, build it once (it needs the WebAssembly target and the `wasm-bindgen` CLI; the top of the script says how to get them), then start the server and open http://127.0.0.1:8080:
+
+```sh
+rustup target add wasm32-unknown-unknown
+scripts/build-web.sh             # into target/web, which scripts/run-server.sh then serves
+```
+
 ### Build the programs
 
 ```sh
@@ -221,7 +237,7 @@ To run the server without Docker, give it a Postgres: `lazy-server serve --datab
 
 ## Status
 
-Phases 1 to 3 of the implementation plan are built: the MVP; channels, direct and group messages, favorites, and unread counts; formatted messages, editing, deleting, and message links; emoji, reactions, mentions, and user groups; threads; text selection and copy; incoming webhooks; attachments, custom emoji, and search; notifications; discovery; workspace administration; several workspaces and profile pictures; commands, menus, and logging. You can create an account or sign in, send messages with durable and idempotent delivery, receive messages from other clients in realtime, page older history, and recover after disconnects and restarts. What is left of Phase 3 is using it with real people ([llm-docs/DOGFOOD.md](llm-docs/DOGFOOD.md)). Huddles, and everything in Phase 4 (integrations), are later.
+Phases 1 to 3 of the implementation plan are built: the MVP; channels, direct and group messages, favorites, and unread counts; formatted messages, editing, deleting, and message links; emoji, reactions, mentions, and user groups; threads; text selection and copy; incoming webhooks; attachments, custom emoji, and search; notifications; discovery; workspace administration; several workspaces and profile pictures; commands, menus, and logging. You can create an account or sign in, send messages with durable and idempotent delivery, receive messages from other clients in realtime, page older history, and recover after disconnects and restarts. What is left of Phase 3 is using it with real people ([llm-docs/DOGFOOD.md](llm-docs/DOGFOOD.md)). Drop-ins, and everything in Phase 4 (integrations), are later.
 
 The server, the client core and runtime, and the message-delivery guarantees are covered by automated tests, including fault injection (see [llm-docs/VERIFICATION.md](llm-docs/VERIFICATION.md)). The desktop client has been run and looked at on Linux. The macOS and Windows builds come from the same code but had never been run on those systems before this release, and input methods, screen readers, file dialogs, and different display scales have not been checked anywhere yet. The Docker setup builds, starts, and keeps its data across restarts in a test run on GitHub, but it is new and has not had much use on anyone's own server. Please report anything that looks or behaves wrong, with the report from **Menu, Help, Diagnostics…**.
 
@@ -236,6 +252,7 @@ scripts/check-core-deps.sh        # the shared crates must not depend on the UI,
 scripts/test.sh                   # runs the workspace tests on a separate Postgres (port 54330),
                                   #   so a server you are running by hand is never disturbed
 cargo run -p lazy-ui --example screens -- .dev/screens   # render the real views offscreen to PNGs
+scripts/build-web.sh && scripts/test-web.sh           # the web client, and its test in a real browser
 ```
 
 The GitHub workflows (`ci`, `release`, `server`, `screens`) run only when you start them: **Actions, the workflow, Run workflow**, or `gh workflow run ci`.

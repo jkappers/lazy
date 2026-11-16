@@ -1,4 +1,4 @@
-//! Files on pages (D42, task 8.6): uploading to a page, listing the workspace's files, and removing
+//! Files on pages (D55, task 8.6): uploading to a page, listing the workspace's files, and removing
 //! one.
 //!
 //! The bytes, the type sniffing, the thumbnails and the download all are the attachment code's: a page

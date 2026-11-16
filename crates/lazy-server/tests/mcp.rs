@@ -1,4 +1,4 @@
-//! Pages as MCP tools (D42, task 8.8): the endpoint's handshakes in the newest and older
+//! Pages as MCP tools (D55, task 8.8): the endpoint's handshakes in the newest and older
 //! revisions, scopes, and the tools acting as the app's bot.
 
 mod common;

@@ -12,7 +12,7 @@ use gpui::{
 use lazy_client_core::{
     ActionKind, ActionState, Change, ConnectionState, Input, QuickSwitcherTarget,
 };
-use lazy_domain::notification::NotifyLevel;
+use lazy_domain::notification::{NotifyLevel, PromptKind};
 use lazy_domain::{
     ChannelVisibility, ConversationId, ConversationKind, MessageId, Permalink, ReactionEmoji,
     UserId,
@@ -28,7 +28,7 @@ use crate::dialogs::{
     DeleteMessageDialog, DetailsDialog, DetailsRequest, DiagnosticsDialog, GroupsDialog,
     IntegrationsDialog, InvitationsDialog, PeopleDialog, PeopleMode, PreferencesDialog,
     ProfileDialog, ProfileRequest, QuickSwitcherChoice, QuickSwitcherDialog, QuickSwitcherRun,
-    ShortcutsDialog, UpdatesDialog, WorkspaceSettingsDialog,
+    SettingsPage, ShortcutsDialog, UpdatesDialog, WorkspaceSettingsDialog,
 };
 use crate::emoji_font;
 use crate::emoji_picker::{EmojiPicker, EmojiPickerEvent, PickerPrefs};
@@ -104,8 +104,10 @@ pub enum ShellDialog {
     Groups,
     /// Manage the workspace's custom emoji (admins and owners).
     CustomEmoji,
-    /// Notification settings and status.
+    /// Settings, on Notifications.
     Preferences,
+    /// Settings, on a page.
+    Settings(SettingsPage),
     Details(ConversationId),
     /// Add people to a channel.
     AddPeople(ConversationId),
@@ -200,8 +202,14 @@ pub struct ShellView {
     /// moved the person somewhere new (and then put them in that conversation's composer).
     selected_at_open: Option<ConversationId>,
     star_focus: FocusHandle,
+    drop_in_focus: FocusHandle,
+    /// The drop-in stage at the top of the main column.
+    drop_in: Entity<crate::drop_in_view::DropInView>,
     join_focus: FocusHandle,
     dismiss_notice_focus: FocusHandle,
+    /// The offer to turn notifications on: its two buttons.
+    prompt_turn_on_focus: FocusHandle,
+    prompt_dismiss_focus: FocusHandle,
     /// The Dismiss button of a command's private reply (D36).
     dismiss_reply_focus: FocusHandle,
     dismiss_favorite_focus: FocusHandle,
@@ -216,6 +224,7 @@ pub struct ShellView {
 
 impl ShellView {
     pub fn new(model: Entity<AppModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let drop_in = cx.new(|cx| crate::drop_in_view::DropInView::new(model.clone(), cx));
         let sidebar = cx.new(|cx| SidebarView::new(model.clone(), cx));
         let rail = cx.new(|cx| RailView::new(model.clone(), window, cx));
         let timeline = cx.new(|cx| TimelineView::new(model.clone(), window, cx));
@@ -389,7 +398,9 @@ impl ShellView {
                     SidebarEvent::NoteInbox => return this.open_note_inbox(window, cx),
                     SidebarEvent::People => CommandId::People,
                     SidebarEvent::QuickSwitcher => CommandId::QuickSwitcher,
-                    SidebarEvent::Preferences => CommandId::Preferences,
+                    SidebarEvent::Settings(page) => {
+                        return this.open_settings(*page, window, cx);
+                    }
                     SidebarEvent::Menu => return this.open_command_menu(window, cx),
                     SidebarEvent::SignOut => CommandId::SignOut,
                 };
@@ -560,8 +571,12 @@ impl ShellView {
             picker: None,
             selected_at_open: None,
             star_focus: cx.focus_handle().tab_stop(true),
+            drop_in_focus: cx.focus_handle().tab_stop(true),
+            drop_in,
             join_focus: cx.focus_handle().tab_stop(true),
             dismiss_notice_focus: cx.focus_handle().tab_stop(true),
+            prompt_turn_on_focus: cx.focus_handle().tab_stop(true),
+            prompt_dismiss_focus: cx.focus_handle().tab_stop(true),
             dismiss_reply_focus: cx.focus_handle().tab_stop(true),
             dismiss_favorite_focus: cx.focus_handle().tab_stop(true),
             details_focus: cx.focus_handle().tab_stop(true),
@@ -1633,8 +1648,18 @@ impl ShellView {
     // ----- Notification preferences -----
 
     fn open_preferences(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings(SettingsPage::Notifications, window, cx);
+    }
+
+    /// Opens Settings on `page` (the account menu's entries).
+    pub fn open_settings(
+        &mut self,
+        page: SettingsPage,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let model = self.model.clone();
-        let dialog = cx.new(|cx| PreferencesDialog::new(model, window, cx));
+        let dialog = cx.new(|cx| PreferencesDialog::new(model, page, window, cx));
         self.show(dialog, Vec::new(), window, cx);
     }
 
@@ -1934,6 +1959,7 @@ impl ShellView {
             ShellDialog::Groups => self.open_groups(window, cx),
             ShellDialog::CustomEmoji => self.open_custom_emoji(window, cx),
             ShellDialog::Preferences => self.open_preferences(window, cx),
+            ShellDialog::Settings(page) => self.open_settings(page, window, cx),
             ShellDialog::Details(id) => self.open_details(id, window, cx),
             ShellDialog::AddPeople(id) => {
                 self.open_people(PeopleMode::AddToChannel(id), window, cx)
@@ -2227,7 +2253,9 @@ impl ShellView {
                 _ => None,
             }
         });
-        if connection.is_none() && notice.is_none() && favorite_error.is_none() {
+        let prompt = core.notification_prompt();
+        if connection.is_none() && notice.is_none() && favorite_error.is_none() && prompt.is_none()
+        {
             return None;
         }
         let colors = theme.colors;
@@ -2249,6 +2277,73 @@ impl ShellView {
                         colors.text_muted
                     })
                     .child(text),
+            );
+        }
+        if let Some(kind) = prompt {
+            let (text, action) = match kind {
+                PromptKind::Enable => (
+                    "Get notified about direct messages and mentions, even when Lazy is in the background.",
+                    "Turn on",
+                ),
+                PromptKind::EnableAgain => (
+                    "A message came in while notifications were off. Turn them on to see these as they happen.",
+                    "Turn on",
+                ),
+                PromptKind::OpenSettings => (
+                    "A message came in while notifications were off. You can allow them in System Settings.",
+                    "Open System Settings",
+                ),
+            };
+            stack = stack.child(
+                div()
+                    .debug_selector(|| "notification-prompt".into())
+                    .px_4()
+                    .py_1()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .text_size(theme.type_scale.small)
+                    .bg(colors.accent_surface)
+                    .text_color(colors.text)
+                    .child(div().flex_1().child(text))
+                    .child({
+                        let this = cx.entity().downgrade();
+                        form::button(
+                            theme,
+                            "notification-prompt-turn-on",
+                            action,
+                            ButtonKind::Primary,
+                            true,
+                            &self.prompt_turn_on_focus,
+                            move |_, cx| {
+                                this.update(cx, |shell, cx| {
+                                    shell.model.update(cx, |model, cx| {
+                                        model.dispatch(Input::TurnOnNotifications, cx)
+                                    });
+                                })
+                                .ok();
+                            },
+                        )
+                    })
+                    .child({
+                        let this = cx.entity().downgrade();
+                        form::button(
+                            theme,
+                            "notification-prompt-dismiss",
+                            "Not now",
+                            ButtonKind::Secondary,
+                            true,
+                            &self.prompt_dismiss_focus,
+                            move |_, cx| {
+                                this.update(cx, |shell, cx| {
+                                    shell.model.update(cx, |model, cx| {
+                                        model.dispatch(Input::DismissNotificationPrompt, cx)
+                                    });
+                                })
+                                .ok();
+                            },
+                        )
+                    }),
             );
         }
         if let Some(text) = notice {
@@ -2386,6 +2481,20 @@ impl ShellView {
         let this = cx.entity().downgrade();
         let star_to = this.clone();
         let details_to = this.clone();
+        let in_this_drop_in = core.drop_in().is_some_and(|h| h.conversation == id);
+        // Someone is in a drop-in here already (D44): the button joins them, and stands out.
+        let others_waiting = conversation
+            .as_ref()
+            .and_then(|c| c.drop_in.as_ref())
+            .map_or(0, |live| live.participants.len());
+        let drop_in_label = if in_this_drop_in {
+            "Leave drop-in".to_owned()
+        } else if others_waiting > 0 {
+            format!("Join drop-in · {others_waiting}")
+        } else {
+            "Drop in".to_owned()
+        };
+        let drop_in_to = self.model.downgrade();
         div()
             .h(px(52.))
             .flex_none()
@@ -2438,23 +2547,50 @@ impl ShellView {
             .child(self.bell(theme, id, cx))
             .child(form::button(
                 theme,
-                "favorite-toggle",
-                if favorite {
-                    "★ Favorited"
+                "drop-in-button",
+                drop_in_label,
+                if in_this_drop_in {
+                    ButtonKind::Danger
+                } else if others_waiting > 0 {
+                    ButtonKind::Primary
                 } else {
-                    "☆ Favorite"
+                    ButtonKind::Secondary
                 },
-                ButtonKind::Secondary,
-                !favoriting,
-                &self.star_focus,
-                move |window, cx| {
-                    star_to
-                        .update(cx, |shell, cx| {
-                            shell.run_command(CommandId::ToggleFavorite, window, cx)
-                        })
-                        .ok();
+                !archived,
+                &self.drop_in_focus,
+                move |_, cx| {
+                    let input = if in_this_drop_in {
+                        Input::LeaveDropIn
+                    } else {
+                        Input::JoinDropIn(id)
+                    };
+                    drop_in_to.update(cx, |m, cx| m.dispatch(input, cx)).ok();
                 },
             ))
+            .child(
+                form::button(
+                    theme,
+                    "favorite-toggle",
+                    // In the compact layout the star alone, so the Drop-in button fits too.
+                    match (favorite, compact) {
+                        (true, false) => "★ Favorited",
+                        (false, false) => "☆ Favorite",
+                        (true, true) => "★",
+                        (false, true) => "☆",
+                    },
+                    ButtonKind::Secondary,
+                    !favoriting,
+                    &self.star_focus,
+                    move |window, cx| {
+                        star_to
+                            .update(cx, |shell, cx| {
+                                shell.run_command(CommandId::ToggleFavorite, window, cx)
+                            })
+                            .ok();
+                    },
+                )
+                .aria_label(if favorite { "Favorited" } else { "Favorite" }),
+            )
             .child(form::button(
                 theme,
                 "details-button",
@@ -2599,6 +2735,9 @@ impl Render for ShellView {
             .flex()
             .flex_col()
             .bg(theme.colors.surface);
+        if self.drop_in.read(cx).is_shown(cx) {
+            main = main.child(self.drop_in.clone());
+        }
         let searching = self.model.read(cx).core().search().is_some();
         let inbox_open = self.model.read(cx).core().inbox().is_some();
         let saved_open = self.model.read(cx).core().saved().open;

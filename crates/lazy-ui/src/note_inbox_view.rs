@@ -1,4 +1,4 @@
-//! The notes assigned to the person (D42, task 8.5), in place of the conversation: open ones, or
+//! The notes assigned to the person (D55, task 8.5), in place of the conversation: open ones, or
 //! finished ones, newest first, each with the page it is on and the words it is about.
 //!
 //! Each note can be finished (or opened again) where it stands, and a button goes to the page it

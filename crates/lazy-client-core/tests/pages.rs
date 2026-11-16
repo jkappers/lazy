@@ -1,4 +1,4 @@
-//! Pages in the core (D42): a channel's list, creating and opening, editing and saving with
+//! Pages in the core (D55): a channel's list, creating and opening, editing and saving with
 //! revisions, conflicts, saves of unknown outcome, and the trash.
 
 mod common;

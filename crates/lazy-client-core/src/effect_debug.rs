@@ -418,6 +418,42 @@ impl fmt::Debug for Effect {
                 .field("base_revision", &request.base_revision)
                 .finish_non_exhaustive(),
             Effect::TrashPage { page } => f.debug_struct("TrashPage").field("page", page).finish(),
+            Effect::JoinDropIn {
+                session,
+                conversation,
+                muted,
+                video_on,
+                devices: _,
+            } => f
+                .debug_struct("JoinDropIn")
+                .field("session", session)
+                .field("conversation", conversation)
+                .field("muted", muted)
+                .field("video_on", video_on)
+                .finish_non_exhaustive(),
+            Effect::LeaveDropIn { session } => f
+                .debug_struct("LeaveDropIn")
+                .field("session", session)
+                .finish(),
+            Effect::SetDropInMuted { session, muted } => f
+                .debug_struct("SetDropInMuted")
+                .field("session", session)
+                .field("muted", muted)
+                .finish(),
+            Effect::SetDropInVideo { session, on } => f
+                .debug_struct("SetDropInVideo")
+                .field("session", session)
+                .field("on", on)
+                .finish(),
+            // Device names stay out of logs.
+            Effect::SetDropInDevice { session, kind, id } => f
+                .debug_struct("SetDropInDevice")
+                .field("session", session)
+                .field("kind", kind)
+                .field("automatic", &id.is_none())
+                .finish(),
+            Effect::ListMediaDevices => f.write_str("ListMediaDevices"),
+            Effect::PersistDeviceChoices(_) => f.write_str("PersistDeviceChoices"),
             Effect::LoadPreviews { message, revision } => f
                 .debug_struct("LoadPreviews")
                 .field("message", message)
@@ -701,6 +737,10 @@ impl fmt::Debug for Effect {
                 .debug_struct("UpdateProfile")
                 .field("request", &Named("UpdateProfileRequest"))
                 .finish(),
+            Effect::ChangePassword { request: _ } => f
+                .debug_struct("ChangePassword")
+                .field("request", &Named("ChangePasswordRequest"))
+                .finish(),
             Effect::SetAvatar { source } => f
                 .debug_struct("SetAvatar")
                 .field("source", &Source(source))
@@ -789,6 +829,13 @@ impl fmt::Debug for Effect {
                 .field("message", message)
                 .finish(),
             Effect::SetBadge(v0) => f.debug_tuple("SetBadge").field(v0).finish(),
+            Effect::RefreshNotificationPermission => f.write_str("RefreshNotificationPermission"),
+            Effect::RequestNotificationPermission => f.write_str("RequestNotificationPermission"),
+            Effect::OpenNotificationSettings => f.write_str("OpenNotificationSettings"),
+            Effect::PersistNotificationPrompts(v0) => f
+                .debug_tuple("PersistNotificationPrompts")
+                .field(v0)
+                .finish(),
             Effect::CheckServer { url, generation } => f
                 .debug_struct("CheckServer")
                 .field("url", &Text(url))

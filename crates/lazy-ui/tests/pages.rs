@@ -1,4 +1,4 @@
-//! Pages (D42) on GPUI's test platform: the sidebar entry, the list, opening a page, typing into
+//! Pages (D55) on GPUI's test platform: the sidebar entry, the list, opening a page, typing into
 //! it, saving, a conflict and its reload, and the reader someone sees when they cannot write.
 //! The real views and the real core run; a recording effect sink stands in for the runtime.
 //!
@@ -132,6 +132,7 @@ impl World {
                         created_by: None,
                         participants: vec![],
                         member_count: 1,
+                        drop_in: None,
                     },
                     Conversation {
                         id: self.design,
@@ -146,6 +147,7 @@ impl World {
                         created_by: None,
                         participants: vec![],
                         member_count: 1,
+                        drop_in: None,
                     },
                 ],
                 user_state: vec![

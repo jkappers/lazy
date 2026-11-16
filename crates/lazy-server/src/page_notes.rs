@@ -1,10 +1,10 @@
-//! Notes on pages (D42, task 8.5): comments anchored to a quote, assigned to someone, answered by
+//! Notes on pages (D55, task 8.5): comments anchored to a quote, assigned to someone, answered by
 //! replies, marked done, and listed in the inbox of whoever they are assigned to.
 //!
 //! Who may do what follows `lazy_domain::NoteFacts`, which follows the page's channel. A note is
 //! anchored by its quote and the range the quote had; the server stores both and never reads
 //! them against the page, since the page changes and finding the quote again is the view's job.
-//! Notes are fetched, not pushed (as pages are, D42): nothing is appended to the event log.
+//! Notes are fetched, not pushed (as pages are, D55): nothing is appended to the event log.
 
 use std::collections::HashMap;
 

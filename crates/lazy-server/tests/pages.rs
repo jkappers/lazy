@@ -1,4 +1,4 @@
-//! Pages (D42): creating, listing and reading, saving with revisions, the trash, who may do
+//! Pages (D55): creating, listing and reading, saving with revisions, the trash, who may do
 //! what, and the races between savers.
 
 mod common;

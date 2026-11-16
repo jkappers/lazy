@@ -1,4 +1,4 @@
-//! Pages (D42): a channel's list and one open page that is edited and saved.
+//! Pages (D55): a channel's list and one open page that is edited and saved.
 //!
 //! Pages are asked for, not pushed. A save names the revision it started from; the answer to a
 //! save of a revision someone else has changed is a conflict, never an overwrite. A save whose

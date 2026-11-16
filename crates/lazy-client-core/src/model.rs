@@ -158,6 +158,9 @@ pub struct TimelineItem {
     pub document: MessageDocument,
     /// An integration's blocks (D40), drawn in place of `document` when present.
     pub rich: Option<lazy_domain::RichContent>,
+    /// For a notice the server posted (D44): what happened, drawn as a line of its own in place
+    /// of `document`.
+    pub notice: Option<lazy_domain::Notice>,
     pub delivery: Delivery,
     /// When the message was last edited, for the "(edited)" mark.
     pub edited_at: Option<Timestamp>,
@@ -345,10 +348,16 @@ pub struct StartupState {
     /// The recent searches saved for this profile, most recent first (empty when none could be
     /// read).
     pub recent_searches: Vec<String>,
+    /// What the person has been asked about notifications on this device (never asked when none
+    /// could be read).
+    pub notification_prompts: lazy_domain::notification::PromptHistory,
     /// The conversations last visited, most recent first (empty when none could be read).
     pub recent_conversations: Vec<ConversationId>,
     /// How this device looks and moves (the defaults when nothing could be read).
     pub appearance: crate::workspaces::Appearance,
+    /// The camera, microphone, and speakers chosen for drop-ins on this device (automatic when
+    /// nothing could be read).
+    pub device_choices: crate::drop_in::DeviceChoices,
     /// The workspace that was active when the app last ran (`None` when none was saved).
     pub active_workspace: Option<WorkspaceId>,
     /// Human-readable storage problems found while loading, such as a corrupt file that was set
@@ -491,6 +500,8 @@ pub enum ActionKind {
     AcceptInvitation,
     /// Changing the person's display name.
     UpdateProfile,
+    /// Changing the person's password.
+    ChangePassword,
     /// Setting or removing the person's avatar.
     SetAvatar,
 }
@@ -539,7 +550,7 @@ pub struct MessageExcerpt {
 }
 
 /// Edits to a page that were not saved yet, kept on disk so a crash or a quit does not lose
-/// them (D42, task 8.1). `base_revision` is the revision the edits started from: when the page
+/// them (D55, task 8.1). `base_revision` is the revision the edits started from: when the page
 /// has moved on by the time it opens again, the edits come back as a conflict, not over it.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PageDraft {

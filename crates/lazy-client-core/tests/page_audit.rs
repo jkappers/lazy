@@ -1,4 +1,4 @@
-//! The page audit log in the core (D42, task 8.8): offered to admins, read from the newest,
+//! The page audit log in the core (D55, task 8.8): offered to admins, read from the newest,
 //! older entries by cursor, and answers for what is no longer asked for dropped.
 
 mod common;

@@ -1,4 +1,4 @@
-//! Files on pages (D42, task 8.6): adding a file to the open page, and the library of the files on
+//! Files on pages (D55, task 8.6): adding a file to the open page, and the library of the files on
 //! the workspace's pages.
 //!
 //! An upload names the id it makes, so a send whose outcome is unknown is sent again unchanged. What

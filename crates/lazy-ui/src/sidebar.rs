@@ -60,8 +60,8 @@ pub enum SidebarEvent {
     People,
     /// Open the quick switcher (the same as Ctrl+K).
     QuickSwitcher,
-    /// Open the preferences dialog (the person's own row at the bottom).
-    Preferences,
+    /// Open Settings on a page (from the account menu: the person's own row at the bottom).
+    Settings(crate::dialogs::SettingsPage),
 }
 
 /// Unread counts above this show as `99+`.
@@ -102,6 +102,11 @@ struct RowData {
     participants: usize,
     /// The person muted it: its unread count is shown, quietly.
     muted: bool,
+    /// How many people are in a drop-in there now (D44); 0 when none is going on.
+    in_drop_in: usize,
+    /// For a direct conversation with a person: whether they are online (D45); `None` when that
+    /// isn't known, and for groups, channels, and apps.
+    online: Option<bool>,
 }
 
 pub struct SidebarView {
@@ -121,10 +126,13 @@ pub struct SidebarView {
     pages_focus: FocusHandle,
     notes_focus: FocusHandle,
     people_focus: FocusHandle,
-    /// The person's own row at the bottom, which opens Preferences.
+    /// The person's own row at the bottom, which opens the account menu.
     prefs_focus: FocusHandle,
     menu: Option<Entity<Menu>>,
     _menu_subscription: Option<Subscription>,
+    /// The account menu: who the person is, the pages of Settings, and Sign out.
+    account_menu: Option<Entity<Menu>>,
+    _account_subscription: Option<Subscription>,
 }
 
 impl EventEmitter<SidebarEvent> for SidebarView {}
@@ -156,7 +164,59 @@ impl SidebarView {
             prefs_focus: cx.focus_handle().tab_stop(true),
             menu: None,
             _menu_subscription: None,
+            account_menu: None,
+            _account_subscription: None,
         }
+    }
+
+    /// Opens the account menu over the person's own row: their name and username, then the pages
+    /// of Settings, then Sign out.
+    pub fn open_account_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::dialogs::SettingsPage;
+        if self.account_menu.take().is_some() {
+            cx.notify();
+            return;
+        }
+        let (name, username) = {
+            let core = self.model.read(cx).core();
+            core.me()
+                .map(|me| (me.display_name.to_string(), me.username.as_str().to_owned()))
+                .unwrap_or_default()
+        };
+        let mut items = vec![
+            MenuItem::new("me", name)
+                .detail(format!("@{username}"))
+                .enabled(false),
+        ];
+        for page in SettingsPage::ALL {
+            let label = format!("{}…", page.title());
+            let item = MenuItem::new(page.id(), label);
+            items.push(match page {
+                SettingsPage::Profile => item.detail("Name, picture, and username"),
+                SettingsPage::Security => item.detail("Change your password"),
+                _ => item,
+            });
+        }
+        items.push(MenuItem::new("sign-out", "Sign out"));
+        let menu = cx.new(|cx| Menu::new("account-menu", items, cx));
+        self._account_subscription =
+            Some(cx.subscribe(&menu, |this, _menu, event: &MenuEvent, cx| {
+                if let MenuEvent::Select(id) = event {
+                    if id.as_ref() == "sign-out" {
+                        cx.emit(SidebarEvent::SignOut);
+                    } else if let Some(page) = SettingsPage::ALL
+                        .into_iter()
+                        .find(|page| page.id() == id.as_ref())
+                    {
+                        cx.emit(SidebarEvent::Settings(page));
+                    }
+                }
+                this.account_menu = None;
+                cx.notify();
+            }));
+        menu.update(cx, |menu, cx| menu.open(window, cx));
+        self.account_menu = Some(menu);
+        cx.notify();
     }
 
     /// The focus handle of the Threads entry, for a view to return to.
@@ -228,6 +288,14 @@ impl SidebarView {
                     avatar_seed: other.map_or(id.as_uuid().as_u128(), |u| u.as_uuid().as_u128()),
                     participants: conversation.participants.len(),
                     muted: core.is_muted(*id),
+                    in_drop_in: conversation
+                        .drop_in
+                        .as_ref()
+                        .map_or(0, |live| live.participants.len()),
+                    online: other
+                        .filter(|_| conversation.kind == ConversationKind::Direct)
+                        .filter(|user| !core.is_bot(**user))
+                        .and_then(|user| core.is_online(*user)),
                 })
             })
             .collect()
@@ -304,6 +372,7 @@ impl SidebarView {
                 })
                 .into_any_element(),
             ConversationKind::Direct | ConversationKind::Group => div()
+                .relative()
                 .size(px(18.))
                 .flex_none()
                 .rounded(theme.radii.small)
@@ -324,10 +393,60 @@ impl SidebarView {
                         .to_uppercase()
                         .to_string()
                 })
+                .children(row.online.map(|online| {
+                    // Online: a filled green dot; offline: a hollow ring. Both sit on the corner,
+                    // outlined in the sidebar's color so they read against any avatar.
+                    let selector = format!(
+                        "presence-{}-{}",
+                        row.title,
+                        if online { "online" } else { "offline" }
+                    );
+                    let ring = if row.selected {
+                        colors.sidebar_selected
+                    } else {
+                        colors.sidebar
+                    };
+                    div()
+                        .debug_selector(move || selector)
+                        .absolute()
+                        .right(px(-4.))
+                        .bottom(px(-4.))
+                        .size(px(12.))
+                        .rounded_full()
+                        .border_2()
+                        .border_color(ring)
+                        // A bright green that reads on the light and the dark sidebar alike.
+                        .when(online, |dot| dot.bg(gpui::rgb(0x2bac76)))
+                        .when(!online, |dot| {
+                            dot.bg(ring).child(
+                                div()
+                                    .size_full()
+                                    .rounded_full()
+                                    .border_1()
+                                    .border_color(colors.sidebar_text_muted),
+                            )
+                        })
+                }))
                 .into_any_element(),
         };
 
         let mut badges = div().flex().items_center().gap_1().flex_none();
+        if row.in_drop_in > 0 {
+            // A drop-in is going on: who is waiting there, at a glance.
+            let selector = format!("drop-in-badge-{}", row.title);
+            let count = row.in_drop_in;
+            badges = badges.child(
+                div()
+                    .debug_selector(move || selector)
+                    .px_1p5()
+                    .rounded(theme.radii.small)
+                    .bg(colors.success)
+                    .text_color(gpui::white())
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(theme.type_scale.small)
+                    .child(format!("Live {count}")),
+            );
+        }
         if let Some(text) = badge_text(row.mentions).filter(|_| !row.selected) {
             let selector = format!("mention-badge-{}", row.title);
             badges = badges.child(
@@ -944,10 +1063,11 @@ impl Render for SidebarView {
                     .child(list),
             )
             .child(
-                // The person's own row. Their picture and name open Preferences; everything else
-                // (workspace settings, invitations, user groups, custom emoji, sign out) is in the
-                // Menu at the top, so the only other thing here is Sign out.
+                // The person's own row. Their picture and name open the account menu (their
+                // username, the pages of Settings, Sign out); the workspace's things are in the
+                // Menu at the top. Sign out is here too, in plain sight.
                 div()
+                    .relative()
                     .flex_none()
                     .px_3()
                     .py_2()
@@ -961,7 +1081,7 @@ impl Render for SidebarView {
                             .id("sidebar-preferences")
                             .debug_selector(|| "sidebar-preferences".into())
                             .role(Role::Button)
-                            .aria_label("Preferences")
+                            .aria_label("Your account")
                             .track_focus(&self.prefs_focus)
                             .flex_1()
                             .min_w_0()
@@ -973,16 +1093,20 @@ impl Render for SidebarView {
                             .border_1()
                             .border_color(transparent_black())
                             .focus_visible(move |style| style.border_color(colors.focus_ring))
-                            .on_key_down(cx.listener(|_, event: &KeyDownEvent, _, cx| {
+                            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                                 if keyboard::is_activation(event) {
-                                    cx.emit(SidebarEvent::Preferences);
+                                    this.open_account_menu(window, cx);
                                     cx.stop_propagation();
                                 }
                             }))
                             .cursor_pointer()
                             .rounded(theme.radii.small)
                             .hover(move |style| style.bg(colors.sidebar_hover))
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::Preferences)))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.open_account_menu(window, cx)
+                                }),
+                            )
                             .child(
                                 crate::avatar::Avatar::new(me_seed, me_name.clone(), 28.)
                                     .text_size(theme.type_scale.body)
@@ -1056,7 +1180,11 @@ impl Render for SidebarView {
                             })
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::SignOut)))
                             .child("Sign out"),
-                    ),
+                    )
+                    .children(self.account_menu.clone().map(|menu| {
+                        gpui::deferred(div().absolute().bottom(px(48.)).left(px(8.)).child(menu))
+                            .with_priority(2)
+                    })),
             )
     }
 }

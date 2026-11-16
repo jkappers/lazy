@@ -1,4 +1,4 @@
-//! Files on pages in the core (D42, task 8.6): adding a file to the open page, and the library of
+//! Files on pages in the core (D55, task 8.6): adding a file to the open page, and the library of
 //! files on the workspace's pages.
 
 mod common;

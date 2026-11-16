@@ -442,6 +442,38 @@ pub enum Effect {
         version: lazy_domain::PageVersionId,
         request: lazy_protocol::RestorePageVersionRequest,
     },
+    /// Join a conversation's drop-in: ask the server for a token, then run the call. Everything
+    /// that happens is reported as `Input::DropInReport` with this `session`, ending with
+    /// `DropInReport::Ended`.
+    JoinDropIn {
+        session: u64,
+        conversation: ConversationId,
+        muted: bool,
+        video_on: bool,
+        devices: crate::DeviceChoices,
+    },
+    /// Leave the call of `session` (no report follows; the core already left).
+    LeaveDropIn {
+        session: u64,
+    },
+    SetDropInMuted {
+        session: u64,
+        muted: bool,
+    },
+    SetDropInVideo {
+        session: u64,
+        on: bool,
+    },
+    /// Switch the call of `session` to this device (`None`: automatic).
+    SetDropInDevice {
+        session: u64,
+        kind: crate::DeviceKind,
+        id: Option<String>,
+    },
+    /// List the cameras, microphones, and speakers. Answered with `Input::MediaDevicesListed`.
+    ListMediaDevices,
+    /// Save the devices chosen for drop-ins on this device. Nothing answers.
+    PersistDeviceChoices(crate::DeviceChoices),
     /// Ask for a message's link previews. Answered with `Input::PreviewsLoaded`.
     LoadPreviews {
         message: MessageId,
@@ -665,6 +697,12 @@ pub enum Effect {
     UpdateProfile {
         request: lazy_protocol::UpdateProfileRequest,
     },
+    /// `PUT /v1/me/password`, once (a repeat after a change that went through would be refused,
+    /// the current password being the old one). Answered by `ActionResult { kind: ChangePassword }`
+    /// carrying `ActionOutcome::Done`.
+    ChangePassword {
+        request: lazy_protocol::ChangePasswordRequest,
+    },
     /// Read the picture (checking its size against `MAX_AVATAR_UPLOAD_BYTES` before reading it
     /// all) and `PUT /v1/me/avatar`. Answered by `ActionResult { kind: SetAvatar }` carrying
     /// `ActionOutcome::Profile`.
@@ -745,6 +783,15 @@ pub enum Effect {
     },
     /// The attention count changed (the launcher badge, the window title). Platform only.
     SetBadge(u32),
+    /// Raise the system's dialog asking whether this app may show notifications. Platform only.
+    /// Ask the system what this app may do about notifications again (the person may have changed
+    /// it in the system settings). Platform only.
+    RefreshNotificationPermission,
+    RequestNotificationPermission,
+    /// Open the system settings where notifications for this app can be changed. Platform only.
+    OpenNotificationSettings,
+    /// Save what the person has been asked about notifications on this device.
+    PersistNotificationPrompts(lazy_domain::notification::PromptHistory),
     /// Ask a server (`GET /healthz`, a short timeout, no redirect to another host) which protocol
     /// it speaks. Answered by `ServerChecked`, echoing `generation`.
     CheckServer {

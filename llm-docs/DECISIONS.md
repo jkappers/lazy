@@ -436,7 +436,7 @@ No wire change (`PROTOCOL_VERSION` stays 14). Everything here was written to be 
 
 The owner's brand kit is `branding/` (Soft Signal 1.0.0, approved October 29, 2026): the identity is a sloth in a speech bubble, the palette is Forest, Paper, Sage, and Apricot, the type is DM Sans and Nunito, the mascot is Moss, and the voice is "good work, easy conversation". The directory is the source of truth and is never edited by the product's code; the product takes from it what it needs. **All of this was written under the no-local-builds rule: none of it has been compiled, run, or rendered** (`VERIFICATION.md`).
 
-**Palette.** `lazy-ui/src/theme.rs` uses the kit's light and dark tokens (`branding/styles/tokens.css`) exactly: Paper and Porcelain surfaces with Forest text in light, Deep Forest and Night Leaf with Paper text in dark; the primary fill (`accent`) is Forest in light and Sage in dark; selected rows use the kit's `selected` surface with the existing marker; `border` is the decorative Mist and `border_strong` the kit's control-border (an essential edge is never the decorative one); status uses the kit's status tokens, never brand colors; Apricot is a warm highlight only (the mention bar and the rail's unread dot). One color is derived: the dark rail is Deep Forest darkened 40% so it stays apart from the sidebar. Two roles were added, `rail_active` and `rail_active_text`, because Forest on the Deep Forest rail would be near invisible. The primary button's fill equals the text color in light, so buttons now use the kit's focus color for their ring. `text_faint` equals the muted color (the kit has no third text level). Radii are 4, 8, 12, 20, and pill (dialogs and cards 20, inputs and menus 8, status panels and rail tiles 12, buttons pill). Pairs the kit verified are asserted in a unit test; a few dark-theme pairs inside a text selection fall just under 4.5:1 by hand arithmetic and are not asserted (that is the one place to look first when the theme is first rendered).
+**Palette.** `lazy-ui/src/theme.rs` uses the kit's light and dark tokens (`branding/styles/tokens.css`) exactly: Paper and Porcelain surfaces with Forest text in light, Deep Forest and Night Leaf with Paper text in dark; the primary fill (`accent`) is Forest in light and Sage in dark; selected rows use the kit's `selected` surface with the existing marker; `border` is the decorative Mist and `border_strong` the kit's control-border (an essential edge is never the decorative one); status uses the kit's status tokens, never brand colors; Apricot is a warm highlight only (the mention bar and the rail's unread dot). One color is derived: the dark rail is Deep Forest darkened 40% so it stays apart from the sidebar. Two roles were added, `rail_active` and `rail_active_text`, because Forest on the Deep Forest rail would be near invisible. The primary button's fill equals the text color in light, so buttons now use the kit's focus color for their ring. `text_faint` equals the muted color (the kit has no third text level). Radii are 4, 6, 8, 12, 20, and pill (dialogs and cards 20, inputs and menus 8, status panels and rail tiles 12, buttons and reaction chips 6: square with slightly rounded corners, by the owner's preference over the kit's pill buttons; pill only for dots, progress bars, and status chips). Pairs the kit verified are asserted in a unit test; a few dark-theme pairs inside a text selection fall just under 4.5:1 by hand arithmetic and are not asserted (that is the one place to look first when the theme is first rendered).
 
 **Type.** DM Sans (optical size 14; regular, italic, semibold, semibold italic) is the interface face and Nunito Bold the heading face (dialog titles, empty-state headings, the sign-in screens); Lilex stays the code face and Noto Color Emoji the emoji face. The kit supplies variable fonts and the text engine on Linux cannot choose a weight or optical size from a variable font (it would draw DM Sans at its 9 point optical size and Nunito at weight 200), so static instances were made from the kit's files by `crates/lazy-ui/assets/fonts/make-static-fonts.py` (the DM Sans italics come from Google Fonts' `ofl/dmsans`, since the kit has only the upright); both families are SIL OFL 1.1 and their licenses ship in every package. IBM Plex Sans is removed. DM Sans is not Plex's width, so fixed-height rows (inbox, saved, people, the switcher) may truncate differently; none was re-measured.
 
@@ -750,15 +750,15 @@ Goal: an app is told what happens in its channels, as Slack's Events API tells a
 
 **Addendum (automation tools).** Zapier's, n8n's, and Make's catch hooks cannot answer the challenge, so `SetAppEventsRequest.skip_check` (the app's screen: "Don't check the address") saves an address without it. Deliveries are still signed, and a tool that does not check signatures accepts them anyway. The guide is in DEPLOY.md, "Zapier, n8n and Make".
 
-## D39. Huddles: an all-Rust media stack, built as a standalone library
+## D39. Drop-ins: an all-Rust media stack, built as a standalone library
 
-Decided by the owner, 2026-11-01. Huddles use our own Rust media stack, an SFU and a client
+Decided by the owner, 2026-11-01. Drop-ins use our own Rust media stack, an SFU and a client
 transport on str0m, rather than LiveKit. LiveKit was recommended as the faster route to proven
 audio quality, and Slack itself builds huddles on a bought media layer (the Amazon Chime SDK).
 The owner chose Rust because the same work will be reused: in a standalone Zoom-like client
 later, and in other projects.
 
-So the media code is a library first and Lazy's huddles second. It is a crate family (`rtc-*`,
+So the media code is a library first and Lazy's drop-ins second. It is a crate family (`rtc-*`,
 working name) with its own signaling, tokens, SFU, client, docs, and CI, and no dependency on
 any `lazy-*` crate. It lives in `media/` as its own workspace so that it can move to its own
 repository unchanged. Lazy is one host: it issues join tokens, receives the SFU's webhooks, and
@@ -767,7 +767,7 @@ draws the UI.
 Our code is Rust throughout. Opus, echo cancellation and noise suppression (WebRTC's audio
 processing), and VP8/VP9 come from C/C++ libraries through Rust bindings, behind traits that a
 pure-Rust implementation can replace later. The plan, milestones, and open questions are in
-`HUDDLES.md`. The spike (M0) records what it measures in `VERIFICATION.md`.
+`DROP_INS.md`. The spike (M0) records what it measures in `VERIFICATION.md`.
 
 
 ## D40. Rich messages and buttons (Phase 4, task 4.4)
@@ -810,7 +810,206 @@ Goal: a link a person posts shows what the page says about itself (its site, tit
 
 **Not yet:** images in previews (they would need the server to fetch and serve them, with the same rules); removing a preview from one's own message; a workspace setting to turn previews off; previews for links in apps' messages; providers' own APIs (oEmbed) beyond what their pages' tags say.
 
-## D42. Pages (Phase 8, task 8.1)
+## D42. The drop-in MVP: video calls first, as a vertical slice (Phase 5, DROP_INS.md)
+
+Goal: two or more people in a conversation can see and hear each other inside Lazy, end to end on the planned stack (str0m SFU, the `rtc-*` library in `media/`, Lazy as host), so the stack can be tried on real machines before the milestones fill it in. It takes a thin slice of M0 to M5 instead of finishing M0 first; what it leaves out is listed below and in `DROP_INS.md`, "Status".
+
+**Codecs, changed from the plan's VP8.** Video is **H.264 (Constrained Baseline) through OpenH264, compiled from source** by the `openh264` crate: it builds with only a C/C++ compiler on Linux, macOS (both architectures) and Windows, where libvpx needs a system library or its own build system on each. The cost is licensing: OpenH264's source is BSD, but H.264 is patented, and Cisco's royalty cover applies only to its own prebuilt binaries, not to a build from source. Before Lazy is distributed beyond its owner's own use, either load Cisco's binary at runtime (the crate's `libloading` mode) or move to VP8/VP9 (libvpx) or AV1; the codec sits behind `VideoEncoder`/`VideoDecoder`, so that is a contained change. **Owner's decision, 2026-11-02 (0.10.0 published with it):** H.264 through OpenH264 from source stays. The owner will sign the AVC pool's licence (Via LA); distribution is expected to stay within its royalty-free volume (historically the first 100,000 units a year) until the main H.264 patents expire (Europe 2025-01, the US around 2027-11, a few countries later, up to Brazil around 2030-11; per the community tracker on Meta-Wiki, not independently confirmed). Later, the owner wants a **pure-Rust H.264** encoder and decoder in place of OpenH264 (behind the same traits). Audio is **Opus through `unsafe-libopus`** (libopus 1.3.1 transpiled to Rust by c2rust, BSD-3-Clause): nothing to compile or link. DTLS and SRTP use str0m's **pure-Rust crypto** (`rust-crypto`, its own DTLS), so the media stack has no OpenSSL or aws-lc dependency. Cameras use `nokhwa` (V4L2, AVFoundation, Media Foundation; its Linux build needs libclang), MJPEG frames are decoded by `zune-jpeg`, and audio devices use `cpal`.
+
+**Shape.**
+- `rtc-proto`: signaling (JSON on the SFU's WebSocket, `/rtc`) and join tokens (`rtc1.<claims>.<HMAC-SHA256>`, room, identity, name, expiry). Serde and pure-Rust crypto only.
+- `rtc-sfu`: ICE-lite on one UDP port, forwarding each participant's tracks to everyone else in the room (str0m's `chat` example, signaling moved to the WebSocket), keyframe requests passed to the sender, a room cap (12 by default). Its own process and container.
+- `rtc-client`: one str0m connection to the SFU per call. Camera and microphone are read and encoded on their own threads; each remote video is decoded on its own thread into a `FrameStore` (the newest frame per tile), remote audio is decoded into a mixer that the speakers play. A camera that fails turns video off and is reported; the call goes on.
+- `rtc-video`, `rtc-audio`: frames and sources (camera, a moving test pattern), the codecs, capture, playback, mixing.
+- Nothing in `media/` depends on Lazy (`scripts/check-media-deps.sh`).
+
+**Lazy's side.** `POST /v1/conversations/{id}/drop-in` answers anyone who can read the conversation with the SFU's address and a token for the room named by the conversation's id, valid 10 minutes; `unavailable` when `LAZY_RTC_URL` and `LAZY_RTC_SECRET` are not set. **No protocol bump**: one route and its types, nothing pushed. The core holds the drop-in (which conversation, who is in it, mute, video, speaking, why one ended); the runtime runs the call and reports `DropInReport`s, numbered by join so a late report from a call already left is dropped. Frames never pass through the core: the runtime and the UI share the `FrameStore`, and the UI's drop-in stage polls it every 40 ms while a drop-in runs, making a GPUI image of each new frame and dropping the one it replaces. `LAZY_DROP_IN_TEST_MEDIA=1` sends a test pattern and no sound (machines without a camera, and tests).
+
+**Left out of the MVP, by milestone:** who is in a drop-in seen from outside it, "drop-in started" posts, ringing, and removal on losing access (M3, needs the SFU's webhooks and a protocol bump); echo cancellation, noise suppression, packet-loss concealment, device choice, reconnecting after network changes, TURN and TCP (M2); simulcast and adaptive quality beyond OpenH264's own rate control (M5); screen sharing (M4). Until echo cancellation exists, use headphones.
+
+## D43. Huddles are called drop-ins
+
+Decided by the owner, 2026-11-02. The calls in a conversation are called **drop-ins** (Slack's
+word for them is "huddles", and these docs used it until now). The button says "Drop in"; the
+panel reads "Drop-in · #channel"; code uses `DropIn`/`drop_in`; the route is
+`POST /v1/conversations/{id}/drop-in`, the client's test switch `LAZY_DROP_IN_TEST_MEDIA`, the
+desktop feature `drop-in-devices`, and the compose profile `drop-ins`. The plan is now
+`DROP_INS.md`. The rename landed before the feature was released, so nothing on the wire or on
+disk changed shape. The media library (`media/`, `rtc-*`) keeps its own names: it knows only
+rooms and calls.
+
+## D44. Notices, and drop-ins seen from outside them
+
+Asked for by the owner, 2026-11-02: say in a conversation when people join or leave it (and the
+workspace), and tell the other person in a direct conversation that someone has dropped in and
+is waiting. **No protocol bump**: every addition is an optional field or a route clients never
+call, and older clients keep working (they show a notice's words as a message from its author).
+
+**Notices are messages.** `Message.notice` (`lazy_domain::Notice`) says what happened; the author
+is whoever did it; the document says it in words, with the names as they were (`Notice::describe`),
+for older clients and notifications. Kinds: joined, joined the workspace (in the default channel,
+on registering or accepting an invitation), left, added (a list), removed, renamed, topic and
+description set or cleared, archived, reopened, and a drop-in. Unknown kinds read as
+`Unsupported` and are drawn from the document. Only the server posts them (`notices.rs`), in the
+transaction that made the change, after its events, so a notice takes the next position like a
+message and goes to the members. Bots being added or removed (webhooks, apps, connectors) post
+nothing.
+- **Quiet.** Every notice but a drop-in's is `quiet` (a column): it is not unread on the server
+  (`unread_count` skips it; the history index carries the flag, so counting stays index-only) or
+  on the client (`count_message_event`, `others_between`), never notifies, and a deleted one
+  never subtracts (a tombstone keeps its `notice` for that).
+- **Not content.** `plain_text` is empty, so search never finds one. Nobody edits one (403; the
+  client offers no Edit); the author or an admin may delete one, like a message. Reactions and
+  threads work as on any message.
+- **Drawn as a line**: a small mark in place of the avatar, the author's name, what they did with
+  today's names, the time. A message after a notice starts a new group.
+
+**Drop-ins from outside.** The call server now reports each room's participants to the host
+(`rtc_proto::webhook::RoomReport`, `POST` to `RTC_REPORT_URL`, which for Lazy is
+`/v1/rtc/report`): on every join and leave, and every 30 seconds per room with someone in it. A
+report is the room's whole state, signed with the shared secret (`rtc-signature: v1=<HMAC-SHA256
+of "rtc-report." + body>`, a prefix so it can never pass as a token) and stamped `sent_at_ms`; Lazy
+refuses one older or newer than 5 minutes (401) and ignores one older than the newest it applied
+for that conversation. The SFU sends them one at a time, in order, three attempts each; a lost one
+is corrected by the next. Lazy keeps `drop_ins` rows (one live per conversation):
+- **The first report with someone in it** starts a drop-in: the `DropIn` notice by the first person
+  in (which counts as unread and, by the usual rules, notifies: always in a direct conversation,
+  "Ada started a drop-in", worded even when message text is hidden), and `Conversation.drop_in`
+  (`LiveDropIn`: the notice, when it started, who is in it), announced with `ConversationUpdated`.
+- **Later reports** update both when the people change: the notice is replaced in place (a higher
+  revision, announced as `MessageEdited`, no "edited" mark, no new notification).
+- **An empty report** ends it: the notice says "ended after 23 min" and who was in it; the
+  conversation's `drop_in` clears. **Silence** ends it too: a live drop-in not reported for 100
+  seconds (`DropInOptions::silent_after`, checked every 30) ended with the call server.
+
+**In the client.** The sidebar marks a conversation with a drop-in going on (**Live 2**); the
+header's button reads **Join drop-in · 2** (primary); the notice shows who is in it with a **Join**
+button while it goes on, then "Ended · 23 min · 3 people".
+
+**Not yet:** ringing (an incoming-call card and a sound) and declining; removing someone from a
+call when they lose access (the SFU has no admin API); a workspace setting to hide join and leave
+notices; the "drop-in thread" that collects messages sent during one.
+
+## D45. Presence: who is online
+
+Asked for by the owner, 2026-11-02: the direct conversations in the sidebar show whether the other
+person is online. **No protocol bump**: two new realtime frames that older clients cannot read and
+skip (their reader logs and ignores a frame it cannot parse), and nothing else changes.
+
+**What online means.** Connected to this server's realtime socket and subscribed to the workspace,
+on any device. There is no "away" (idle) state yet, and presence ignores a person's status and do
+not disturb.
+
+**Server** (`presence.rs`). In memory only: nothing is stored or put in the event log, so presence
+has no position and is never replayed, and a server restart starts everyone offline until their
+clients reconnect (seconds). This relies on the server running as one process (`DEPLOY.md`). Each
+workspace subscription holds a guard. Someone's first subscription announces them online at once;
+when their last one ends they are announced offline only after a grace period (15 seconds,
+`IntegrationOptions::presence_grace` in tests), so a reconnect or a replaced connection never
+flickers. Anyone in the workspace sees anyone's presence, as with Slack.
+
+**Frames.** After `caught_up`, the server sends `presence { workspace_id, online }`, the full list,
+which replaces what the client knew; then `presence_changed { workspace_id, user_id, online }` as
+people come and go. A subscriber that falls behind on changes gets the full list again.
+
+**Client.** The core keeps the list per workspace while that connection is live and forgets it when
+the connection drops (`is_online` is then `None`: unknown, not offline). The sidebar marks a
+direct conversation with a person (not an app) with a green dot on the avatar when they are online,
+a hollow ring when they are not, and nothing while it isn't known (disconnected, or an older
+server).
+
+**Not yet:** away after inactivity; presence in the people directory, profiles, the conversation
+header, or member lists; `@here` (reserved until presence existed, D14); phone clients' background presence.
+
+## D46. Notification permission on macOS
+
+Goal: an installed Lazy shows notifications under its own name and icon, asks the person once through the system's own dialog, and asks again only when it matters. Before this, macOS had no notifier at all (D20 left it to "a small interface"), and an `osascript` stand-in was rejected: it shows toasts as Script Editor.
+
+**Native only.** macOS uses `UNUserNotificationCenter` (`lazy-desktop/src/macos.rs`). It works only from an installed, signed `Lazy.app`; from a bare binary (`cargo run`) the framework raises an Objective-C exception that cannot be caught, so the notifier checks first (the executable is in `*.app/Contents/MacOS/` and the bundle has an identifier) and otherwise does nothing, with one log line. `scripts/run-client-bundled.sh` builds a throwaway bundle (own bundle id per profile, ad-hoc signed with the bundle id as the signing identifier) to test it.
+
+**The platform reports, the core decides.** The desktop reports `NotificationPermission` (`NotDetermined`, `Denied`, `Authorized`, `Unavailable`) at startup, whenever the window becomes active (the person may have changed it in System Settings), and after the system dialog is answered. Where nothing is reported (Linux), notifications work as before. The core keeps it, and `Effect::Notify` is not emitted while the state is `NotDetermined` or `Denied`.
+
+**When to ask** (`lazy_domain::notification::should_prompt`, pure and tested with an injected clock):
+- **First:** once the person is signed in with their settings known and "Show desktop notifications" on, a banner says what notifications are for, with **Turn on** and **Not now**. **Turn on** is what raises the system dialog; nothing raises it by itself.
+- **Again:** only when a message that would have notified them arrives while the permission is missing, at least 7 days after the last offer, and at most 3 offers in all. After a refusal the system never shows its dialog again, so the offer becomes **Open System Settings**.
+- **Always available:** Preferences shows a line and a button whenever the state is `NotDetermined` or `Denied`, whatever the history.
+- The history (count, time) is local to the device (`notification-prompts.json`, versioned, kept at sign-out, a file this build cannot read means "never asked").
+
+**Not yet:** Windows (no implementation; it logs a warning); provisional (quiet) authorization; notification actions (reply, mark read); a "Test notification" button; the dock badge for macOS 11 and 12 uses the dock tile, not the newer badge count.
+
+## D47. The web client
+
+Goal: someone who cannot install the app (a locked-down work computer, a borrowed one) uses Lazy in a browser with their normal account, for everything ordinary: reading and writing in channels and direct conversations, threads, reactions, files, search. Drop-ins, administration, integrations, and profile pictures stay in the app.
+
+**The same client, in the browser.** `crates/lazy-web` is Rust compiled to WebAssembly. It runs `lazy-client-core`, the state machine the desktop client runs (the reason that crate stays free of a UI, Tokio, and HTTP), so sending, the journal of unsent messages, reconciling an unknown outcome, read state, unread counts, mentions, and Markdown are the desktop's own code, not a copy in JavaScript. Around it:
+- `runtime.rs` carries out the core's effects with the browser's `fetch`, a WebSocket per workspace (`realtime.rs`, the desktop's reconnect rules), and `localStorage` (`store.rs`: the journal, drafts, and preferences, each in a versioned envelope, all deleted at sign-out). It makes the same requests with the same retry rules as `lazy-client-runtime`, because the core depends on them.
+- `view/` draws the screens as HTML text from the core's state; everything from a person or the server is escaped. These are pure functions, tested natively with `cargo test -p lazy-web`.
+- `app.rs` puts them on the page: regions are replaced only when their markup changes, lists by row key, and the fields a person types in are never redrawn.
+- The page is a static `index.html`, a stylesheet with the desktop theme's colours (light and dark by the system), a loader, and the module `wasm-bindgen` makes (`scripts/build-web.sh`: about 3 MB, 0.9 MB compressed). Icons are inline SVG, not symbols from fonts, which depend on what the system has.
+
+**Served by the server.** `lazy-server` serves the built directory (`LAZY_WEB_DIR`; the Docker image builds it and sets it) under `/web/`, with `/` and `/web` sent there. The files carry a content security policy that allows only the server's own scripts (and WebAssembly), styles, images, and connections, and no framing. Without the directory the server serves no page and nothing else changes. The server's attachments, avatars, and emoji were already served with `sandbox` and `nosniff`, which matters now that a page of the app shares their origin.
+
+**Sessions in a cookie.** A browser cannot put a token in a WebSocket's or an image's request, so the web client signs in at `POST /v1/web/login` (and registers at `/v1/web/register`), which sets the ordinary session token in a cookie: `HttpOnly` (no script can read it), `SameSite=Strict`, `Path=/`, `Secure` behind HTTPS (by `X-Forwarded-Proto`), for the session's 30 days. The body carries the user and never the token. `POST /v1/web/logout` revokes the session and clears the cookie. Every authenticated route accepts the cookie when there is no `Authorization` header, with checks against requests forged by other sites (`web.rs`):
+- a request that changes something must carry `x-lazy-web: 1`, which a page on another site cannot add without a CORS preflight the server never approves;
+- a request that says where it comes from (`Origin`) must come from the server's own host (`Host` or `X-Forwarded-Host`);
+- a WebSocket upgrade must carry an `Origin`, and it must be the server's;
+- sign-in and registration need the header too, so another site cannot sign a browser into an account of its choosing.
+Bearer tokens (the desktop client, bots) are untouched. The protocol stays at 14: the routes and `WebSessionResponse` are additions.
+
+**Expired sessions.** The page cannot read its cookie, so `localStorage` records only that there is a session to try; the bootstrap's answer decides. A browser's WebSocket does not show why a handshake failed, so a connection that never opened is followed by a request that needs a session (`GET /v1/operations/{random}`); `401` means the session ended.
+
+**What the web client does not do.** Drop-ins (a live drop-in is shown, with "join from the Lazy app"); workspace administration, invitations, integrations, apps, webhooks, custom emoji management, and user groups; profile pictures and display names (shown, not changed); creating workspaces; the thread inbox and saved messages; notification settings beyond the browser's permission. Files are read into memory when attached, so a page reloaded before a message is sent loses its files (the core reports them missing); message text survives in the journal. There is no offline cache: the messages are loaded from the server each time.
+
+**Notifications** use the browser's `Notification` API, with the core's offer (D46): the banner's **Turn on** asks the browser, inside the click as browsers require. They show while the page is open; there is no push when it is closed.
+
+## D48. The account menu, and changing a password
+
+Goal: a person can find what they sign in with, and change their password, without hunting. Before this the username was shown nowhere in the app (the web client, D47, asks for it at sign-in), there was no way to change a password at all, and clicking one's own name dropped into one long Preferences dialog.
+
+**The account menu.** Clicking one's name at the bottom of the sidebar (in the app and on the web) opens a menu: the name and `@username` at the top, then the pages of Settings, then Sign out. The Sign out button beside the name stays.
+
+**Settings, a page at a time.** The Preferences dialog became Settings, with its pages in a list on the left: Profile (name, picture, and the username with what it is for), Notifications, Status, Appearance, and Password & security. The account menu opens it on the page chosen, and Preferences… (Ctrl+,) on Notifications as before. In the list only the open page is a Tab stop; Up and Down move between pages, so Tab goes from the list straight to the page's controls. The web client's account dialog has Profile (the display name, and the username) and Password & security.
+
+**Changing a password.** `PUT /v1/me/password` (`ChangePasswordRequest`: the current password and the new one; `204`). The server checks the current password (`invalid_credentials` if wrong), applies the registration length rules to the new one (`invalid_request`), stores its hash, and revokes every other session of the person in the same transaction, so a password changed because it leaked ends what the leak opened; the session that asked stays. Realtime connections of revoked sessions end on their next check. The core's `Input::ChangePassword` checks before sending (the current password is given, the new one follows the rules, the confirmation matches, the new one differs), sends once (a repeat after a change that went through would be refused, its current password being the old one), words a wrong current password plainly, and leaves a notice on success. Its `Debug` shows nothing of the passwords. The protocol stays at 14: the route and the request are additions.
+
+**Sign-in is forgiving about the name.** The core trims spaces and a leading `@` from the username before sign-in (case was already ignored), since people write it as it appears in a mention.
+
+## D49. Phone clients: the web client in a native shell
+
+Goal: iOS and Android clients that advance with the web client, so a feature added there reaches phones without being built again. This changes the requirement in `PLAN.md` that phones be native GPUI clients; the owner decided it on 2026-11-03.
+
+**The decision.** A thin native shell per platform, whose web view loads `https://<server>/web/`. Screens and application logic stay in `lazy-web`, which already runs `lazy-client-core`, so a deploy of the web client reaches phones with no store release. The shell holds only what a page cannot do: the server address, the no-connection screen, the file chooser, downloads, the back button, and later push registration, sharing, and deep links.
+
+**Why not the others.**
+- *GPUI.* The pinned revision has `gpui_ios` but no Android backend, so Android would be a backend to build and keep up.
+- *SwiftUI and Compose on the core.* The best-feeling option and the fallback if a shell proves not good enough, but every screen is built twice more, which is what this decision exists to avoid. The push work and the core carry over.
+- *React Native.* Suits a TypeScript codebase. Lazy's shared code is Rust, so it needs the same bridge as native, without native's advantage.
+
+**Evidence so far.** The owner used the web client in their phone's browser on 2026-11-03 and it worked well (before the changes below). That says a phone browser is good enough, not yet that a shell is.
+
+**Phone behavior in the web client (done).** All in `lazy-web`. Desktop browsers behave as before: the touch rules apply only under `hover: none`, and the safe-area values are zero there. The one visible change is that reaction chips now use the buttons' square corners everywhere on the web.
+- *The keyboard.* A phone's keyboard covers the page without resizing it, so `--viewport-height` follows the visual viewport. A list at its newest message stays there, and two-finger zoom does not shrink the page.
+- *Safe areas.* `viewport-fit=cover`, with `env(safe-area-inset-*)` on the header, sidebar, composer, and thread.
+- *Message actions.* Nothing hovers on a touchscreen, so a tap on a message shows its actions, under the text so they cover nothing; a tap on it again or elsewhere puts them away.
+- *Sizes.* Controls are at least 40px tall (reactions 32px), and fields are 16px because iOS zooms the page into anything smaller.
+
+**The rule that keeps it true.** Phone behavior goes in `lazy-web`, never in a shell. `crates/lazy-web/tests/browser/phone.mjs`, run by `scripts/test-web.sh`, checks the client at phone size. The shell's native abilities change only with a store release, so the page must check what its shell supports before using one.
+
+**The shells (`mobile/`, MVP).** Hand-written, not a framework: one Kotlin activity on Android (minimum Android 11) and one Swift view controller on iOS (minimum iOS 16.4), since they do so little that a framework would add more than it saves. The iOS project is generated by XcodeGen. App ids are `io.github.last_refuge.lazy` on Android, which allows no hyphen, and `io.github.last-refuge.lazy` on iOS, as on macOS; they are fixed once published.
+- *How they talk to the page.* There is no native bridge, so a page gets no native calls. The shell says so with `LazyShell/1` in the user agent (the version lets a page check what a shell can do), a page asks for a native screen by going to `lazy-shell://change-server`, and Android's back button runs `window.lazyBack()`, which closes the topmost thing open and answers whether there was one.
+- *What the page does differently in a shell.* A picture opens over the page instead of replacing it, the account menu and sign-in offer Change server, and drop-ins say to use a computer.
+- *Links.* Pages of the app stay in the web view, the server's other addresses are downloads, and other sites open in the person's browser. A certificate that fails is never let through. Release builds accept only HTTPS.
+- *A dying page.* The page's process restarts once; if it dies again within a minute the app shows the no-connection screen, because reloading would only repeat it forever.
+- *Testing.* A web view did not run on an emulator without hardware acceleration: its process traps even on a plain page, on both Android 14 and 15, for a reason not found (VERIFICATION.md). So the tests need a plugged-in phone or an accelerated emulator (`scripts/android.sh test`), a Mac (`scripts/ios.sh test`), or GitHub's runners (`gh workflow run mobile`).
+
+**Still open.**
+- *The push relay.* A push worker has to be built (`notification::decide` already says who is notified). Apple and Google credentials belong to whoever publishes the app, and a server someone else runs cannot safely hold them, so servers send through a relay the publisher runs. The push should carry no message content, or only encrypted content, with the phone fetching the message.
+- *Several servers.* The page talks only to the server it was loaded from, so each server needs its own web view.
+- *App Store review.* Apple may reject an app that is mostly a website. Native push and sharing help, but approval is not assured; check the current rules before investing in the iOS shell.
+- *Storage.* The journal of unsent messages is in `localStorage`; test whether the system can clear it in a web view, and suspend and resume.
+- *Drop-ins.* The web client has none, and "join from the Lazy app" means nothing on a phone. They would be a native screen on the all-Rust media crates (D39), and are later work.
+
+## D55. Pages (Phase 8, task 8.1)
 
 Goal: long-form markdown documents that live in a channel, ported from the pages of Corpus (without its boards).
 
@@ -840,7 +1039,7 @@ Goal: long-form markdown documents that live in a channel, ported from the pages
 
 **Files (task 8.6).** A page's file is an attachment with a page instead of a message (`attachments.page_id`, never both): the bytes, the type decided from the first bytes, the picture decoding and thumbnails, the size limit and the download are the existing attachment code, so a page file is as safe to serve as a message's (sandboxed, `nosniff`, a download for anything but a picture). It is not waiting to be sent, so the limit on what a person may have waiting and the sweep that removes unsent files do not count it, and a message cannot claim one. Adding or removing a file takes what editing the page takes (an admin or owner who can read the page may also remove one); reading takes what reading the channel takes. The file's channel follows its page when it moves, so who can read it changes with it. Removing a page for good, by hand or after 30 days in the trash, marks its files deleted and the cleanup removes the bytes; removing a file marks it deleted the same way. The library lists the files on pages outside the trash in channels the caller can read, newest first, at most 50, filtered by part of the name and by kind (picture or not). The same id with other bytes, another person, or another page (or as a message's file) is a `conflict`.
 
-**Audit log (task 8.8).** `page_audit` (migration 0031) records created, updated, moved, trashed, restored, purged, version restored, file added and file removed, with the actor and the page's title at the time. It has no foreign key to `pages`, so a purged page stays named. Edits by one person to one page that follow each other within ten minutes are one entry (the latest title and time); a save that changes nothing records nothing. Written in the change's transaction, except files, which are noted right after (a failed note is logged, the change stands). Read by admins and owners only (`GET /v1/workspaces/{id}/page-audit`, newest first, a cursor, an optional page filter). Entries are pruned after 365 days by the pruner; the period is a constant, not a setting.
+**Audit log (task 8.8).** `page_audit` (migration 0034) records created, updated, moved, trashed, restored, purged, version restored, file added and file removed, with the actor and the page's title at the time. It has no foreign key to `pages`, so a purged page stays named. Edits by one person to one page that follow each other within ten minutes are one entry (the latest title and time); a save that changes nothing records nothing. Written in the change's transaction, except files, which are noted right after (a failed note is logged, the change stands). Read by admins and owners only (`GET /v1/workspaces/{id}/page-audit`, newest first, a cursor, an optional page filter). Entries are pruned after 365 days by the pruner; the period is a constant, not a setting.
 
 **Apps and MCP (task 8.8).** Apps (D35) gain two scopes, `pages:read` and `pages:write`. The bot acts as a member of its channels, so page rules are the channel's rules. The API for them is an MCP endpoint, `POST /v1/bot/mcp`, with the bot token: the Streamable HTTP transport as the specification defines it (revisions 2026-07-28, 2025-11-25 and 2025-06-18, read from modelcontextprotocol.io on 2026-11-02), stateless, one JSON object per request, `202` for notifications, `405` for `GET` and `DELETE`. The newest revision needs `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name` to match the body (`-32020`) and refuses an unknown version with `-32022` listing the supported ones; the older ones are answered by `initialize`, which keeps nothing. Twelve tools: `list_channels` (`channels:read`); `search`, `list_pages`, `fetch`, `list_versions`, `list_notes` (`pages:read`); `create_page`, `update_page` (base revision, replace or append), `trash_page`, `restore_version`, `add_note`, `complete_note` (`pages:write`). A tool is listed only if the token may call it; a tool's failure is a result with `isError` (the code and message), and an unknown tool is `-32602`. There are no plain REST page routes for bots. Not built: attachments, moving, and the audit log over MCP, resources and prompts, and an OAuth flow for MCP clients (a bot token is used as a bearer token).
 

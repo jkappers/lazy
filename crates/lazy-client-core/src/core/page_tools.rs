@@ -1,4 +1,4 @@
-//! The trash, moving, and searching of pages (D42, task 8.7).
+//! The trash, moving, and searching of pages (D55, task 8.7).
 //!
 //! A channel's trash is asked for on its own. Restoring and removing for good set a state or remove
 //! something, so they are safe to send again; a move is a save (it names the revision the page is

@@ -1,4 +1,4 @@
-//! Notes on pages in the core (D42, task 8.5): the page's list, adding, changing, finishing,
+//! Notes on pages in the core (D55, task 8.5): the page's list, adding, changing, finishing,
 //! answering and removing, requests sent again after an unknown outcome, and the inbox with its
 //! count.
 

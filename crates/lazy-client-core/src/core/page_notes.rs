@@ -1,4 +1,4 @@
-//! Notes on the open page, and the inbox of notes assigned to the person (D42, task 8.5).
+//! Notes on the open page, and the inbox of notes assigned to the person (D55, task 8.5).
 //!
 //! The list of a page's notes is asked for when the page opens. Every change is a tracked request
 //! that is sent again, unchanged, after an unknown outcome (a create names the id it makes, and
@@ -67,7 +67,7 @@ impl ClientCore {
     }
 
     /// Asks for the open note count again every few minutes, so a note someone else assigned
-    /// shows on the badge without the person doing anything. Nothing is pushed for notes (D42), so
+    /// shows on the badge without the person doing anything. Nothing is pushed for notes (D55), so
     /// this is how they are noticed.
     pub(super) fn refresh_counts_on_clock(
         &mut self,

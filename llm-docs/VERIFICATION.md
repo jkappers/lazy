@@ -325,7 +325,7 @@ While trying to see the running app, I took one screenshot of a screen region co
 - Docker, beyond what the `server` workflow run measured above (the image build, the compose stack, the smoke test, and the restart check have all passed): pushing to `ghcr.io`, the Coolify compose file on a live Coolify (only its `config` check ran), an arm64 image, and a deployment on anyone's own machine. No machine here can run Docker without sudo, and the owner's user is not in the `docker` group.
 - The `release` workflow and everything it builds: the macOS universal build (with `runtime-shaders`), the `.dmg`, ad-hoc signing and the unwritten-secret signing/notarization path, the Windows build (the `winresource` build script, `windows_subsystem`, the GPUI Windows shader step), the Inno Setup installer and zip, and the `ubuntu-22.04` build and the `.deb` install check in the workflow. The client had never been compiled for macOS or Windows before; platform problems in the code are expected from the first run.
 - The in-app server selection in the client core and runtime: written after the compile-and-test habit stopped; it is not compiled, tested, or simulated, and the sign-in screen's Server row that depends on it was tested only against the recording sink.
-- Desktop notifications on macOS and Windows do not exist (stub), so nothing was checked there.
+- Desktop notifications on macOS (D46, `lazy-desktop/src/macos.rs`). **Measured**: the offer rules (table and property tests), the core's handling (7 tests), the effects reaching the platform (`DesktopSink` with a fake), the banner and the Preferences row (3 UI tests), the previous-shape and damaged prompt files, the bundle-path check. **Observed** (2026-11-02, by the owner, with `scripts/run-client-bundled.sh` on one Mac, an ad-hoc signed bundle): the feature works end to end; the owner did not itemize which steps (system dialog, toast name and icon, replace by conversation, click to open, dock badge, the denied flow and the System Settings link) were checked one by one. **Unverified**: Developer ID signed and notarized builds, the 7-day re-offer in real time (covered by tests with a fake clock), macOS versions other than this one (the Settings link is the Ventura identifier). Windows has no implementation (logs a warning), so nothing was checked there.
 
 ## The Soft Signal brand (D26)
 
@@ -473,7 +473,231 @@ Built and checked on the Coolify host with a user-local Rust 1.99.0 toolchain an
   - IPv6-only sites;
   - the buttons and cards on a real display, by keyboard (the buttons are not tab stops), or with a screen reader.
 
-## Pages, server side (D42, 2026-11-02)
+## The drop-in MVP: video calls (D42, 2026-11-01)
+
+- *Measured:*
+  - The media library (`media/`, its own workspace): every test passes, `cargo fmt` and clippy are clean, and `scripts/check-media-deps.sh` finds no `lazy-*` dependency.
+    - Unit tests: join tokens (signed, expired, forged, altered, malformed, short secrets); signaling round trips; frames (scaling, mirroring, the store); the test pattern's rate; the resampler; the mixer (buffering, summing, clipping, dropping old audio); Opus and H.264 round trips (colors survive within 24 levels; a requested keyframe arrives).
+    - `rtc-client/tests/room.rs`: a real SFU and two clients in one process over loopback UDP. Each sees the other's video in the other's color, and hears the other's tone (decoded loudly enough to count as speaking). Muting and video off reach the other side (the picture goes), video back on returns it, and leaving ends cleanly and empties the tiles. A forged token is refused, a fourth person is refused from a room of three, and another room is separate. It passed 5 runs in a row after two fixes: the tone source stopped at once (a closure kept only part of its handle), and a decoded frame could reappear after video went off.
+  - Lazy:
+    - `lazy-server/tests/drop_ins.rs`: a reader gets a token for the conversation's room that names them and expires within 11 minutes; a non-member of a private channel gets `not_found`; without a call server the answer is `unavailable`; bad settings are refused, and the secret is not in `Debug`.
+    - `lazy-client-core/tests/drop_ins.rs`: one drop-in at a time, joining another leaves the first, late reports from a left call are ignored, a camera failure turns video off, and a failure is shown until dismissed. Signing out leaves.
+    - `lazy-e2e` `two_gui_clients_see_each_other_in_a_drop_in`: the real views, runtimes, server, and an in-process SFU, with test-pattern video. Both reach Live with each other listed, each has the other's frames and its own, Bob's video off reaches Alice, and Bob leaving leaves Alice alone. About 11 seconds, including registering.
+    - The full suite (`scripts/test.sh`) passed 2,820 tests with 0 failures (7 ignored); `cargo fmt` and `check-core-deps.sh` pass, and clippy shows only the warning already in `lazy-client-runtime/tests/updates.rs`.
+    - Renamed from "huddles" to "drop-ins" (D43, 2026-11-02), then rechecked: `cargo fmt --check` and clippy as above; the full suite again passed 2,820 with 0 failures (7 ignored) at `--test-threads=4`. Two earlier runs at full parallelism had server tests fail with `408 Request Timeout` on registration and `PoolTimedOut` while the machine was busy with other work (password hashing is CPU-bound); those files passed alone and in the slower run, so this was load, not the rename. The e2e drop-in screenshot shows "Drop-in · #general" and the "Leave drop-in" button.
+    - **Failed on the first real camera** (0.10.0, Linux, 2026-11-02): pressing Start video said "Camera: The camera could not be opened: Could not get device property CameraFormat: Failed to Fufill". nokhwa's `Closest` request picks the nearest size but then looks up frame rates for the exact size asked for (640x480 in YUYV), so a camera without that exact mode cannot open. Fixed in `rtc-video`: the camera opens in its first decodable format, then Lazy picks from the camera's own list (at least 15 fps, the size nearest 640x480 with larger preferred, uncompressed before MJPEG); unit tests cover HD-only, exact-match, and slow-mode lists. **Unverified on a real camera** until the owner retries with the fix.
+    - **Still failed in 0.10.1, same message.** The owner's laptop lists an Intel IPU6 raw sensor feed first (`v4l2-ctl`: Bayer formats, sizes stepwise 2x2 to 8160x8190, no frame intervals, so nokhwa finds no modes and fails inside `Camera::new`), and Lazy only tried the first camera; the Logitech Brio plugged in beside it was never tried. Fixed: every camera is tried in turn, raw sensor feeds (names with "ISYS" or " IPU") last, and the error names the first failure if none opens. Unit test for telling raw feeds from webcams. **Unverified on hardware.** The IPU6 camera itself needs libcamera or PipeWire, which Lazy does not use (a later task).
+    - **Device choice (2026-11-02).** A Devices menu in the drop-in stage (tabs for camera, microphone, speakers; "Automatic" plus each listed device, the one in use marked), choices saved per computer in `drop-in-devices.json` and applied to the running call. Checked: `rtc-client` `switching_camera_and_microphone_mid_call_reaches_the_other_side` (a real SFU, the other side sees the new picture and hears the microphone go quiet and come back); `lazy-client-core` `device_choices_are_saved_passed_to_the_call_and_switch_it`; the runtime file's tests (round trip, damaged and foreign files, a bad value costs only itself); `lazy-ui` `the_devices_menu_lists_the_devices_and_switches_the_call` (clicks on the real view); and the `lazy-e2e` GUI test, where Alice picks the second test camera and Bob's window shows her picture change. On this machine (no sound server, no camera) the lists are empty apart from ALSA's null device, which is hidden. The full suite passed 2,825 with 0 failures (7 ignored) at `--test-threads=4`, and the media workspace's tests, fmt and clippy pass. **Unverified:** real cameras, microphones and speakers on any system; PulseAudio device names on a PipeWire desktop; whether macOS lists cameras before camera permission is granted; Windows.
+    - Two UI tests failed on the first full run because of the new header button: the keyboard walk (one more stop) and the narrowest window (Details pushed off the edge). Favorite now shows only its star in the compact layout.
+  - The server builds from exactly what its image copies (`media/Cargo.toml` and `rtc-proto` added to the Dockerfile and `.dockerignore`), and `rtc-sfu` builds from `media/` alone. Docker itself could not be run here (no permission on the socket). The release `rtc-sfu` binary (12 MB) starts with an empty `RTC_PUBLIC_IP`, answers `/healthz`, and refuses a short secret.
+- *Observed:* the end-to-end test's headless screenshot (`.dev/drop-in-shots/gui-alice-drop-in.png`) shows the stage above the conversation: "Drop-in in #general · 2 people", Mute, Stop video, Leave, and two tiles with the test pattern and the names; the header has "Leave drop-in".
+- *Not checked by anyone:*
+  - a real camera, microphone, or speakers on any system (this machine has none);
+  - echo with laptop speakers (there is no echo cancellation: use headphones);
+  - the macOS and Windows builds of the camera and audio code (nokhwa, cpal, OpenH264 cross-built for Intel macOS), and the camera and microphone permission prompts;
+  - two machines on different networks, NAT, or the SFU on Coolify with a published UDP port;
+  - latency, CPU, and bandwidth;
+  - more than three people;
+  - the drop-in stage with a keyboard or screen reader beyond its labels.
+
+## Notices and drop-ins seen from outside (D44, 2026-11-02)
+
+- *Measured (tests):*
+  - `rtc-proto` webhook: a signed report verifies while fresh; forged, altered, malformed, stale, or future reports, short secrets, and a token-style signature over the same bytes are refused.
+  - `rtc-client/tests/room.rs` `the_host_is_told_who_is_in_a_room`: a real SFU posts signed reports to a stand-in host as Ada joins, Bo joins, Bo leaves, and Ada leaves (the last one empty), in order.
+  - `lazy-server/tests/notices.rs`:
+    - Joining the workspace, joining, leaving, adding, removing, renaming, setting and clearing the topic, and archiving are each posted as a notice by whoever did it, with the expected words.
+    - Notices are not unread, cannot be edited (403), and are not found by search.
+    - A drop-in reported in a direct conversation posts "started a drop-in", which is unread for the other person and sets the conversation's `drop_in`. Heartbeats and older reports change nothing. A second person joining updates the notice in place, with no "edited" mark. An empty report ends it ("started a drop-in, which ended after…"). The other person receives created, live, live, edited, none, edited, in that order. A later report starts a new drop-in.
+    - Forged and hour-old reports get 401. A room that isn't a conversation, or people who aren't users, change nothing. Without a call server the route refuses.
+    - A drop-in that nobody reports on any more is ended by `end_silent`.
+  - The existing server tests were updated for the new notices in #general: positions, event lists, and history counts. That review found a real bug: search with only filters (`from:`, `in:`, dates) returned notices; it now skips them. The log audit caught two error texts in log lines; they now log a fixed code or `.describe()`.
+  - `lazy-client-core` `only_a_drop_in_notice_counts_and_notifies`:
+    - A join notice neither notifies nor counts as unread, even with channels set to all messages.
+    - A drop-in notice in a direct conversation notifies as "ZOE started a drop-in", even with message text hidden, and counts as unread.
+    - A notice cannot be edited.
+  - `lazy-ui` `notices_are_lines_and_a_live_drop_in_can_be_joined`:
+    - Notices are drawn as lines, and the drop-in notice shows its card.
+    - The sidebar shows the Live badge, and the header shows its button.
+    - Join on the notice joins the call.
+    - Once the conversation's drop-in clears, the badge goes.
+  - `lazy-e2e` `two_gui_clients_see_each_other_in_a_drop_in`, now with the SFU reporting to the real server:
+    - Both clients see #general's drop-in with two people and its notice.
+    - After Bob leaves he sees Alice still waiting, from outside the call.
+    - After Alice leaves, the drop-in clears and the notice says it ended.
+  - Other end-to-end tests that read the whole timeline now skip notices.
+  - The full suite (`scripts/test.sh`, `--test-threads=4`) passed 2,834 with 0 failures (7 ignored). The media workspace's tests pass. `cargo fmt --check`, `check-core-deps.sh` and `check-media-deps.sh` pass. Clippy shows only the warning already in `lazy-client-runtime/tests/updates.rs`.
+- *Observed:* the end-to-end screenshot of Bob while Alice waits shows:
+  - **Live 1** on #general in the sidebar;
+  - **Join drop-in · 1** in the header;
+  - the two quiet "joined the workspace" lines;
+  - the "New messages" divider;
+  - "Alice Nguyen started a drop-in", with a card reading "Alice Nguyen is in it" and a **Join** button.
+- *Not checked by anyone:*
+  - a real desktop notification for a drop-in on Linux, macOS, or Windows;
+  - the deployed call server reaching Lazy over HTTPS (`RTC_REPORT_URL` on Coolify; the image now installs CA certificates);
+  - how notices read with a screen reader;
+  - an older client (0.10.2) against this server: by design it shows each notice's words as a message from its author, and a drop-in notice as "(edited)" after it changes.
+
+## Presence (D45, 2026-11-02)
+
+- *Measured (tests):*
+  - `presence.rs` unit tests, on a paused clock:
+    - a person is online at once;
+    - a second device changes nothing;
+    - offline comes only after the grace period;
+    - reconnecting within the grace period announces nothing;
+    - workspaces are separate.
+  - `lazy-server/tests/presence.rs`, over real sockets:
+    - after `caught_up` a subscriber gets the list, itself included;
+    - another person connecting is announced online, and dropping is announced offline after the grace period;
+    - a drop and reconnect within the grace period announces nothing (proved by a later marker arriving first).
+  - Existing realtime tests are unaffected: the test socket skips presence frames unless asked.
+  - `lazy-client-core/tests/presence.rs`: the list and changes set `is_online`; a dropped connection makes it unknown; a change without a list is ignored.
+  - `lazy-ui` `direct_conversations_show_whether_the_other_person_is_online`: no mark while unknown, a green dot when online, a ring when offline.
+  - `lazy-e2e` `two_clients_exchange_messages`: two real clients each see the other online.
+  - The full suite (`scripts/test.sh`, `--test-threads=4`) passed 2,841 with 0 failures (7 ignored). `cargo fmt --check` passes, and clippy shows only the warning already in `lazy-client-runtime/tests/updates.rs`.
+- *Observed:* the offscreen screens (`03`/`04-chat-*-wide`) show a green dot on Bob Okafor's avatar in Direct messages and none on the group. The first, smaller, darker dot was hard to see, so it is now 12 px and a brighter green.
+- *Not checked by anyone:*
+  - two people on the deployed server;
+  - many simultaneous connections;
+  - how the dot reads to a screen reader (the row's label does not say online yet).
+
+## Emoji on Windows
+
+- *Observed (2026-11-02, by the owner, 0.12.0 on Windows):* the bell, the paperclip and emoji buttons, and every emoji in the picker drew as nothing.
+- *Cause, from the pinned GPUI source:* the bundled Noto Color Emoji's glyphs are PNG bitmaps (CBDT). GPUI's DirectWrite renderer (`gpui_windows/src/direct_write.rs`) counts them as color glyphs but rasterizes only COLR layers, so each one drew blank.
+- *Change:* the bundled emoji font is now registered on Linux only (`fonts::BUNDLED_EMOJI`), and Windows draws emoji with its own Segoe UI Emoji, a COLR font, by name (`emoji_font::face`).
+- *Measured:* on Linux only: `lazy-ui` emoji unit and shaping tests pass and clippy is clean. Linux behaviour is unchanged.
+- *Not checked:*
+  - the Windows build itself (it compiles only in the `release` workflow);
+  - how emoji look on a real Windows machine;
+  - emoji newer than the installed Segoe UI Emoji, which may draw as an empty box;
+  - flags, which Segoe UI Emoji draws as two letters.
+
+## The web client (D47)
+
+- *Measured (2026-11-03, on this Linux machine):*
+  - `lazy-server/tests/web.rs` (7 tests, real server and test Postgres):
+    - signing in on the web sets an `HttpOnly`, `SameSite=Strict`, 30-day cookie with no token in the body;
+    - the cookie authenticates reads, while a change needs the `x-lazy-web` header and is refused from another origin;
+    - web sign-in is refused without the header or from another origin, and a wrong password gets the ordinary error and no cookie;
+    - the cookie is `Secure` behind `X-Forwarded-Proto: https`;
+    - signing out revokes the session and clears the cookie;
+    - the realtime socket takes the cookie only with this server's `Origin`, and then subscribes and catches up;
+    - `/web/` is served with the content security policy, `nosniff`, and `no-cache`, `/` and `/web` redirect there, a path outside the directory is 404, and without a directory nothing is served.
+  - `lazy-server` `web.rs` unit tests (5): cookie parsing, origin matching (ports, case, look-alike hosts, `X-Forwarded-Host`), the checks per method, the WebSocket's origin, `Secure`.
+  - `lazy-web` unit tests, natively (20):
+    - escaping, including attributes;
+    - documents to HTML, with links only for `http`, `https`, and `mailto`;
+    - rows grouped by author and divided by day, with edit and delete offered only on one's own messages;
+    - the sidebar, the header, the sign-in form (registration offered unless the server is closed), and a failed sign-in;
+    - search snippets with marked matches;
+    - the emoji picker, and the word at the caret for suggestions (UTF-16 positions);
+    - stored envelopes (newer and damaged told apart) and a journal entry through one;
+    - request failures classified as rejected or unknown, query strings, and times and days.
+  - The browser test (`scripts/test-web.sh`, `crates/lazy-web/tests/browser/flow.mjs`): two people in Playwright's Chromium 156 (new headless mode) against a real server built from this tree, on a fresh database in the test Postgres. All 19 steps passed, with no page errors:
+    - Ada's message reaches Bob live; Bob's reaction from the picker reaches Ada;
+    - a thread reply shows as "1 reply" to Bob; an edit shows as "(edited)"; a deleted message disappears for Bob;
+    - Bob opens a direct conversation, and Ada sees it in the sidebar with Bob's online dot;
+    - an image and a text file upload, Bob sees the thumbnail load and the file's link;
+    - Ada creates `#plans`, and Bob finds and joins it from the directory; Bob changes its topic from the channel menu and Ada sees it;
+    - search finds a message and opens it; Ctrl+K jumps to a channel;
+    - `@bo` and `:tad` complete to `@bob` and 🎉, and the mention highlights the row for Bob;
+    - an unread count and a mention badge appear in the sidebar and clear on reading;
+    - a reload stays signed in;
+    - signing out returns to the sign-in form with no `lazy.` keys left in `localStorage` and no session cookie;
+    - a wrong password shows an error;
+    - a too-short username shows the server's refusal, and an account is then created in the browser;
+    - the notification offer appears only without permission, and **Turn on** asks the browser;
+    - at 390 px wide, the sidebar slides over the conversation.
+  - Docker: not built here (no access to Docker). Instead, the same files the image copies were put in a scratch directory, and its steps ran there: the workspace loads with its five crates, and `scripts/build-web.sh` builds the bundle with the image's paths. That run found and fixed two problems:
+    - the build script assumed `target/` (it now honours `CARGO_TARGET_DIR`);
+    - copying all of `crates/` would have brought a `crates/lazy-ui` holding only fonts, which stops the workspace from loading (cargo refuses a member with no manifest). The fonts are now copied outside it.
+  - Size: 3.0 MB of WebAssembly, 0.9 MB compressed (served precompressed).
+- *Found and fixed while testing in the browser:*
+  - a borrow of the core held across an input (an `if let` keeps its scrutinee's borrow for the whole block), which stopped the page when sending;
+  - the file chooser's click re-entering the click listener;
+  - duplicate row keys in the thread pane;
+  - the layout stopping short of the window (an overlay was a grid row);
+  - icons drawn from font symbols that this machine (and some others) does not have, which are now SVG;
+  - the core not offering notifications because it was never told the time (the runtime now sends a clock tick, as the desktop's does).
+- *Not checked by anyone:*
+  - the real Docker build, and a deployment behind HTTPS on Coolify;
+  - Firefox, Safari, Edge, and a real phone;
+  - a screen reader, keyboard-only use beyond the composer and Ctrl+K, and IME composition;
+  - a long session (reconnects after sleep, many hours);
+  - large workspaces (hundreds of channels, long histories);
+  - notifications actually shown by a desktop browser.
+
+## The account menu and changing a password (D48)
+
+- *Measured (2026-11-03, on this Linux machine):*
+  - `lazy-server` `auth.rs` `changing_the_password_needs_the_current_one_and_signs_out_other_devices`:
+    - a wrong current password is `invalid_credentials`, a short new one is `invalid_request`, and neither ends anything;
+    - the change keeps the session that asked and signs out another;
+    - the old password stops signing in and the new one works;
+    - no session gets `401`.
+  - `lazy-client-core`:
+    - `a_new_password_is_checked_before_it_is_sent_and_the_outcome_is_worded`: a missing current password, a short new one, a mismatched confirmation, and an unchanged password are all refused before sending; a wrong current password and success are worded; the input's `Debug` holds none of the passwords;
+    - `a_username_written_as_a_mention_or_with_spaces_still_signs_in`.
+  - `lazy-ui`:
+    - the account menu shows the person and every page, and each entry opens Settings on its page;
+    - the list's click, Down, and Up (which wraps) work, and the username is on Profile;
+    - the password page checks on the spot, sends once (Enter in a field as well as the button), shows a refusal, and on success empties its fields and says so;
+    - the dialog audit walks every Settings page (focus trap, Escape, Tab order);
+    - the 20 older tests that opened Preferences by clicking the name now go through the menu and pass;
+    - the three keyboard tests now start from the page list.
+  - The offscreen screens were read: the account menu (`3i-01`), the password page in light and dark with a refusal (`3i-02`, `3i-03`), and the Profile page with the username (`3g-10`). The selected page was hard to see in dark mode, so it now uses the sidebar's selection colour.
+  - The browser test (`scripts/test-web.sh`) passed 21 of 21 steps. The new ones:
+    - Ada's name opens a menu with `@ada`, and Profile shows her username;
+    - a wrong current password is refused;
+    - the change goes through, the fields empty, and Ada's other browser session is signed out;
+    - only the new password signs in afterwards.
+- *Not checked:* a person changing their password on the deployed server; how a screen reader announces the page list.
+
+## Phone behavior in the web client (D49)
+
+- *Observed (2026-11-03):* the owner used the web client in their phone's browser and it worked well. This was before the changes below; which phone and browser was not recorded.
+- *Measured (2026-11-03, this Linux machine, Chromium emulating a 390x844 touchscreen, real server on the test Postgres, under the real content security policy):* `crates/lazy-web/tests/browser/phone.mjs`, run directly, passed all 23 checks:
+  - no sideways overflow;
+  - a tap shows a message's actions, under its text and inside the list, with 40px buttons and no shift in the text; another tap moves or hides them;
+  - a reaction can be added by touch, with the picker on screen;
+  - with a shorter window, the composer stays on screen, the header at the top, and the list at its newest message; the thread's composer also stays on screen;
+  - emulated safe-area insets reach the header and composer;
+  - the thread and the sidebar fit the screen;
+  - on a desktop-sized window, hover still shows the actions, a click picks nothing, and buttons stay under 40px.
+  - The screenshots were read. They showed the actions covering text, then Chromium's tap highlight, and both were fixed.
+  - `cargo test -p lazy-web`, `cargo clippy -p lazy-web` for both targets, and `cargo fmt --all --check` passed.
+- *Not checked:*
+  - a real phone with these changes: a real keyboard (a shorter window stands in for one), a real notch, and iOS Safari, including its page scrolling and zoom on focus;
+  - `scripts/test-web.sh` as a whole, including `flow.mjs` with these changes and running `phone.mjs` after it;
+  - VoiceOver and TalkBack: a tap on a message may not be reachable with a screen reader;
+  - a native shell of any kind, which is not built.
+
+## The phone apps (D49)
+
+- *Measured (2026-11-04, this Linux machine):*
+  - The Android debug APK builds (2.5 MB; `./gradlew assembleDebug`).
+  - On an Android 14 test-image emulator without hardware acceleration, through real taps: first run asks for the server, a bad address is refused, and a good one loads the web view below the status bar.
+  - On Android 14 and 15 test-image emulators without acceleration, the web view's process traps (SIGTRAP) on every page, including plain HTML with no script, so nothing past loading could run here. The app's crash handling was seen working: after repeated crashes it stopped and showed the no-connection screen.
+  - That trap was narrowed down on Android 15, with a plain page. It is a deliberate abort on the renderer's main thread, at the same address across runs. Turning the JIT off, the hang monitor off, or some allocator and V8 features off did not stop it, nor did `-gpu guest` or one CPU core. With the GPU off or in single-process mode, the debug port could not be reached and a crash report still appeared. The cause was not found; the symbols to read it are not available here. Whether hardware acceleration stops it is not yet known. (It did not appear in the accelerated run below, which also used another machine and system image, so that is not a controlled comparison and the cause is still unknown.)
+  - `phone.mjs` in Chromium with the shell's user agent: back closes a menu, the sidebar, a thread, and a picture in turn and answers false with nothing open; a picture opens over the page and loads; Change server is offered only in a shell; a popover stays open and moves up when only the height changes, and closes when the width does.
+  - `cargo test -p lazy-web`, `cargo clippy -p lazy-web` for both targets, and `cargo fmt --all --check` passed.
+  - The Swift files pass a syntax check with the Linux toolchain (`swiftc -frontend -parse`), and the iOS plist, project file, and icon catalog parse. A syntax check finds no type errors or wrong iOS calls.
+  - XcodeGen, built on Linux, generates the Xcode project from `project.yml`: both Swift files and the icon catalog are in the app target, the scheme has the app and its UI test target, and the bundle id and minimum iOS version are as written. It was not opened in Xcode.
+  - `scripts/android.sh test` ran whole on this machine with `LAZY_ANDROID_NO_KVM=1`: setup, build, the throwaway server and its own Postgres, the emulator, install, and the native steps of the test. It stopped at the web view's crash, with a non-zero exit, and left no emulator, server, or Postgres running.
+- *Measured (2026-11-04, the owner's Omarchy machine):* `scripts/android.sh test` passed with hardware acceleration on the Android 14 Google APIs image, which has a real keyboard, with no emulator window: 22 checks and `all ok`, at commit `fadde91`. Real taps and the real back button: first run, a bad address refused, the page loading below the status bar, sign-in, the keyboard shortening the page with the composer above it and typing into it, Send, a message's actions, a thread, back closing the keyboard, thread, and sidebar in turn and then leaving the app, coming back, and the server, session, and message surviving a force-stop.
+  - That run found three faults earlier runs could not reach. Opening a thread on a phone raised the keyboard over it, so the first back press closed the keyboard and not the thread: fixed in the web client, with checks in `phone.mjs` and `e2e.mjs`. On a fresh machine `avdmanager` put the device where the emulator would not look. The test also assumed a capitalized button label, which varies with the system theme, and failed when `uiautomator` was killed (status 137) right after writing its file.
+- *Measured (2026-11-04, the owner's Mac, Xcode with an iOS 26.5 iPhone 17 simulator):* the iOS app compiles and launches, and `scripts/ios.sh test` passed: first run, a bad address refused, sign-in, the real keyboard, sending with the page's Send button, a message's actions, a thread, and leaving and coming back.
+  - That run took about 20 minutes, because XCUITest repeatedly waited a minute for the app to go idle and gave up (`App animations complete notification not received`). In Chromium the page was idle at each of those steps: no animation frames in a loop, timers, or running animations. Whether iOS itself stays busy, which would cost battery, was not measured.
+  - By hand on the simulator, typing `Hi` and sending worked with both the Mac's keyboard and the on-screen Send key (a normal Enter, not composing, and the box emptied). A press of the on-screen Send key from XCUITest did not send a longer sentence, twice, and `\n` from `typeText` did not either. The cause is unknown: a longer message by hand was not tried. Left to real use.
+  - `cursor: pointer` on `#app` and `.lightbox` on touchscreens, for iOS's taps on plain elements, was added for a known quirk; whether iOS needs it here was not measured. The first iOS runs also found the username hint inside its label, which made the whole sentence the field's accessible name: fixed.
+- *Not run:* `scripts/android.sh try` and a plugged-in phone; `scripts/ios.sh open` and a real iPhone; `scripts/mobile-server.sh --lan`.
+- *Not run yet:* `gh workflow run mobile` has never run.
+- *Not checked:* any real phone; on Android, attaching a file, downloads, Change server in the app, and reactions; a display cutout; VoiceOver and TalkBack; long sessions and memory.
+
+## Pages, server side (D55, 2026-11-02)
 
 - *Measured:* `lazy-server/tests/pages.rs` passes 9 tests on the `pages` Postgres instance (:54340), and the 6 `lazy-domain::page` unit tests pass. They cover:
   - create, read, and list, with a blank title and the excerpt;
@@ -487,7 +711,7 @@ Built and checked on the Coolify host with a user-local Rust 1.99.0 toolchain an
 - *Measured:* with it, `lazy-domain`, `lazy-protocol`, and `lazy-server` pass 764 tests with 0 failures (the migration count pinned in `upgrade.rs` and `log_server.rs` moved to 26).
 - *Unverified:* any client, editor, or UI behavior (none exists yet).
 
-## Pages, client core (D42, 2026-11-02)
+## Pages, client core (D55, 2026-11-02)
 
 - *Measured:* `lazy-client-core/tests/pages.rs` passes 11 scenario tests, and the crate passes 839 tests in all. They cover:
   - a channel's list kept, and a failed refresh keeping what was shown;
@@ -499,189 +723,189 @@ Built and checked on the Coolify host with a user-local Rust 1.99.0 toolchain an
   - trashing, signing out, and a late answer for a closed page.
 - *Unverified:* unsaved edits do not survive a crash or quit yet (open subtask in 8.1).
 
-## Pages, end to end (D42, 2026-11-02)
+## Pages, end to end (D55, 2026-11-02)
 
 - *Measured:* `lazy-e2e/tests/pages.rs` passes 3 tests with real clients, a real server and Postgres: create, edit, save and see it from a second person; a stale save becoming a conflict that keeps the edits and `ReloadPage` recovering; and trashing removing a page from the list and closing it.
 
-## Pages, first view (D42, 2026-11-02)
+## Pages, first view (D55, 2026-11-02)
 
 - *Observed:* five offscreen screens (`8a-01` to `8a-05`: list, empty, editing, conflict, narrow) rendered and read. The list, the empty state, the unsaved status, and the conflict state with Reload and a disabled Save look as intended in light and dark.
 - *Measured:* with this view added, the same 151 `lazy-ui` tests fail as without it (compared test by test), so none is caused by it. They include 6 in `text_input` and 2 in `tests/administration.rs`, and the `3c-06` scene of the screens example panics ("a search was asked for"); all three were already there.
 - *Unverified:* typing, IME, selection, and scaling in the page title and body inputs (the same `TextInput` the composer uses, but not tried in a window); keyboard order in the view; a screen reader.
 - *Known rough:* the header cuts the page title short when the status is long, and the title and body inputs have no field look. Both belong to task 8.2.
 
-## Page markdown reader (D42, 2026-11-02)
+## Page markdown reader (D55, 2026-11-02)
 
 - *Measured:* `lazy-domain::page_markdown` passes 16 tests, including two property tests (arbitrary text, and text made of markdown punctuation) that read without panicking. They cover headings, marks, links, code spans, soft and hard breaks, nested and task lists (a tight item's text stays before its nested list), tables with alignment, the five alerts and plain quotes, code languages, rules, images with layout fragments, raw HTML kept as text, nesting folded at 16 levels (500 nested quotes), and the 20,000-block limit. `check-core-deps.sh` passes.
 - *Unverified:* reading time on a page near the 1,000,000-character limit.
 
-## Page preview and the pages view's behavior (D42, 2026-11-02)
+## Page preview and the pages view's behavior (D55, 2026-11-02)
 
 - *Measured:* `lazy-ui/tests/pages.rs` passes 8 tests on GPUI's test platform with real key and mouse events and the real core: the sidebar entry asks for the channel's pages and Escape closes it; an empty channel and a failed load (with Try again); New page asks for a create in this channel; an opened page fills the title and body inputs and shows the preview beside them; typing marks the page unsaved and sends nothing until Ctrl+S, which sends one save naming revision 1 and the typed text; a conflict offers Reload, keeps the person's words, and Reload refills the inputs; someone who cannot write (an archived channel) gets the reader with no inputs, Save, or trash; Back closes the page and Move to trash asks the core. `page_preview` passes 3 unit tests on how inline runs, byte lengths, and links are laid out.
 - *Unverified:* how the preview looks (no screens rendered for it yet), typing through a real input method, selection, scaling, and a screen reader. The preview is not tried on a long page, and it is redrawn from the text on every change (cached only when the text is unchanged).
 
 
 
-## Autosave and saving on close (D42, 2026-11-02)
+## Autosave and saving on close (D55, 2026-11-02)
 
 - *Measured:* `lazy-client-core/tests/pages.rs` passes 14 tests, 3 new: closing a page sends edits that were not saved (once, with the base revision, and the late answer is not repeated); nothing is sent when there are no edits, a save is already on its way, or the page is in conflict; trashing a page with unsaved edits does not send them. `lazy-ui/tests/pages.rs` passes 10 tests, 2 new, with a fake clock: no save at 500 ms, an edit restarts the wait, one save at 800 ms after the last edit, typing during a save is saved when it settles, one save at a time, and a refused save is not asked again until the next edit.
 - *Unverified:* the real 800 ms feel in a window; quitting the app or closing the window with unsaved edits (no guard yet); a failed save on close is lost without notice.
 
-## Formatting keys in the page body (D42, 2026-11-02)
+## Formatting keys in the page body (D55, 2026-11-02)
 
 - *Measured:* `lazy-ui/tests/pages.rs` passes 11 tests, 1 new: with the body input focused and the whole text selected, the platform's bold key makes `**word**` and again takes it off, italic makes `_word_`, code makes `` `word` ``, and strikethrough makes `~~word~~`, and the core holds the typed text. The input's markers are now an option (`FormatMarkers`): messages keep `*`, `_`, `~` and no code key, so the composer is unchanged; `text_input` shows the same 94 passing and 6 failing as before.
 - *Observed:* the 6 failing `text_input` tests (also failing without any pages work) include ones that send `ctrl-` keys, which this input binds as `cmd-` on a Mac; that may explain some of them. Not investigated further.
 - *Unverified:* the keys through a real window and input method.
 
-## Page history, server side (D42, 2026-11-02)
+## Page history, server side (D55, 2026-11-02)
 
 - *Measured:* `lazy-server/tests/pages.rs` passes 17 tests on the `pages` Postgres instance, 8 new for versions: the first edit keeps the page as it was and later edits within the interval keep nothing; after the interval the next edit keeps again, newest first, with a body on read; an edit that changes nothing keeps nothing; a page equal to its latest version is not kept again; a version says who wrote what it holds (two people); with 100 versions kept, one more removes the oldest; a restore makes the version current, keeps the replaced state as `pre_restore`, can itself be undone, repeats safely for the latest operation, and is `stale_revision` for an older one or a wrong base; a version of another page is `not_found`; restoring what the page already says makes no revision; a person who reads a public channel without joining sees the history but cannot restore; a private channel's history is hidden from outsiders; a trashed page cannot be restored into; removing a page for good removes its history. `upgrade` and `log_server` pass with the migration count at 27.
 - *Unverified:* the cost of keeping a version of a page near the 1,000,000-character limit on every fifth minute of editing.
 
-## Page history, client (D42, 2026-11-02)
+## Page history, client (D55, 2026-11-02)
 
 - *Measured:* `lazy-client-core/tests/page_versions.rs` passes 7 tests: the history asked for once and kept newest first (and a failure shown with the page still open); choosing a version loads its text and a late answer for a version no longer chosen is dropped; a restore sends the chosen version at the page's current revision, refuses until its text is here and while only one runs, replaces the page, and asks for the list again; a restore is refused while the page has unsaved edits (which stay untouched) or a save is on its way; an unknown outcome is sent again with the same operation id up to 3 times, then shown with the version still chosen, and trying again is a new operation; a stale restore says the page changed; and the history ends when its page is closed, trashed, reloaded, or replaced by another. `lazy-e2e/tests/pages.rs` passes 4 tests, 1 new: two saves with the first version aged past the interval give two versions; the newest shows "first words"; restoring it makes revision 4 and keeps "second words" as `pre_restore`.
 
-## Page history, view (D42, 2026-11-02)
+## Page history, view (D55, 2026-11-02)
 
 - *Measured:* `lazy-ui/tests/pages.rs` passes 17 tests, 6 new for history, and `page_history` passes 3 unit tests (versions grouped under Today, Yesterday, and a dated heading, newest first; the day follows the person's time zone; empty list and the words for each reason). The view tests: the History button asks for the versions and a row appears per version; a click asks for the text and shows it read-only with a banner while the page's inputs go away, and Back to current returns; Escape peels a chosen version, then the history, then the page, then the list; Restore asks to confirm, Cancel sends nothing, Restore sends one request naming the version and the page's current revision, and the answer replaces the page and the inputs' text; with unsaved edits the restore button is disabled and says why; someone who cannot write can read the history but has no restore button; a failed history and an empty one say so.
 - *Failed, and fixed:* after a restore the text inputs kept the old text, because they were refilled only when a different page opened. They now follow the core's text whenever the two differ (a page that has just arrived, a reload, or a restore), without touching the caret when they match.
 - *Unverified:* how the history looks and reads (no screens rendered, by decision, until the feature work is done), the aside's width in a narrow window, a screen reader on the version rows.
 
-## Page notes, server side (D42, 2026-11-02)
+## Page notes, server side (D55, 2026-11-02)
 
 - *Measured:* `lazy-domain::page` passes 10 tests (4 new: text and quote limits, who may do what to a note, a reader who cannot edit, an admin moderating). `lazy-server/tests/pages.rs` passes 28 tests on the `pages` Postgres instance, 11 new for notes: a note on a quote with a default assignee, trimmed text, and listing oldest first with replies; a retried create and a reused id (other words, another person, another page) as a conflict; empty words, empty or oversize quote, a backwards range, and oversize text refused; a public channel the person has not joined (read, not add or answer), a private channel hidden from outsiders, and an assignee who cannot read the channel refused; the author and the assignee changing a note (the assignee handing it on) and nobody else, and an empty change leaving it alone; completing records who, is idempotent and keeps the first person, and opening clears it; replies retried safely, refused once the note is done (a retry of an earlier reply still answers); removing replies and notes by author or admin, with replies going with their note; the inbox listing what is assigned, newest first, with an open count that ignores which list was asked for, leaving out trashed pages and unknown workspaces, and channels the person left; removing a page for good removes its notes and replies. `upgrade` and `log_server` pass with the migration count at 28.
 - *Unverified:* the inbox on a workspace with thousands of notes (it reads at most 500 per person per workspace).
 
-## Page notes, client (D42, 2026-11-02)
+## Page notes, client (D55, 2026-11-02)
 
 - *Measured:* `lazy-client-core/tests/page_notes.rs` passes 10 tests, and the crate passes 859 in all. They cover: a page asking for its notes when it arrives; a refresh keeping the notes that are showing and a failed refresh saying so (a failed first load is a failure); adding sending one create naming its own id and showing nothing until the server answers; a change of unknown outcome sent again unchanged up to 3 times and then reported; a refusal shown, leaving the note as it was, and the next change clearing it; finishing, changing and answering replacing the note as the server returns it; removing a reply or a note, and a note that is already gone counting as removed; notes ending with their page and a late answer ignored; the inbox listing open then finished notes, a late answer for the other list not taken for this one but still updating the count; a failed inbox shown; a bootstrap asking for each workspace's open count; and a change to a note refreshing the count. `lazy-e2e/tests/pages.rs` passes 5 tests, 1 new: two real clients, a note assigned across them reaches the assignee's inbox with a count of one, the assignee opens the page, answers and finishes it, the count falls to 0, the author sees the reply and who finished it, and the finished list has it.
 - *Failed, and fixed:* the simulation in `lazy-client-core/tests/simulation.rs` panicked on the open-count request a bootstrap now makes (it models timelines, not notes); it now ignores it. A refresh of a page's notes first reset the list to empty and loading, so the notes would have flickered away; it now keeps them.
 - *Unverified:* nothing tells an assignee they were given a note; the count refreshes on bootstrap, on opening the inbox, and after the person's own changes, not when someone else assigns a note.
 
-## Moving and searching pages, server side (D42, 2026-11-02)
+## Moving and searching pages, server side (D55, 2026-11-02)
 
 - *Measured:* `lazy-server/tests/pages.rs` passes 33 tests on the `pages` Postgres instance, 5 new: a move puts the page in the new channel's list (not the old), makes a revision, takes its notes and history along, and repeats safely; a move is `stale_revision` for an older revision, makes no revision to the channel it is in, is refused for a public channel the person has not joined and for a page they cannot write, is `not_found` for a private channel they cannot see or one that does not exist, and is refused for a page in the trash; search finds pages by body words and by part of a title with a title match first, returns a row like a list's, finds nothing for blank or unmatched text; it leaves out trashed pages and channels the person cannot read, treats `%` and `_` as plain characters, is `not_found` for a workspace the person is not in, and returns at most the limit (25 by default, 3 when asked). `upgrade` and `log_server` pass with the migration count at 29.
 - *Unverified:* search speed on a workspace with thousands of pages of a million characters each; the generated column makes every update of a large page reindex it.
 
-## Page notes, view and inbox (D42, 2026-11-02)
+## Page notes, view and inbox (D55, 2026-11-02)
 
 - *Measured:* `lazy-ui/tests/pages.rs` passes 25 tests, 8 new: the notes panel lists notes, keeps the page editable beside it, and Done, Delete and a reply's Remove ask the core for exactly those changes to that note; the panel closes with its button and with Escape (the page stays open); a note is made from the selected words (Cmd/Ctrl+A then Cmd/Ctrl+Alt+M), sending one create with the quote, its byte range 0 to 16, the typed words, and no assignee, and with nothing selected it says what to do; Cancel sends nothing; Reply sends the words on Enter and Escape abandons them; a failed load offers Try again, and a refused change is said while the note stays as it was; History and Notes never share the aside; the sidebar entry shows a badge from the open count, opens the inbox and asks for it, Done is asked for from where the note stands, the finished list is its own request, an empty list says so, and Go to page opens the channel's pages and asks for the page; Escape closes the inbox and opening another view closes it. `lazy-client-core/tests/page_notes.rs` passes 11 tests, 1 new: a note is finished from the inbox with no page open, a refusal is shown in the inbox and the next change clears it, and with the finished list showing a change asks for that list again. `lazy-domain` `page_markdown` passes 17 (new: `plain_text`), and `page_preview` and `page_history` pass 11 unit tests (new: highlighting splits runs where a quote is found, joins overlaps, skips misses, and keeps characters whole). The whole `lazy-ui` suite fails the same 151 tests as before any of this work.
 - *Unverified:* how the panel, the highlights, and the inbox look (no screens rendered, by decision, until the feature work is done); typing through a real input method into the note fields; a note whose quote crosses a paragraph is not highlighted; reassigning a note from its card has no control yet.
 
-## The trash, moving, and searching pages, client (D42, 2026-11-02)
+## The trash, moving, and searching pages, client (D55, 2026-11-02)
 
 - *Measured:* `lazy-client-core/tests/page_tools.rs` passes 8 tests: the trash asked for, kept apart from the list, a restore moving a page to the list and a removal (or one already gone) emptying the trash; a failed change in the trash said on the list with the page still there; a move sent at the page's revision to the chosen channel, one at a time, the page changing channel in both lists and staying open; a move refused for the channel the page is in and for unsaved edits (which stay); an unknown outcome sent again with the same operation up to 3 times, then shown, and trying again a new operation; a stale move said, and a closed page's late answer ignored; a search asked for each new text (the same text asks nothing), the earlier results kept while the next is on its way, an answer for earlier text dropped, a failure shown, blank text ending it; and sign-out forgetting all of it. `lazy-e2e/tests/pages.rs` passes 6 tests, 1 new, through a real server: a page found by a word of its body, moved to a new channel, trashed, listed in the trash, restored, trashed again and removed for good (no row left). The core crate passes all its tests.
 - *Failed, and fixed:* the end-to-end test first asked for the trash at the same moment as it trashed the page, so the list could arrive empty; it now waits for the trash to finish.
 - *Unverified:* the search typed live (how often to ask while someone types); the days left in the trash (shown by the view, not here).
 
-## The trash, moving, and searching pages, view (D42, 2026-11-02)
+## The trash, moving, and searching pages, view (D55, 2026-11-02)
 
 - *Measured:* `lazy-ui/tests/pages.rs` passes 31 tests, 6 new: the Trash toggle asks for the channel's trash, shows each page with its days left, Restore asks at once, Delete forever asks to confirm and Keep sends nothing, the confirmed removal sends one request, and the emptied trash says so with the restored page back in the list; the search box asks 250 ms after the last keystroke (not while typing), shows a loading state and then a row per hit, a hit in this channel opens here and ends the search, nothing found says so, and clearing the text ends the search at once; a hit in another channel selects that channel, shows its pages, and asks for the page; Move lists only the other channels, sends one request naming the page, the chosen channel and the page's revision, closes the menu, and keeps the page open when answered; with unsaved edits a move sends nothing; a reader has no Move button.
 - *Failed, and fixed:* opening a page from another channel while the pages were already showing left the shell believing the pages were for the old channel, so it closed them as soon as the channel changed. It now records the new channel in that case.
 - *Unverified:* how these look (no screens, by decision); how the 30-day count reads near the boundary (it is whole days from the time trashed, in the person's clock); the search typed fast in a real window.
 
-## Reassigning notes, and the badge catching up (D42, 2026-11-02)
+## Reassigning notes, and the badge catching up (D55, 2026-11-02)
 
 - *Measured:* `lazy-ui/tests/pages.rs` passes 32 tests, 1 new and 1 reworked: a new note can be for the person or another member and the choice reaches the request; Assign on an existing note shows the choices with the current one marked, choosing it again sends nothing, and choosing someone else sends one change naming only the assignee. `lazy-client-core/tests/page_notes.rs` passes 12 tests, 1 new: the open count is asked for again every 5 minutes on the clock (not on the first tick or sooner), once per window.
 - *Unverified:* nothing tells an assignee at the moment a note is assigned; they see the badge change within 5 minutes or on opening the inbox.
 
-## The slash menu, and Enter in the page body (D42, 2026-11-02)
+## The slash menu, and Enter in the page body (D55, 2026-11-02)
 
 - *Measured:* `lazy-ui` `page_commands` passes 5 unit tests: the trigger is a `/` at the start of a line (indented is fine, mid-line, a path, a fenced code block, a long query and a position inside a character are not), matching ranks a label that starts with the text, then a word, then containing (keywords included), applying replaces the slash and what followed with the markdown and puts the caret inside a code block, and every command's markdown reads back through the page reader as the block it names. `lazy-ui/tests/pages.rs` passes 36 tests, 4 new: a slash opens the menu, typing narrows it, Down and Enter write the third heading in place of the slash and the word (the core has the text, so it is saved); a slash mid-line opens nothing, a keyword finds Task list and a click writes it, Escape closes the menu and leaves the page and the text, and a word with no match shows nothing; a code block puts the caret on the line between the fences; and Enter writes a new line.
 - *Failed, and fixed:* Enter in the page body did nothing: the text input submits on Enter by default (right for the composer), and the body never changed that. The body now uses Cmd/Ctrl+Enter for submit, so Enter writes a line break. Found by the slash-menu test, which typed a second line.
 - *Unverified:* where the menu sits (it is under the body, not at the caret); the caret after choosing a command in a real window; arrow keys moving the caret out of the menu without typing (the menu closes on the next edit).
 
-## Links to pages and the link key (D42, 2026-11-02)
+## Links to pages and the link key (D55, 2026-11-02)
 
 - *Measured:* `lazy-domain::page` passes 11 tests (new: a page link round trips and nothing else is one). `lazy-ui` `page_commands` passes 9 unit tests (4 new): an `@` that starts a word asks for a page (and the caret decides how much was typed), an email address, a second word, a doubled `@`, a fenced block, an over-long query and a position inside a character do not; a link is written for the words and the address (brackets in the words escaped, an address with spaces or parentheses bracketed) and reads back through the page reader with that address; unusable addresses (`javascript:`, `data:`, `ftp:`, no scheme, angle brackets, a line break) say why. `lazy-ui/tests/pages.rs` passes 40 tests, 4 new: the link key opens a bar, a bad address says why and writes nothing, a good one wraps the selected words and the core has the text, Escape abandons the bar; an `@` offers the channel's other pages (not the one being written), Down and Enter write a link to the chosen one, typing goes on after it, and an email address opens nothing; text after the `@` searches the workspace after a pause, shows the hits (never the current page), a click writes the link and ends the search it started, and Escape closes the picker leaving the text; a page that arrives in another channel than the one showing takes the view there.
 - *Failed, and fixed:* after Add link reported a bad address, the keyboard stayed on the button, so the address could not be corrected by typing; it now returns to the address field.
 - *Unverified:* a click on a page link in the drawn preview (the drawn text has no test hook; the handler it calls, and the parsing, are covered); where the pickers sit (under the body, not at the caret).
 
-## Code blocks: color and Copy (D42, 2026-11-02)
+## Code blocks: color and Copy (D55, 2026-11-02)
 
 - *Measured:* `lazy-ui` `page_highlight` passes 8 tests including a property test (arbitrary code in any listed language scans without panicking, with ranges inside the code, on character boundaries, and apart): Rust keywords, numbers, strings and comments; a keyword inside a longer word, inside a string, or in a comment is not marked; strings end at their quote, an escape, or (unclosed) their line, and a template string spans lines; every named language and its aliases is known and unknown ones are plain; a diff marks added, removed, header and hunk lines; XML marks tags and comments; SQL keywords match in any case. `page_preview` passes a test that the pieces cover the code in order. `lazy-ui/tests/pages.rs` passes 42 tests, 2 new: each code block's Copy button puts exactly that block's code on the clipboard (two blocks, both orders), and a person who can only read the page can copy too.
 - *Unverified:* how the colors look and whether they have enough contrast in both themes (they reuse the theme's accent, success, warning, danger and faint-text colors, none checked against the code background); highlighting a page with very long code blocks; no language picker (the language is typed after the fence).
 
-## The format bar (D42, 2026-11-02)
+## The format bar (D55, 2026-11-02)
 
 - *Measured:* `lazy-ui/tests/pages.rs` passes 44 tests, 2 new: with the text selected, each of Bold, Italic, Strike and Code wraps it in the page's markers and pressing it again takes them off, the core holds what the buttons wrote (so it is saved), and Link and Note open the link bar and the notes panel; a reader has no bar. `TextInput` gains `wrap_selection`, the same operation the formatting keys use.
 - *Unverified:* the bar's look; it is a row above the body rather than a toolbar floating at the selection.
 
-## Closing the window with unsaved edits (D42, 2026-11-02)
+## Closing the window with unsaved edits (D55, 2026-11-02)
 
 - *Measured:* `lazy-ui/tests/pages.rs` passes 47 tests, 3 new: with no page open, or a page with nothing unsaved, the window may close at once; with unsaved edits a close is refused and one save is asked for, typing while that save is on its way is saved too, and the window closes by itself when the last answer lands; a refused save (a stale revision) keeps the window open, and edits that cannot be saved hold a close up once and the second try closes. The desktop crate's `window_state` tests still pass with the new hook.
 - *Unverified:* in a real window and on quit paths other than closing the window (the Quit menu item, Cmd+Q, the OS shutting down); nothing is shown at the moment a close is held up beyond the page's own status.
 
-## Files on pages, server side (D42, 2026-11-02)
+## Files on pages, server side (D55, 2026-11-02)
 
 - *Measured:* `lazy-server/tests/pages.rs` passes 42 tests on the `pages` Postgres instance, 9 new: a file on a page in a private channel is stored, read by its members (bytes equal) and not by an outsider, and a picture gets its size and a thumbnail; 60 page files are uploaded where a person may have 50 waiting to be sent, a message cannot take one for its own (`not_found`), and the cleanup that expires unsent files leaves them; an upload is `forbidden` for someone who can read a public channel without joining it and for a page in the trash, `not_found` for an outsider of a private channel and a page that is not there; a retried upload is the same upload (one file) and the same id with other bytes, another person, another page, or as a message's file is a conflict; the library lists newest first with the page and channel, filters by part of a name in any case and by picture or not, treats `%` as a character, leaves out files on trashed pages and in channels the person cannot read, and a workspace the person is not in is not found; whoever is in the channel removes a file and a person who only reads it cannot, the download and the listing stop, the cleanup removes the row and the bytes, and a message's file is not a page file; files follow a page that moves (a person outside the new private channel can no longer read them); removing a page for good, by hand or by the 30-day prune, removes its files and no others. The existing `attachments` (24), `search` (20), `upgrade` (10) and `log_server` (2) tests pass with the migration count at 30.
 - *Unverified:* uploading a 25 MiB file to a page over a slow connection (it uses the existing path); no limit on how many page files one person may add.
 
-## Files on pages, client core and runtime (D42, 2026-11-02)
+## Files on pages, client core and runtime (D55, 2026-11-02)
 
 - *Measured:* `lazy-client-core/tests/page_files.rs` passes 7 tests: a file is sent to the open page with a new id and shown uploading, then done with what the server decided, and only a finished upload can be dismissed; nothing is sent with no page open or for a page in the trash; an unknown outcome is sent again unchanged up to 3 times and then reported; a refusal, an oversize file (named in megabytes with the limit), and an unreadable file each say why and are not sent again; closing the page forgets its uploads and a late answer changes nothing; the library is asked for, a new search asks again and the same one asks nothing, an answer for an older search is dropped, a failure is shown and closing forgets it; a removed file leaves the library, one already gone counts as removed, and a refusal is shown with the file kept. The crate passes all its tests. `lazy-e2e/tests/pages.rs` passes 7 tests, 1 new, through a real server: a file read from disk and pasted bytes are both stored (the server decides types from bytes, so a "png" that is not a picture is kept as plain data), a second client sees them in the library, searches by name and kind (a document search finds the text file, a picture search finds none), and removal takes the file out of the library and marks it deleted.
 - *Unverified:* a 25 MB file read whole into memory; progress while a file uploads (there is none).
 
 
-## Files on pages, UI (D42, 2026-11-02)
+## Files on pages, UI (D55, 2026-11-02)
 
 - *Measured:* `lazy-ui/tests/pages.rs` passes 54 tests, 7 new: a finished upload is written at the caret (a link on its own line for a document, an image with brackets escaped for a picture) and the core's body matches; a failed upload says so and goes when dismissed, writing nothing; the slash "Attach file" removes the slash text and the format bar has a File button; a page's picture is asked for once, shows "Loading" and is drawn when it arrives, and a failed one says so; the library opens with the toggle and asks for files, lists them, the Pictures filter asks again for pictures, Delete asks first and Keep cancels, Remove sends the removal, and the toggle returns to the pages; a library that failed to load says so. `clippy -p lazy-ui --all-targets` is clean.
 - *Unverified:* the native file picker and save dialog (tests send the inputs they produce), real pictures on screen (no screenshots yet, by instruction), drag and drop, Go to page and Download buttons (not clicked in tests), and pasting files from the system clipboard.
 
-## Audit log, app scopes, and MCP (D42, task 8.8, 2026-11-02)
+## Audit log, app scopes, and MCP (D55, task 8.8, 2026-11-02)
 
 - *Measured:* `lazy-server/tests/pages.rs` passes 46 tests on the `pages` Postgres instance, 4 new: every kind of change is recorded newest first with the actor, two saves in a row by one person are one entry while another person's save and a save after eleven minutes are new ones, a save that changes nothing records nothing, a purged page is still named, a file added and removed are recorded; only admins and owners read the log (a member is `forbidden`), it pages by cursor and filters by page; entries older than a year are pruned. `lazy-server/tests/mcp.rs` passes 4 tests over HTTP: in the 2026-07-28 revision a mismatched `Mcp-Method` header or `_meta` version is 400 with `-32020`, an unknown version is 400 with `-32022` and the supported ones, an unknown method is 404 with `-32601`, and `server/discover` answers; the older revisions' `initialize` is answered (a version it does not have gets the newest it has), a notification is 202 with no body, `GET` and `DELETE` are 405, and a batch and junk are 400; no token, a session token and a bot token without the scope are refused, `tools/list` shows only the tools the scopes allow and a call outside them is a tool error naming the scope; with `pages:write` a bot creates a page (the same `page_id` again is the same page), appends, is told `stale_revision` for an old revision, fetches, searches, lists, lists and restores versions, adds, lists and completes a note, and trashes, and a person in the channel sees the page; a private channel's page the bot is not in is `not_found` and not found by search; bad arguments are `invalid_request`. `lazy-client-core/tests/page_audit.rs` passes 3 tests, `lazy-ui/tests/pages.rs` passes 56 (2 new: a member's Activity button does nothing; an admin's asks, shows the list without the search box, asks for older entries, and goes back), and `lazy-e2e/tests/pages.rs` passes 8 (1 new, through a real server). Server `upgrade` (10), `log_server` (2), `apps` (2), core `apps` (5) and the UI `app_flow` (12) tests still pass with 31 migrations and the new scopes. Clippy is clean for the server, core, domain and UI.
 - *Observed by reading the specification:* the MCP revisions, headers, error codes (`-32020`, `-32022`, `-32601`, `-32602`) and result shapes (`resultType`, `isError`, `structuredContent`, `ttlMs`, `cacheScope`) come from modelcontextprotocol.io's 2026-07-28 pages as returned by the documentation service on 2026-11-02.
 - *Unverified:* a real MCP client (Claude, an inspector) talking to the endpoint, the Server-Sent Events response form (not offered), the `Accept` header (not checked), a client that expects a session id, the audit log on a large workspace, and the Activity view on screen (no screenshots yet, by instruction).
 
-## Unsaved page edits kept on disk (D42, task 8.1, 2026-11-02)
+## Unsaved page edits kept on disk (D55, task 8.1, 2026-11-02)
 
 - *Measured:* `lazy-client-core/tests/page_drafts.rs` passes 5 tests: the open page's unsaved edits are handed to the runtime as they change (once per change, nothing for an input that changes nothing) and let go once saved or typed back to the saved text; edits kept from before come back as unsaved edits on the same revision, as a conflict (edits kept, nothing sent, the starting revision kept as they change) when the page has moved on, and are dropped when equal to the page; other pages' drafts are left alone; a page closed with edits keeps its draft until the send that carries them lands. `lazy-client-runtime` store tests pass (40): a drafts file written before pages loads and keeps its other contents beside the page edits (tested with a file in the previous shape), at most 20 pages and 3 MiB of text are kept and a page that does not fit is left out whole. `lazy-e2e/tests/pages.rs` passes 9 (1 new): a client quits with edits unsaved, starts again with the same profile and the words are back as unsaved edits; after another person saves the page meanwhile, they come back as a conflict beside the other person's text. The whole `lazy-client-core` suite passes.
 - *Unverified:* a hard kill (the e2e quit flushes pending saves; a write is debounced, so a crash within the debounce window loses the last moments of typing), pages larger than 3 MiB of text (not kept), and how the conflict reads on screen (no screenshots yet, by instruction).
 
-## The language of a code block (D42, task 8.2, 2026-11-02)
+## The language of a code block (D55, task 8.2, 2026-11-02)
 
 - *Measured:* `lazy-ui` unit tests (13 in `page_commands`) find the fenced block that holds the caret (on its fences too; a block that is never closed runs to the end; four ticks hold a three-tick line; an indent is kept) and rewrite only its opening line, and every language offered is one the preview colors. `lazy-ui/tests/pages.rs` passes 57: outside a code block the Language button says so, inside one it lists the languages, choosing rewrites the opening line (rust, then python, then plain text), the core body matches (so it is saved), and typing goes on at the caret. Persistence effects are filtered out of that file's effect log.
 - *Unverified:* the list on screen (the menu's height was found by a click landing outside it in a test, then raised; no screenshots yet), and a floating toolbar at the selection (the format bar is a row above the body).
 
-## Phase 8 gate (D42, 2026-11-02)
+## Phase 8 gate (D55, 2026-11-02)
 
 - *Measured:* `cargo fmt --all --check` clean; `scripts/check-core-deps.sh` ok for domain, protocol and client-core; `cargo clippy --workspace --all-targets` has one warning, in `lazy-client-runtime/tests/updates.rs` (not touched by this work). The full `cargo test --workspace --no-fail-fast` ran on the `pages` Postgres instance (not the standard `scripts/test.sh` instance, which another checkout uses): about 2,885 tests passed. One failure was mine and is fixed: `lazy-server/tests/log_audit.rs` (a tracing call in `page_files.rs` was not in the reviewed form); it passes now.
 - *Failures that remain, not shown to be caused by this work:* about 150 in `lazy-ui` (the same class as the 151 counted before the work: `text_input`, `administration`, and tests that type through the real composer), 4 in `lazy-e2e/tests/gui.rs` (a GUI client's typed message never reaches the other: the same typing path), and the `3c-06` scene. Not run against the base commit this time (the disk was full once and a second build was not affordable), so "pre-existing" rests on the earlier baseline comparison and the matching failure class. `lazy-e2e` `lifecycle` and `emoji` each failed once under load (timeouts) and passed when rerun alone.
 - *Unverified, not built:* a desktop notification when a note is assigned; IME, selection and scaling in the page editor; a floating toolbar at the selection; screens of any page view (none were rendered, by instruction; render with `scripts/screens.sh 8a-` and add scenes for the library, activity and language list); a real MCP client; the Linux install and long-session behavior of the page editor.
 
-## Phase 8 follow-up: base comparison and screens (D42, 2026-11-02)
+## Phase 8 follow-up: base comparison and screens (D55, 2026-11-02)
 
 - *Measured, against `main` (ecc48eb) built in a throwaway worktree:* `lazy-ui/tests/search.rs` fails the same 41 of 45 tests there and here (identical list); `lazy-ui/tests/administration.rs` fails 2 there; `lazy-e2e/tests/gui.rs` fails 3 there (`format_edit_and_delete`, `exchange_messages`, `searches_and_opens`). Here `hold_a_thread` also failed, but it fails on `main` too when run alone, so it is order-dependent in the base. The GUI and `text_input` failures are therefore pre-existing, not from this work.
 - *Observed (read the PNGs from `scripts/screens.sh 8a-`):* the pages list shows the new Activity, Files and Trash buttons in the header with the search box under it; the editor shows the format bar (Bold, Italic, Strike, Code, Link, Language, File, Note) over the source with the preview beside it. Nothing overlapped at 2200x1400.
 - *Not seen:* the Files library, the Activity view, the language list, pictures in the preview, and the restored-edits conflict (no scenes exist for them). The Activity button is shown to members too (it does nothing for them).
 - *Still not done:* a desktop notification for assigned notes; IME, selection and scaling by hand; a hard-kill test of the page drafts; a real MCP client.
 
-## Page screens, second pass (D42, 2026-11-02)
+## Page screens, second pass (D55, 2026-11-02)
 
 - *Observed (PNGs from `scripts/screens.sh 8a-0`, three new scenes `8a-06` to `8a-08`):* the Files library lists name, size and page with Go to page, Download and Delete, and All/Pictures/Documents above it; the Activity view (dark) reads "Bob Okafor edited “Launch checklist”" with the time and an Older button; the language list opens under the format bar with the current language (Rust) highlighted, beside a preview with the colored block, its language label and Copy. No overlap or clipping at 2200x1400; the language list scrolls past Shell.
 - *Not seen:* pictures drawn in the preview (a scene needs a decoded image), and the restored-edits conflict after a restart (the earlier conflict scene shows the same state).
 
-## Durability without a clean quit, and the MCP endpoint over a real server (D42, 2026-11-03)
+## Durability without a clean quit, and the MCP endpoint over a real server (D55, 2026-11-03)
 
 - *Measured:* `lazy-e2e/tests/pages.rs` (10 tests) has a test where a client types into a page, waits past the 400 ms save delay, and is dropped without `stop` (no flush); a new client on the same profile opens the page and the words are there as unsaved edits. A kill inside the 400 ms window is not covered and would lose that last typing.
 - *Observed:* the real `lazy-server` binary on a scratch database, driven with `curl`: register, make an app with page scopes, join `#general` as the bot, then over `POST /v1/bot/mcp` an `initialize` (2025-06-18) answered, `create_page` made a page and `search` found it. `curl` is not an MCP client; no real client (Claude, an inspector) was tried.
 
-## Desktop notification for assigned notes (D42, task 8.5, 2026-11-03)
+## Desktop notification for assigned notes (D55, task 8.5, 2026-11-03)
 
 - *Measured:* `lazy-client-core/tests/page_notes.rs` (13): the first open count says nothing, the same or fewer says nothing, a rise says how many are open, and nothing is said while the inbox is open. `lazy-desktop` (36): `NotifyNotes` shows one "Notes" notification ("1 note needs your attention" / "3 notes need your attention") that a newer one replaces by tag, is not forwarded to the runtime, and a click maps to `Input::OpenNoteInbox`. Core simulation (17) and clippy pass.
 - *Unverified:* the notification on a real display (macOS center, a Linux daemon, Windows), click to open there, and the delay: it can be up to 5 minutes after the note was assigned, since nothing is pushed.
 
-## Every failing test, compared with the base (D42, 2026-11-03)
+## Every failing test, compared with the base (D55, 2026-11-03)
 
 - *Measured:* `cargo test -p lazy-ui -p lazy-e2e --no-fail-fast` on `main` (ecc48eb, throwaway worktree) failed 188 distinct tests; on `pages` (2e47da5) 181. No test fails on `pages` that does not also fail on `main` (the list of tests failing only on `pages` is empty). The 7 that fail only on `main` are timeouts in `lazy-e2e` (`deleting_removes_a_message...`, `a_restarted_client_does_not_notify...`, `autocomplete_offers_only_people...`), which come and go under load. So every remaining failure in these two crates is pre-existing.
 
-## A real MCP client (D42, 2026-11-03)
+## A real MCP client (D55, 2026-11-03)
 
 - *Observed:* the official MCP Inspector CLI (`npx @modelcontextprotocol/inspector --cli`, Streamable HTTP, bearer bot token) against the real `lazy-server` binary on a scratch database: `tools/list` returned the tools the token's scopes allow, and `tools/call create_page` made a page and returned it with `structuredContent`. This replaces the earlier "no real client" note; Claude itself as a client was not tried.
 
-## Inbox and Wiki names, one-column page editor (D42, 2026-11-03)
+## Inbox and Wiki names, one-column page editor (D55, 2026-11-03)
 
 - *Measured:* `cargo test -p lazy-ui --test pages` (57) and `lazy-desktop` (36) pass after the rename (sidebar "Wiki" and "Inbox", Inbox header, toast "Inbox") and the editor rewrite: one centered column with a large title, a 44 px bar (back, channel, status, Notes, History, Preview, "…" with Move and Move to trash), no Save button (autosave and Cmd+S stay), a Preview toggle (Cmd+Shift+P) instead of the split pane, a body that grows with its text, a format bar that offers Language only inside a code block, list tabs (Pages, Files, Activity, Trash). A new page opens with the caret in its title; leaving it empty sends it to the trash.
 - *Observed:* scenes `8a-01` to `8a-08` rendered offscreen and read (list, editing, conflict). The narrow, dark and code-language scenes were rendered, not read.

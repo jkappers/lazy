@@ -1,4 +1,4 @@
-//! The history of the open page (D42, task 8.4): the list of kept versions, the text of the one
+//! The history of the open page (D55, task 8.4): the list of kept versions, the text of the one
 //! chosen, and making it current.
 //!
 //! Restoring is a save: it names the revision the page is at, so it is refused here while the

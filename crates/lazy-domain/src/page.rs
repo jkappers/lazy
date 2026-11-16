@@ -1,6 +1,6 @@
 //! Pages: long-form markdown documents that live in one channel.
 //!
-//! A page's body is markdown text (D42). Who may do what follows the channel the page is in, so
+//! A page's body is markdown text (D55). Who may do what follows the channel the page is in, so
 //! a page needs no access rules of its own.
 
 use crate::PageId;

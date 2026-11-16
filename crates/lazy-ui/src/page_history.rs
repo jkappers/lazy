@@ -1,4 +1,4 @@
-//! The words and grouping of a page's history (D42, task 8.4): versions listed under the day they
+//! The words and grouping of a page's history (D55, task 8.4): versions listed under the day they
 //! were kept, each saying what it was kept for.
 
 use jiff::civil::Date;

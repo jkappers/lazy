@@ -1,4 +1,4 @@
-//! The trash, moving, and searching of pages in the core (D42, task 8.7).
+//! The trash, moving, and searching of pages in the core (D55, task 8.7).
 
 mod common;
 

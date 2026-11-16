@@ -190,6 +190,23 @@ impl Debug for Frame<'_> {
                 .field("code", code)
                 .field("message", &Text(message))
                 .finish(),
+            ServerFrame::Presence {
+                workspace_id,
+                online,
+            } => f
+                .debug_struct("Presence")
+                .field("workspace", workspace_id)
+                .field("online", &online.len())
+                .finish(),
+            ServerFrame::PresenceChanged {
+                workspace_id,
+                online,
+                ..
+            } => f
+                .debug_struct("PresenceChanged")
+                .field("workspace", workspace_id)
+                .field("online", online)
+                .finish(),
         }
     }
 }
@@ -237,6 +254,7 @@ impl Debug for crate::model::StartupState {
                 "recent_conversations",
                 &Count("conversations", self.recent_conversations.len()),
             )
+            .field("notification_prompts", &self.notification_prompts)
             .field("appearance", &self.appearance)
             .field("active_workspace", &self.active_workspace)
             .field("problems", &Count("texts", self.problems.len()))

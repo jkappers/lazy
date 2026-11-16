@@ -14,13 +14,13 @@ This document breaks [PLAN.md](PLAN.md) into phases, tasks, and subtasks. Phases
 
 ## Phase order
 
-The delivery order is Phases 0 through 7. Two prototypes start earlier than their phases: the huddle audio proof in Phase 0 and a webhook-posting prototype in Phase 2. Phases 4 and 5 are mostly server and media work and can overlap with Phases 2 and 3 if there is capacity, but each phase gate is still checked in order.
+The delivery order is Phases 0 through 7. Two prototypes start earlier than their phases: the drop-in audio proof in Phase 0 and a webhook-posting prototype in Phase 2. Phases 4 and 5 are mostly server and media work and can overlap with Phases 2 and 3 if there is capacity, but each phase gate is still checked in order.
 
 ---
 
 ## [ ] Phase 0: Foundation
 
-Source: PLAN.md "Requirements and platform constraints", "Architecture", "Huddles", "Native phone preparation".
+Source: PLAN.md "Requirements and platform constraints", "Architecture", "Drop-ins", "Native phone preparation".
 
 Goal: a compiling, CI-checked workspace that launches a native desktop window and has settled the largest unknowns (GPUI pin, Android path, media stack).
 
@@ -57,7 +57,7 @@ Goal: a compiling, CI-checked workspace that launches a native desktop window an
   - [X] Compile the shared crates for iOS and Android targets (`ci` mobile job, green on 2026-10-30, run 41137196338)
 - [X] 0.6 Product semantics and authorization specs
   - [X] Define workspace roles and channel-level permissions (AUTHORIZATION.md)
-  - [X] Write the authorization matrix for mutations, history reads, search, attachments, realtime subscriptions, and huddle joins
+  - [X] Write the authorization matrix for mutations, history reads, search, attachments, realtime subscriptions, and drop-in joins
   - [X] Specify thread notifications, deleted root messages, archived channels, private-channel invitations, and membership removal
   - [X] Specify concurrent message edits and unread behavior
   - [X] Specify group-conversation history rules when participants are added (implemented in 2.1)
@@ -65,15 +65,15 @@ Goal: a compiling, CI-checked workspace that launches a native desktop window an
 - [X] 0.7 Design foundations
   - [X] Define semantic design tokens for light and dark themes (color, type, spacing, radius, motion) (`theme.rs`, D26)
   - [X] Specify the core components: button, input, list row, message row, composer, dialog, avatar, badge, menu (realized in `lazy-ui`)
-  - [X] Specify the shell layout: workspace rail, sidebar, timeline, resizable thread pane, huddle dock (the dock itself is specified in HUDDLES.md and built in Phase 5)
+  - [X] Specify the shell layout: workspace rail, sidebar, timeline, resizable thread pane, drop-in dock (the dock itself is specified in DROP_INS.md and built in Phase 5)
   - [X] Produce representative screens at wide, medium, and narrow widths, with simulated content visibly labeled (the `screens` example)
 - [ ] 0.8 Mobile feasibility
   - [X] Confirm the shared crates compile for iOS and Android, and keep that check in CI
   - [ ] Run a minimal GPUI screen on the iOS backend and note rendering, input, accessibility, lifecycle, and power findings
-  - [ ] Check Android backend status at the pinned revision
-  - [ ] If no suitable Android backend exists, estimate the cost of maintaining one
-  - [ ] Document the Android path and the decision it requires
-- [ ] 0.9 Huddle media spike (now HUDDLES.md milestone M0: all-Rust on str0m, as a reusable library, D39)
+  - [X] Check Android backend status at the pinned revision (none: `gpui_ios` exists at `e5bdd01`, no `gpui_android`, and `gpui_platform` has no Android arm)
+  - [ ] If no suitable Android backend exists, estimate the cost of maintaining one (not needed while D49 stands: phones do not use GPUI)
+  - [X] Document the Android path and the decision it requires (D49)
+- [ ] 0.9 Drop-in media spike (now DROP_INS.md milestone M0: all-Rust on str0m, as a reusable library, D39)
   - [ ] Inventory the native libraries, codecs, and OS APIs needed by media adapters, with packaging and licensing notes
   - [ ] Evaluate str0m for the SFU and webrtc-rs for the client transport at candidate versions
   - [ ] Evaluate TURN options, including a Rust implementation
@@ -86,7 +86,7 @@ Goal: a compiling, CI-checked workspace that launches a native desktop window an
 - [ ] 0.11 Phase gate
   - [X] Native launch on every desktop target
   - [X] Shared-core mobile builds pass in CI
-  - [ ] Android path documented
+  - [X] Android path documented (D49)
   - [ ] Two-client audio proof recorded
   - [ ] CI is green and verification outcomes are recorded
 
@@ -276,6 +276,7 @@ Goal: dogfood users can do normal work without developer assistance.
   - [X] Decide where notification decisions are computed
   - [X] Notification preferences: per workspace, per conversation, mute
   - [X] Status and do not disturb
+  - [X] Presence: who is online, from the realtime connections, shown on direct conversations in the sidebar (D45; no away state yet)
   - [X] Thread inbox
   - [X] Desktop notifications through a platform interface (built and tested with a fake notifier)
   - [ ] Verify desktop notifications on a real display: a notification daemon, replace and withdraw, click to open, and the launcher count (manual)
@@ -381,20 +382,24 @@ Goal: generic webhooks and one complete provider integration, with predictable r
 
 ---
 
-## [ ] Phase 5: Huddles
+## [ ] Phase 5: Drop-ins
 
-Source: PLAN.md "Huddles". **The current plan is `HUDDLES.md` (D39):** an all-Rust media stack
+Source: PLAN.md "Drop-ins". **The current plan is `DROP_INS.md` (D39):** an all-Rust media stack
 built as a standalone library (`media/`, `rtc-*` crates) with Lazy as its first host, in
-milestones M0 to M6. The items below remain the checklist; HUDDLES.md says in which milestone each
+milestones M0 to M6. The items below remain the checklist; DROP_INS.md says in which milestone each
 lands.
 
 Goal: group audio, video, and screen sharing at a declared capacity, with media failures isolated from text messaging.
 
+**MVP (D42, 2026-11-01):** a vertical slice with video works end to end in tests (two clients
+through a real SFU and server, `VERIFICATION.md`); the items below are checked only where that
+slice finishes them.
+
 - [ ] 5.1 Server signaling and authorization
-  - [ ] Huddle metadata schema and events
+  - [X] Drop-in metadata schema and events (`drop_ins`, `Conversation.drop_in` through `ConversationUpdated`, kept by the SFU's signed room reports; D44)
   - [ ] Signaling over the realtime connection
-  - [ ] Expiring room credentials
-  - [ ] Enforce conversation membership when joining and while connected
+  - [X] Expiring room credentials (10-minute join tokens signed with a secret shared with the SFU; D42)
+  - [ ] Enforce conversation membership when joining and while connected (joining: done; while connected needs the SFU's admin API)
 - [ ] 5.2 Media service
   - [ ] `lazy-media` process, configuration, and lifecycle
   - [ ] Room and session state machines free of GPUI and platform dependencies
@@ -404,27 +409,29 @@ Goal: group audio, video, and screen sharing at a declared capacity, with media 
   - [ ] Productionize the Phase 0 prototype
   - [ ] Join, leave, and reconnect behavior
 - [ ] 5.4 Multi-person audio through the SFU
-  - [ ] str0m integration (or the stack chosen in Phase 0)
-  - [ ] Forwarding, participant lifecycle, and resource limits
+  - [X] str0m integration (or the stack chosen in Phase 0) (`rtc-sfu`, `rtc-client`; pure-Rust DTLS)
+  - [X] Forwarding, participant lifecycle, and resource limits (rooms, join and leave, a room cap of 12)
   - [ ] TURN deployment for restricted networks
 - [ ] 5.5 Devices and audio quality
   - [ ] Device enumeration, selection, and permissions
   - [ ] Mute, echo cancellation, and noise handling
   - [ ] Reconnect, device removal, Bluetooth, and speakerphone behavior
-  - [ ] Media processing outside the GPUI foreground thread, with bounded buffers
+  - [X] Media processing outside the GPUI foreground thread, with bounded buffers (capture, encode, and decode threads; bounded queues; the UI only draws the newest frame)
 - [ ] 5.6 Screen sharing
   - [ ] Capture adapter for each desktop OS
   - [ ] Source picker, permissions, and a visible sharing indicator
   - [ ] Encoding and subscriber handling
 - [ ] 5.7 Camera video and adaptive quality
   - [ ] Camera adapters
-  - [ ] Codec selection with licensing review
+  - [ ] Codec selection with licensing review (H.264 through OpenH264 from source, kept by the owner on 2026-11-02; the owner signs the AVC pool's licence, D42)
+  - [ ] Pure-Rust H.264 encoder and decoder to replace OpenH264 behind `VideoEncoder`/`VideoDecoder` (the owner's wish, 2026-11-02; after the MVP)
   - [ ] Adaptive quality and per-subscriber layers
-- [ ] 5.8 Huddle UI
+- [ ] 5.8 Drop-in UI
   - [ ] Persistent dock that remains available while navigating
   - [ ] Participant views for audio, video, and screen share
-  - [ ] Join, leave, and device controls with keyboard access and an accessibility pass
-  - [ ] Huddle presence in the sidebar and notifications
+  - [ ] Join, leave, and device controls with keyboard access and an accessibility pass (join, leave, mute, video, and the Devices menu for camera, microphone, and speakers are built and keyboard-operable; the accessibility pass and real-device checks are not done)
+  - [ ] Drop-in presence in the sidebar and notifications (built, D44: a Live mark in the sidebar, Join drop-in in the header, the "started a drop-in" notice with Join, which notifies in direct conversations; checked in tests only, not with a real desktop notification or on a deployed call server)
+  - [X] "Started" and "ended" notices, and notices for joins, leaves, and channel changes (quiet: not unread, never notify; D44)
 - [ ] 5.9 Failure handling
   - [ ] Report and recover from media failure without interrupting text messaging
   - [ ] Sleep/wake, network loss, and permission denial handling
@@ -433,12 +440,12 @@ Goal: group audio, video, and screen sharing at a declared capacity, with media 
   - [ ] Synthetic-client load tests at capacity
   - [ ] Network tests: loss, latency, and restricted networks
   - [ ] Device tests: Bluetooth, speakerphone echo, device removal, permission denial, sleep/wake
-  - [ ] Measure huddle join latency on the reference network
+  - [ ] Measure drop-in join latency on the reference network
 - [ ] 5.11 Security description
-  - [ ] Document transport encryption accurately, without claiming end-to-end encryption
+  - [X] Document transport encryption accurately, without claiming end-to-end encryption (`DEPLOY.md` Drop-ins, `rtc-sfu` docs, D42)
 - [ ] 5.12 Phase gate
   - [ ] Declared participant capacity passes network and device tests
-  - [ ] Huddle join p95 below 3 seconds on the reference network
+  - [ ] Drop-in join p95 below 3 seconds on the reference network
   - [ ] Verification outcomes recorded
 
 ---
@@ -484,7 +491,7 @@ Goal: a signed, supportable desktop release.
   - [ ] Operational targets from load and recovery exercises
   - [ ] Support procedures
 - [ ] 6.7 Security review
-  - [ ] Authorization audit across mutations, history, search, attachments, subscriptions, and huddle joins
+  - [ ] Authorization audit across mutations, history, search, attachments, subscriptions, and drop-in joins
   - [ ] Fuzz parsers at trust boundaries (message documents, webhook payloads)
   - [ ] Dependency advisory review
   - [ ] Rate limiting and abuse controls
@@ -505,12 +512,12 @@ Goal: a signed, supportable desktop release.
 
 Source: PLAN.md "Native phone preparation".
 
-Goal: native iOS and Android clients on the shared core. Estimate the calendar after Phase 0 establishes the media and Android costs.
+Goal: iOS and Android clients on the shared core that advance with the web client: the web client in a thin native shell (D49). Estimate the calendar after Phase 0 establishes the media costs.
 
 - [ ] 7.1 Platform decisions
-  - [ ] Resolve the Android feasibility gate from Phase 0 against the current GPUI state
-  - [ ] If no suitable backend exists, estimate and approve the maintenance work as its own project
-  - [ ] Any proposal to replace GPUI goes back to the product owner as a requirement change
+  - [X] Resolve the Android feasibility gate from Phase 0 against the current GPUI state (no backend at the pinned revision; D49)
+  - [X] Any proposal to replace GPUI goes back to the product owner as a requirement change (the owner decided, D49)
+  - [ ] Who runs the push relay, and what a push carries (D49)
 - [ ] 7.2 Platform interface implementations
   - [ ] Secure credential storage
   - [ ] Notifications and push registration
@@ -523,16 +530,18 @@ Goal: native iOS and Android clients on the shared core. Estimate the calendar a
   - [ ] Decide push payload content with privacy in mind
 - [ ] 7.4 Mobile UI
   - [ ] Navigation from conversation list to timeline to thread
-  - [ ] Touch-sized controls, safe areas, and keyboard avoidance
+  - [ ] Touch-sized controls, safe areas, and keyboard avoidance (built and checked in phone-sized Chromium, D49; the real keyboard passed on an Android emulator; not yet on a real phone, iOS, or a device with a notch)
   - [ ] Compact call surface
   - [ ] Shared design tokens with adapted layouts
 - [ ] 7.5 iOS delivery
+  - [X] Shell built (`mobile/ios`, D49; `scripts/ios.sh test` passed on a simulator, with the keyboard's Send key still open; see VERIFICATION.md)
   - [ ] Build, sign, and distribute test builds
   - [ ] Physical-device verification
 - [ ] 7.6 Android delivery
+  - [X] Shell built (`mobile/android`, D49; `scripts/android.sh test` passed end to end on an accelerated emulator; see VERIFICATION.md)
   - [ ] Build, sign, and distribute test builds
   - [ ] Physical-device verification
-- [ ] 7.7 Mobile huddles
+- [ ] 7.7 Mobile drop-ins
   - [ ] Platform media adapters for audio routing, camera, and screen capture
   - [ ] Interruption, route change, and background behavior
 - [ ] 7.8 Mobile quality
@@ -540,21 +549,34 @@ Goal: native iOS and Android clients on the shared core. Estimate the calendar a
   - [ ] Power and thermal checks
   - [ ] Lifecycle tests: suspend, resume, and process death
 - [ ] 7.9 Phase gate
-  - [ ] Physical-device messaging, push, lifecycle, accessibility, and huddle verification
+  - [ ] Physical-device messaging, push, lifecycle, accessibility, and drop-in verification
   - [ ] Verification outcomes recorded
 
 ---
 
+## [ ] Web client (D47)
+
+Goal: Lazy in a browser for people who cannot install the app, served by the server, signed in with a normal account, covering everyday messaging; drop-ins and administration stay in the app.
+
+- [X] Server: sign-in, registration, and sign-out that keep the session in an `HttpOnly`, `SameSite=Strict` cookie; every authenticated route accepts it, with the cross-site checks (header, `Origin`, the WebSocket's origin)
+- [X] Server: the built client served under `/web/` with a strict content security policy, precompressed, from `LAZY_WEB_DIR`
+- [X] `crates/lazy-web`: the shared core in WebAssembly, a runtime on `fetch`, WebSocket, and `localStorage`, and screens drawn as escaped HTML
+- [X] Everyday messaging in a real browser: sign in, conversations, sending with Markdown, mentions, and emoji, editing, deleting, reactions, threads, files and pictures, direct and group conversations, channels (browse, join, create, leave, topic, rename), search, Jump to, unread counts, presence, notifications offer, sign-out
+- [X] Build: `scripts/build-web.sh`, and the Docker image builds and serves it
+- [X] The account menu (D48): the username shown, Settings a page at a time, and changing a password (server, core, app, and web)
+- [ ] Deployed behind HTTPS (Coolify) and used by a person
+- [ ] Firefox and Safari, a phone, and a screen reader
+
 ## [ ] Phase 8: Pages
 
-Source: the "pages" of Corpus (`~/Projects/corpus`), without its boards. D42.
+Source: the "pages" of Corpus (`~/Projects/corpus`), without its boards. D55.
 
 Goal: long-form markdown documents that live in a channel, with a rich editor, autosave, history, notes, files, and a trash. Corpus has no co-editing, page tree, backlinks, templates, or export, so none are built.
 
-- [ ] 8.1 Core pages (D42)
+- [ ] 8.1 Core pages (D55)
   - [X] Domain: `PageId`, limits, title and body rules, who may do what (`lazy-domain::page`)
   - [X] Protocol: create, list, get, save, trash, restore, and purge, with no new events and no version bump
-  - [X] Server: migration 0026, `pages.rs`, routes, revisions with `stale_revision`, repeat-safe saves, 30-day trash pruning
+  - [X] Server: migration 0029, `pages.rs`, routes, revisions with `stale_revision`, repeat-safe saves, 30-day trash pruning
   - [X] Server tests (`lazy-server/tests/pages.rs`)
   - [X] Client core: `Input`, `Effect`, and `Change` for pages (list, create, open, edit, save, conflict, reload, trash)
   - [X] Unsaved page edits kept on disk across a crash or quit (the encrypted drafts file; they come back as unsaved edits, or as a conflict if the page moved on; the in-memory core resends an unknown outcome with the same operation id)
@@ -578,26 +600,26 @@ Goal: long-form markdown documents that live in a channel, with a rich editor, a
   - [X] A guard against closing the window with unsaved edits: they are saved first and the window closes when the save lands; edits that cannot be saved hold the close up once
   - [X] Unknown outcomes reconciled without a fresh operation (a save, a restore, a move, and a note change are each sent again with the same id)
 - [X] 8.4 Versions
-  - [X] Server: migration 0027, a version kept before an update (at most one in 5 minutes, skipped when unchanged), 100 per page, list, get, and restore with a `pre_restore` version
+  - [X] Server: migration 0030, a version kept before an update (at most one in 5 minutes, skipped when unchanged), 100 per page, list, get, and restore with a `pre_restore` version
   - [X] Client core, runtime, and an end-to-end test: list, preview, and restore versions
   - [X] UI: history panel grouped by day, preview, confirm restore, disabled while there are unsaved edits
 - [X] 8.5 Notes
-  - [X] Server: migration 0028, notes anchored to a quote and range, an assignee, replies, done and open again, and the inbox with its count
+  - [X] Server: migration 0031, notes anchored to a quote and range, an assignee, replies, done and open again, and the inbox with its count
   - [X] Client core, runtime, and an end-to-end test: a page's notes (asked for when it opens, kept on screen while refreshed), add, answer, change, finish, remove, and the inbox with its open count
   - [X] UI: add a note from the selection (Cmd/Ctrl+Alt+M or the Add note button), highlights where a note's quote is found in the preview, a notes panel (answer, edit, finish, delete) with an open count on its button, and the inbox view with a sidebar badge, an Open/Done switch, and Go to page
   - [X] Reassign an existing note from its card
   - [X] The sidebar badge catches up with notes others assign within 5 minutes (the open count is asked for again on the clock)
   - [X] A desktop notification when a note is assigned: no pushed event; the 5-minute count refresh tells the person when the open count rose while the inbox is closed (`Effect::NotifyNotes`, one notification that a newer one replaces, a click opens the inbox). Not seen on a real display (manual).
 - [X] 8.6 Files
-  - [X] Server: a page's files (an attachment with a page instead of a message; migration 0030), upload checked like writing the page, read by whoever can read the channel, a workspace library with name and kind filters, removal, files following a moved page, and removal with the page
+  - [X] Server: a page's files (an attachment with a page instead of a message; migration 0033), upload checked like writing the page, read by whoever can read the channel, a workspace library with name and kind filters, removal, files following a moved page, and removal with the page
   - [X] Client core, runtime, and an end-to-end test: add a file to the open page (from disk or pasted bytes, sent again with the same id after an unknown outcome), the library with name and kind search, and removal
   - [X] UI: attach a file (button, slash command, paste), a link or picture written at the caret, the files library view (name search, All/Pictures/Documents, Go to page, Download, Delete after confirming), and pictures drawn in the preview
 - [X] 8.7 Trash, move, and search
-  - [X] Server: move a page to another channel (checked like a save, needs both channels), and a workspace search over titles and bodies (migration 0029)
+  - [X] Server: move a page to another channel (checked like a save, needs both channels), and a workspace search over titles and bodies (migration 0032)
   - [X] Client core, runtime, and an end-to-end test: the trash list, restore and purge, move, and search
   - [X] UI: a trash view with days left, Restore and Delete forever (after confirming), Move to a channel from the editor, and a search box on the list that finds pages across the workspace
 - [X] 8.8 Audit and API: audit log, bot scopes, and MCP
-  - [X] Server: the audit log (migration 0031; edits within ten minutes are one entry; admins and owners read it; pruned after a year)
+  - [X] Server: the audit log (migration 0034; edits within ten minutes are one entry; admins and owners read it; pruned after a year)
   - [X] Client core, runtime, UI, and an end-to-end test: an Activity view on the pages list for admins and owners, newest first, older on request
   - [X] Apps: `pages:read` and `pages:write` scopes
   - [X] MCP endpoint (`/v1/bot/mcp`, three protocol revisions, twelve tools) checked against the specification
@@ -615,7 +637,7 @@ Resolve each by the task that needs it and record the answer in `llm-docs/`.
 | Decision | Needed by |
 | --- | --- |
 | Desktop OS targets and minimum versions | 0.2 |
-| Android path (use, maintain, or revisit a backend) | 0.8, 7.1 |
+| Android path (decided, D49: the web client in a shell, no GPUI on phones) | 0.8, 7.1 |
 | Media stack: str0m, webrtc-rs, and TURN implementation | 0.9, 5.4 |
 | Reference hardware, network conditions, and region | 0.10 |
 | Sign-in method | 1.1 |
