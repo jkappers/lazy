@@ -645,9 +645,9 @@ Goal: long-form markdown documents in spaces, with a live-styled editor, autosav
   - [X] Views: the Wiki group in the sidebar, the pages list with space filter and search, spaces and a space's settings, a page with its bar, notes, history, files, trash, and activity
   - [X] Read view and preview from `page_markdown`
 - [ ] 8.12 The live-styled editor on the web (D57)
-  - [ ] CodeMirror 6, vendored and pinned, with marks styled and hidden off the caret's line
-  - [ ] Block widgets: task boxes, rules, pictures, tables, alerts, code blocks
-  - [ ] The slash menu, `@` page links, formatting keys, the format bar, pasting and dropping files
+  - [X] CodeMirror 6, vendored and pinned, with marks styled and hidden off the caret's line
+  - [ ] Block widgets: task boxes, rules, pictures, tables, alerts, code blocks (task boxes, rules, alerts, and code blocks done; a page's pictures drawn but not yet tried; tables are styled source, not drawn)
+  - [ ] The slash menu, `@` page links, formatting keys, the format bar, pasting and dropping files (slash menu, `@` links, and the keys done; no format bar; files not yet tried in a browser)
   - [ ] IME and selection checked by hand and recorded
 - [ ] 8.13 Web gate: Playwright (`tests/browser/pages.mjs`), screenshots read light and dark, and verification recorded
 

@@ -13,6 +13,7 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::Closure;
 use web_sys::{Element, Event, HtmlInputElement, HtmlSelectElement, HtmlTextAreaElement};
 
+use super::editor::call;
 use super::{App, by_id, confirm, document, set_class, set_hidden, textarea};
 use crate::route::Wiki;
 use crate::view::wiki::PagePanel;
@@ -209,8 +210,58 @@ impl App {
             self.ui.borrow_mut().new_space = false;
             self.go_wiki(Wiki::Space(space));
         }
+        self.insert_finished_uploads();
         if wanted && !self.autosave_pending.get() {
             self.schedule_autosave();
+        }
+    }
+
+    /// Writes the link or picture of each file the server now has into the page, at the caret,
+    /// and lets go of the upload. A failed upload stays until it is dismissed.
+    fn insert_finished_uploads(self: &std::rc::Rc<Self>) {
+        let done: Vec<lazy_protocol::Attachment> = self
+            .core
+            .borrow()
+            .page_uploads()
+            .iter()
+            .filter_map(|upload| match &upload.state {
+                lazy_client_core::PageUploadState::Done(attachment) => Some(attachment.clone()),
+                _ => None,
+            })
+            .collect();
+        for attachment in done {
+            let address = lazy_domain::page::file_link(attachment.id);
+            let label = attachment.name.replace('[', "\\[").replace(']', "\\]");
+            let text = if attachment.media_type.starts_with("image/") {
+                format!("![{label}]({address})")
+            } else {
+                format!("[{label}]({address})")
+            };
+            match self.editor() {
+                Some(editor) => {
+                    call(
+                        &editor,
+                        "insertBlock",
+                        &[&wasm_bindgen::JsValue::from_str(&text)],
+                    );
+                }
+                None => {
+                    if let Some(body) = textarea("page-body") {
+                        let value = body.value();
+                        let joined = if value.trim().is_empty() {
+                            format!("{text}\n")
+                        } else {
+                            format!("{}\n\n{text}\n", value.trim_end())
+                        };
+                        body.set_value(&joined);
+                        self.dispatch(Input::EditPage {
+                            title: None,
+                            body: Some(joined),
+                        });
+                    }
+                }
+            }
+            self.dispatch(Input::DismissPageUpload(attachment.id));
         }
     }
 
@@ -328,12 +379,18 @@ impl App {
             title.set_read_only(!writable);
             super::autosize(title);
         }
-        if let Some(body) = &body {
-            if body.value() != open.body {
-                body.set_value(&open.body);
+        match self.editor() {
+            Some(editor) => self.sync_editor(&editor),
+            None => {
+                if let Some(body) = &body {
+                    if body.value() != open.body {
+                        body.set_value(&open.body);
+                    }
+                    body.set_read_only(!writable);
+                    super::autosize(body);
+                }
+                self.load_editor();
             }
-            body.set_read_only(!writable);
-            super::autosize(body);
         }
         let reading = preview || !writable;
         set_hidden(&by_id("page-editor"), reading);
@@ -579,12 +636,27 @@ impl App {
 
     /// The words chosen in the page become the quote of a new note.
     fn start_note(self: &std::rc::Rc<Self>) {
-        let Some(body) = textarea("page-body") else {
-            return;
+        let (text, start, end) = match self.editor() {
+            Some(editor) => {
+                let text = self
+                    .core
+                    .borrow()
+                    .open_page()
+                    .map(|open| open.body.clone())
+                    .unwrap_or_default();
+                let range = js_sys::Array::from(&call(&editor, "selection", &[]));
+                let at = |i| range.get(i).as_f64().unwrap_or(0.0) as u32;
+                (text, at(0), at(1))
+            }
+            None => {
+                let Some(body) = textarea("page-body") else {
+                    return;
+                };
+                let start = body.selection_start().ok().flatten().unwrap_or(0);
+                let end = body.selection_end().ok().flatten().unwrap_or(0);
+                (body.value(), start, end)
+            }
         };
-        let text = body.value();
-        let start = body.selection_start().ok().flatten().unwrap_or(0);
-        let end = body.selection_end().ok().flatten().unwrap_or(0);
         let (from, to) = (
             byte_offset(&text, start.min(end)),
             byte_offset(&text, start.max(end)),
@@ -843,9 +915,16 @@ impl App {
                 .active_element()
                 .is_some_and(|e| e.id() == "page-title")
         {
-            if let Some(body) = textarea("page-body") {
-                let _ = body.focus();
-                let _ = body.set_selection_range(0, 0);
+            match self.editor() {
+                Some(editor) => {
+                    call(&editor, "focus", &[]);
+                }
+                None => {
+                    if let Some(body) = textarea("page-body") {
+                        let _ = body.focus();
+                        let _ = body.set_selection_range(0, 0);
+                    }
+                }
             }
             return true;
         }

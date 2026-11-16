@@ -834,3 +834,64 @@ button.small.danger { border-color: var(--danger); }
 }
 .wiki-body .empty { padding: 48px 24px; }
 .wiki-body .empty p + p { margin-top: 14px; }
+
+/* ----- The page editor (D57): the markdown, styled as the page reads ----- */
+#page-editor .cm-editor { background: none; color: var(--text); font-size: 16px; line-height: 1.65; }
+#page-editor .cm-editor.cm-focused { outline: none; }
+#page-editor .cm-scroller { font-family: "DM Sans", system-ui, sans-serif; line-height: inherit; overflow: visible; }
+#page-editor .cm-content { padding: 0 0 40vh; min-height: 50vh; caret-color: var(--accent); }
+#page-editor .cm-line { padding: 0; }
+#page-editor .cm-cursor { border-left: 2px solid var(--accent); }
+#page-editor .cm-selectionBackground, #page-editor .cm-focused .cm-selectionBackground { background: color-mix(in srgb, var(--accent) 22%, transparent) !important; }
+#page-editor .cm-placeholder { color: var(--muted); opacity: .7; }
+/* Marks show faintly on the line being written, and not at all elsewhere. */
+#page-editor .cm-md-mark { color: var(--muted); opacity: .55; font-weight: 400; font-style: normal; }
+#page-editor .cm-h { font-family: "Nunito", "DM Sans", sans-serif; font-weight: 700; line-height: 1.3; }
+#page-editor .cm-line.cm-h1 { font-size: 27px; padding-top: 18px !important; }
+#page-editor .cm-line.cm-h2 { font-size: 23px; padding-top: 16px !important; }
+#page-editor .cm-line.cm-h3 { font-size: 19px; padding-top: 12px !important; }
+#page-editor .cm-line.cm-h4, #page-editor .cm-line.cm-h5, #page-editor .cm-line.cm-h6 { font-size: 16px; padding-top: 8px !important; }
+#page-editor .cm-strong { font-weight: 700; }
+#page-editor .cm-em { font-style: italic; }
+#page-editor .cm-strike { text-decoration: line-through; color: var(--muted); }
+#page-editor .cm-icode { font-family: "Lilex", ui-monospace, monospace; font-size: 14px; background: var(--code); border-radius: 4px; padding: 1px 3px; }
+#page-editor .cm-link { color: var(--accent); text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--accent) 45%, transparent); text-underline-offset: 2px; }
+#page-editor .cm-page-link { font-weight: 600; text-decoration-style: solid; }
+#page-editor .cm-image-source { font-size: 14px; }
+#page-editor .cm-bullet { display: inline-block; width: 1.1em; color: var(--muted); font-weight: 700; }
+#page-editor .cm-list-mark { color: var(--muted); }
+#page-editor .cm-task-box {
+  display: inline-block; width: 16px; height: 16px; margin: 0 8px 0 0; vertical-align: -2px; cursor: pointer;
+  border: 1.5px solid var(--border-strong); border-radius: 4px; background: var(--raised);
+}
+#page-editor .cm-task-box.on { background: var(--accent); border-color: var(--accent); position: relative; }
+#page-editor .cm-task-box.on::after { content: ""; position: absolute; left: 4px; top: 1px; width: 4px; height: 8px; border: solid var(--on-accent); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+#page-editor .cm-line.cm-task-done { color: var(--muted); }
+#page-editor .cm-line.cm-quote { border-left: 3px solid var(--quote); padding-left: 14px !important; color: var(--muted); }
+#page-editor .cm-line.cm-alert { border-left: 4px solid var(--accent); background: var(--accent-surface); color: var(--text); padding: 0 14px !important; }
+#page-editor .cm-line.cm-alert-head { padding-top: 8px !important; font-weight: 700; font-size: 13px; }
+#page-editor .cm-line.cm-alert:not(:has(+ .cm-alert)) { padding-bottom: 8px !important; }
+#page-editor .cm-line.cm-alert-tip { border-left-color: var(--success); }
+#page-editor .cm-line.cm-alert-important { border-left-color: var(--t2); }
+#page-editor .cm-line.cm-alert-warning { border-left-color: var(--warning); background: var(--warning-surface); }
+#page-editor .cm-line.cm-alert-caution { border-left-color: var(--danger); background: var(--danger-surface); }
+#page-editor .cm-alert-label { font-weight: 700; }
+#page-editor .cm-line.cm-code { font-family: "Lilex", ui-monospace, monospace; font-size: 13.5px; line-height: 1.55; background: var(--code); padding: 0 14px !important; }
+#page-editor .cm-line.cm-code-first { border-radius: var(--radius) var(--radius) 0 0; padding-top: 6px !important; }
+#page-editor .cm-line.cm-code-last { border-radius: 0 0 var(--radius) var(--radius); padding-bottom: 6px !important; }
+#page-editor .cm-code-label { font-family: "DM Sans", system-ui, sans-serif; font-size: 12px; font-weight: 600; color: var(--muted); }
+#page-editor .cm-line.cm-table { font-family: "Lilex", ui-monospace, monospace; font-size: 13.5px; white-space: pre; }
+#page-editor .cm-rule { display: inline-block; width: 100%; height: 1px; background: var(--border); vertical-align: middle; }
+#page-editor .cm-picture { display: block; height: auto; max-width: 100%; border-radius: var(--radius-small); margin: 6px 0; }
+#page-editor .cm-picture.w25 { width: 25%; } .cm-picture.w50 { width: 50%; } .cm-picture.w75 { width: 75%; } .cm-picture.w100 { width: 100%; }
+#page-editor .cm-picture.al-center { margin-left: auto; margin-right: auto; } .cm-picture.al-right { margin-left: auto; }
+#page-editor .cm-note-mark { background: var(--mention-row); box-shadow: 0 2px 0 var(--mention-bar); border-radius: 2px; }
+/* The slash menu and the page picker (inside the editor). */
+#page-editor .cm-tooltip.cm-tooltip-autocomplete { background: var(--raised); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: 0 8px 26px rgb(0 0 0 / .18); padding: 4px; font-family: "DM Sans", system-ui, sans-serif; }
+#page-editor .cm-tooltip-autocomplete > ul { max-height: 300px; min-width: 240px; }
+#page-editor .cm-tooltip-autocomplete > ul > li { padding: 6px 10px !important; border-radius: var(--radius-small); font-size: 14px; line-height: 1.3; }
+#page-editor .cm-tooltip-autocomplete > ul > li[aria-selected] { background: var(--accent-surface) !important; color: var(--text) !important; }
+#page-editor .cm-completionDetail { margin-left: 12px; color: var(--muted); font-style: normal !important; font-size: 12px; }
+#page-editor .cm-completionMatchedText { text-decoration: none !important; font-weight: 700; }
+#page-editor .cm-line.cm-fold { font-size: 1px; line-height: 6px; }
+#page-editor .cm-tooltip-autocomplete > ul { font-family: "DM Sans", system-ui, sans-serif; }

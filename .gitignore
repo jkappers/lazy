@@ -7,3 +7,4 @@
 
 # Regenerable brand-kit archives (rebuild with branding/source/package_brand.py)
 /branding/*.zip
+/crates/lazy-web/editor/node_modules/

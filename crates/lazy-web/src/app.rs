@@ -39,6 +39,7 @@ use crate::view::time::BrowserClock;
 use crate::view::timeline::{Place, Row};
 use crate::view::{self, AuthPath, Dialog, Menu, PickerFor, Setup, Suggesting, Ui};
 
+mod editor;
 mod wiki;
 
 /// How often the core is told the time when nothing else happens.
@@ -121,6 +122,10 @@ pub(crate) struct App {
     autosave_pending: Cell<bool>,
     /// Counts keystrokes in the wiki's search; only the last one's search is sent.
     search_epoch: Cell<u32>,
+    /// The page editor (D57), once its script has loaded and it is on the page.
+    editor: RefCell<Option<JsValue>>,
+    editor_loading: Cell<bool>,
+    editor_sent: RefCell<editor::EditorSent>,
 }
 
 thread_local! {
@@ -188,6 +193,7 @@ fn set_sheet(name: &'static str, css: Option<&str>) {
     };
     SHEETS.with(|sheets| {
         let mut sheets = sheets.borrow_mut();
+        let mut removed = None;
         match css {
             Some(css) => {
                 if !sheets.contains_key(name) {
@@ -212,10 +218,21 @@ fn set_sheet(name: &'static str, css: Option<&str>) {
                 }
             }
             None => {
-                sheets.remove(name);
+                if let Some(gone) = sheets.remove(name) {
+                    removed = Some(gone);
+                }
             }
         }
+        // Others' sheets (the page editor's, D57) stay, ahead of these two.
+        let ours: Vec<&JsValue> = sheets.values().chain(removed.as_ref()).collect();
         let adopted = Array::new();
+        if let Ok(current) = Reflect::get(&document(), &"adoptedStyleSheets".into()) {
+            for sheet in Array::from(&current).iter() {
+                if !ours.iter().any(|mine| **mine == sheet) {
+                    adopted.push(&sheet);
+                }
+            }
+        }
         for key in ["brand", "preview"] {
             if let Some(sheet) = sheets.get(key) {
                 adopted.push(sheet);
@@ -335,6 +352,9 @@ pub(crate) fn start() {
         autosave_epoch: Cell::new(0),
         autosave_pending: Cell::new(false),
         search_epoch: Cell::new(0),
+        editor: RefCell::new(None),
+        editor_loading: Cell::new(false),
+        editor_sent: RefCell::new(editor::EditorSent::default()),
     });
     let runtime = Runtime::new(Rc::new(dispatch));
     let startup = runtime.startup_state();
