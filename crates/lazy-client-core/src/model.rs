@@ -555,7 +555,6 @@ pub struct MessageExcerpt {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PageDraft {
     pub page: lazy_domain::PageId,
-    pub conversation: ConversationId,
     pub base_revision: u32,
     pub title: String,
     pub body: String,

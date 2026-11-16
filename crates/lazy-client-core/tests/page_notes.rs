@@ -56,14 +56,18 @@ fn with_notes() -> Setup {
     let id = PageId::generate();
     let page = Page {
         id,
-        conversation_id: world.channel.id,
+        space_id: world.space,
+        space_name: "General".into(),
         creator_id: world.me.id,
         title: "Plan".into(),
         body: "# Plan\n\nShip it.".into(),
         revision: 1,
         created_at: at(1_000),
         updated_at: at(1_001),
+        updated_by: world.me.id,
         trashed_at: None,
+        can_edit: true,
+        can_purge: true,
     };
     driver.send(Input::OpenPage { page: id });
     let out = driver.send(Input::PageLoaded {
@@ -146,14 +150,18 @@ fn a_page_asks_for_its_notes_and_shows_them_or_the_failure() {
         page: id,
         result: Ok(Page {
             id,
-            conversation_id: world.channel.id,
+            space_id: world.space,
+            space_name: "General".into(),
             creator_id: world.me.id,
             title: "T".into(),
             body: String::new(),
             revision: 1,
             created_at: at(1),
             updated_at: at(1),
+            updated_by: world.me.id,
             trashed_at: None,
+            can_edit: true,
+            can_purge: true,
         }),
     });
     driver.send(Input::NotesLoaded {
@@ -423,7 +431,8 @@ fn inbox_note(setup: &Setup, body: &str, created: i64) -> InboxNote {
     InboxNote {
         note: note(setup.page.id, setup.world.me.id, body, created),
         page_title: "Plan".into(),
-        conversation_id: setup.world.channel.id,
+        space_id: setup.world.space,
+        space_name: "General".into(),
     }
 }
 
@@ -558,7 +567,8 @@ fn a_note_is_finished_from_the_inbox_with_no_page_open() {
     let mut item = InboxNote {
         note: note(page, world.me.id, "q", 6_000),
         page_title: "Plan".into(),
-        conversation_id: world.channel.id,
+        space_id: world.space,
+        space_name: "General".into(),
     };
     driver.send(Input::NoteInboxLoaded {
         workspace,

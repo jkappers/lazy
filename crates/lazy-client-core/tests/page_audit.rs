@@ -11,8 +11,10 @@ use lazy_protocol::{PageAuditAction, PageAuditEntry, PageAuditList};
 fn entry(id: i64, world: &World) -> PageAuditEntry {
     PageAuditEntry {
         id,
-        page_id: PageId::generate(),
-        page_title: format!("Page {id}"),
+        space_id: lazy_domain::SpaceId::generate(),
+        space_name: "General".into(),
+        page_id: Some(PageId::generate()),
+        page_title: Some(format!("Page {id}")),
         actor_id: world.me.id,
         action: PageAuditAction::Updated,
         at: Timestamp::from_offset_date_time(

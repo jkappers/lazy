@@ -35,14 +35,18 @@ fn open_page() -> (Driver, World, Page) {
     let id = PageId::generate();
     let page = Page {
         id,
-        conversation_id: world.channel.id,
+        space_id: world.space,
+        space_name: "General".into(),
         creator_id: world.me.id,
         title: "Docs".into(),
         body: String::new(),
         revision: 1,
         created_at: at(1),
         updated_at: at(1),
+        updated_by: world.me.id,
         trashed_at: None,
+        can_edit: true,
+        can_purge: true,
     };
     driver.send(Input::OpenPage { page: id });
     driver.send(Input::PageLoaded {
@@ -238,7 +242,8 @@ fn file(world: &World, name: &str, created: i64) -> PageFile {
         attachment: attachment(AttachmentId::generate(), name),
         page_id: PageId::generate(),
         page_title: "Docs".into(),
-        conversation_id: world.channel.id,
+        space_id: world.space,
+        space_name: "General".into(),
         uploader_id: UserId::generate(),
         created_at: at(created),
     }

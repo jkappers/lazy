@@ -1,19 +1,18 @@
-//! Pages (D55): creating, listing and reading, saving with revisions, the trash, who may do
-//! what, and the races between savers.
+//! Pages (D55) in spaces (D56): creating, listing and reading, saving with revisions, the trash,
+//! who may do what, and the races between savers.
 
 mod common;
 
 use common::*;
 use futures_util::future::join_all;
 use lazy_domain::{
-    AttachmentId, ConversationId, OperationId, PageId, PageNoteId, PageNoteReplyId, PageVersionId,
-    UserId,
+    AttachmentId, OperationId, PageId, PageNoteId, PageNoteReplyId, PageVersionId, SpaceId, UserId,
 };
 use lazy_protocol::api::paths;
 use lazy_protocol::{
     ErrorCode, Page, PageFileList, PageList, PageNote, PageNoteInbox, PageNoteList,
     PageNoteResponse, PageResponse, PageSearchResponse, PageVersion, PageVersionList,
-    PageVersionReason, PageVersionResponse,
+    PageVersionReason, PageVersionResponse, Space, SpaceResponse,
 };
 use serde_json::json;
 use sqlx::PgPool;
@@ -30,32 +29,67 @@ async fn page_of(response: reqwest::Response) -> Page {
 }
 
 impl App {
+    /// A shared space made by `who` (its manager), with `visibility` "open", "visible", or
+    /// "private".
+    async fn space(&self, who: &Account, name: &str, visibility: &str) -> Space {
+        let response = self
+            .call(
+                reqwest::Method::POST,
+                &paths::spaces(self.workspace_id),
+                who,
+                Some(json!({ "space_id": SpaceId::generate(), "name": name, "visibility": visibility })),
+            )
+            .await;
+        assert!(
+            response.status().is_success(),
+            "space: {}",
+            response.status()
+        );
+        response.json::<SpaceResponse>().await.expect("json").space
+    }
+
+    /// Makes `who` an editor of `space` (straight in the database, as a manager would).
+    async fn add_to_space(&self, space: SpaceId, who: &Account) {
+        sqlx::query(
+            "INSERT INTO space_members (space_id, user_id, role, created_at) \
+             VALUES ($1, $2, 'editor', now()) ON CONFLICT (space_id, user_id) DO NOTHING",
+        )
+        .bind(space.as_uuid())
+        .bind(who.user.id.as_uuid())
+        .execute(&self.pool)
+        .await
+        .expect("add to space");
+    }
+
+    async fn remove_from_space(&self, space: SpaceId, who: &Account) {
+        sqlx::query("DELETE FROM space_members WHERE space_id = $1 AND user_id = $2")
+            .bind(space.as_uuid())
+            .bind(who.user.id.as_uuid())
+            .execute(&self.pool)
+            .await
+            .expect("remove from space");
+    }
+
     async fn create_page_raw(
         &self,
         who: &Account,
-        conversation: ConversationId,
+        space: SpaceId,
         id: PageId,
         title: &str,
         body: &str,
     ) -> reqwest::Response {
         self.call(
             reqwest::Method::POST,
-            &paths::pages(conversation),
+            &paths::pages(self.workspace_id),
             who,
-            Some(json!({ "page_id": id, "title": title, "body": body })),
+            Some(json!({ "page_id": id, "space_id": space, "title": title, "body": body })),
         )
         .await
     }
 
-    async fn create_page(
-        &self,
-        who: &Account,
-        conversation: ConversationId,
-        title: &str,
-        body: &str,
-    ) -> Page {
+    async fn create_page(&self, who: &Account, space: SpaceId, title: &str, body: &str) -> Page {
         page_of(
-            self.create_page_raw(who, conversation, PageId::generate(), title, body)
+            self.create_page_raw(who, space, PageId::generate(), title, body)
                 .await,
         )
         .await
@@ -95,16 +129,14 @@ impl App {
             .await
     }
 
-    async fn list_pages(
-        &self,
-        who: &Account,
-        conversation: ConversationId,
-        trashed: bool,
-    ) -> PageList {
+    async fn list_pages(&self, who: &Account, space: SpaceId, trashed: bool) -> PageList {
         let response = self
             .call(
                 reqwest::Method::GET,
-                &format!("{}?trashed={trashed}", paths::pages(conversation)),
+                &format!(
+                    "{}?space={space}&trashed={trashed}",
+                    paths::pages(self.workspace_id)
+                ),
                 who,
                 None,
             )
@@ -137,32 +169,31 @@ impl App {
 async fn a_page_can_be_created_read_and_listed(pool: PgPool) {
     let app = App::start(pool).await;
     let alice = app.register("alice").await;
+    let general = app.space(&alice, "General", "open").await.id;
 
     let page = app
-        .create_page(&alice, app.general, "  Plan  ", "# Plan\n\nShip it.")
+        .create_page(&alice, general, "  Plan  ", "# Plan\n\nShip it.")
         .await;
     assert_eq!(page.title, "Plan");
     assert_eq!(page.revision, 1);
     assert_eq!(page.creator_id, alice.user.id);
     assert_eq!(page.trashed_at, None);
 
-    let blank = app.create_page(&alice, app.general, "   ", "").await;
+    let blank = app.create_page(&alice, general, "   ", "").await;
     assert_eq!(blank.title, "Untitled");
     assert_eq!(blank.body, "");
 
     let fetched = page_of(app.get_page_raw(&alice, page.id).await).await;
     assert_eq!(fetched, page);
 
-    let list = app.list_pages(&alice, app.general, false).await;
+    let list = app.list_pages(&alice, general, false).await;
     let ids: Vec<_> = list.pages.iter().map(|p| p.id).collect();
     assert_eq!(ids, vec![blank.id, page.id], "newest change first");
-    assert_eq!(list.pages[1].excerpt, "# Plan\n\nShip it.");
-    assert!(
-        app.list_pages(&alice, app.general, true)
-            .await
-            .pages
-            .is_empty()
+    assert_eq!(
+        list.pages[1].excerpt, "Ship it.",
+        "plain text, without the heading that repeats the title"
     );
+    assert!(app.list_pages(&alice, general, true).await.pages.is_empty());
     app.server.shutdown().await.unwrap();
 }
 
@@ -170,43 +201,28 @@ async fn a_page_can_be_created_read_and_listed(pool: PgPool) {
 async fn a_retried_create_is_the_same_create(pool: PgPool) {
     let app = App::start(pool).await;
     let alice = app.register("alice").await;
+    let general = app.space(&alice, "General", "open").await.id;
     let bob = app.register("bob").await;
 
     let id = PageId::generate();
-    let first = page_of(
-        app.create_page_raw(&alice, app.general, id, "A", "body")
-            .await,
-    )
-    .await;
-    let again = page_of(
-        app.create_page_raw(&alice, app.general, id, "A", "body")
-            .await,
-    )
-    .await;
+    let first = page_of(app.create_page_raw(&alice, general, id, "A", "body").await).await;
+    let again = page_of(app.create_page_raw(&alice, general, id, "A", "body").await).await;
     assert_eq!(first, again);
-    assert_eq!(
-        app.list_pages(&alice, app.general, false).await.pages.len(),
-        1
-    );
+    assert_eq!(app.list_pages(&alice, general, false).await.pages.len(), 1);
 
     // Later edits do not make the retry a conflict; it returns the page as it stands.
     let edited = app.save(&alice, &first, json!({ "body": "changed" })).await;
-    let retried = page_of(
-        app.create_page_raw(&alice, app.general, id, "A", "body")
-            .await,
-    )
-    .await;
+    let retried = page_of(app.create_page_raw(&alice, general, id, "A", "body").await).await;
     assert_eq!(retried, edited);
 
     denied(
-        app.create_page_raw(&alice, app.general, id, "A", "different")
+        app.create_page_raw(&alice, general, id, "A", "different")
             .await,
         ErrorCode::Conflict,
     )
     .await;
     denied(
-        app.create_page_raw(&bob, app.general, id, "A", "body")
-            .await,
+        app.create_page_raw(&bob, general, id, "A", "body").await,
         ErrorCode::Conflict,
     )
     .await;
@@ -217,7 +233,8 @@ async fn a_retried_create_is_the_same_create(pool: PgPool) {
 async fn saves_carry_revisions_and_repeat_safely(pool: PgPool) {
     let app = App::start(pool).await;
     let alice = app.register("alice").await;
-    let page = app.create_page(&alice, app.general, "T", "one").await;
+    let general = app.space(&alice, "General", "open").await.id;
+    let page = app.create_page(&alice, general, "T", "one").await;
 
     let operation = OperationId::generate();
     let saved = page_of(
@@ -283,22 +300,17 @@ async fn saves_carry_revisions_and_repeat_safely(pool: PgPool) {
 async fn limits_are_enforced(pool: PgPool) {
     let app = App::start(pool).await;
     let alice = app.register("alice").await;
+    let general = app.space(&alice, "General", "open").await.id;
 
     denied(
-        app.create_page_raw(
-            &alice,
-            app.general,
-            PageId::generate(),
-            &"t".repeat(256),
-            "",
-        )
-        .await,
+        app.create_page_raw(&alice, general, PageId::generate(), &"t".repeat(256), "")
+            .await,
         ErrorCode::InvalidRequest,
     )
     .await;
     // The largest body fits through the request limit; one more character does not.
     let big = "é".repeat(lazy_domain::page::BODY_MAX);
-    let page = app.create_page(&alice, app.general, "Big", &big).await;
+    let page = app.create_page(&alice, general, "Big", &big).await;
     assert_eq!(page.body.chars().count(), lazy_domain::page::BODY_MAX);
     denied(
         app.save_raw(
@@ -332,7 +344,8 @@ async fn limits_are_enforced(pool: PgPool) {
 async fn the_trash_holds_restores_and_purges(pool: PgPool) {
     let app = App::start(pool).await;
     let alice = app.register("alice").await;
-    let page = app.create_page(&alice, app.general, "Gone", "text").await;
+    let general = app.space(&alice, "General", "open").await.id;
+    let page = app.create_page(&alice, general, "Gone", "text").await;
 
     // Only a page in the trash can be purged.
     denied(
@@ -347,15 +360,12 @@ async fn the_trash_holds_restores_and_purges(pool: PgPool) {
     // Trashing again leaves it as it is.
     assert_eq!(page_of(app.trash_raw(&alice, page.id).await).await, trashed);
     assert!(
-        app.list_pages(&alice, app.general, false)
+        app.list_pages(&alice, general, false)
             .await
             .pages
             .is_empty()
     );
-    assert_eq!(
-        app.list_pages(&alice, app.general, true).await.pages.len(),
-        1
-    );
+    assert_eq!(app.list_pages(&alice, general, true).await.pages.len(), 1);
     // Still readable, no longer writable.
     assert_eq!(
         page_of(app.get_page_raw(&alice, page.id).await).await,
@@ -380,10 +390,7 @@ async fn the_trash_holds_restores_and_purges(pool: PgPool) {
         page_of(app.restore_raw(&alice, page.id).await).await,
         restored
     );
-    assert_eq!(
-        app.list_pages(&alice, app.general, false).await.pages.len(),
-        1
-    );
+    assert_eq!(app.list_pages(&alice, general, false).await.pages.len(), 1);
 
     app.trash_raw(&alice, page.id).await;
     assert_eq!(app.purge_raw(&alice, page.id).await.status(), 204);
@@ -396,9 +403,10 @@ async fn the_trash_holds_restores_and_purges(pool: PgPool) {
 async fn old_trash_is_pruned(pool: PgPool) {
     let app = App::start(pool).await;
     let alice = app.register("alice").await;
-    let old = app.create_page(&alice, app.general, "Old", "").await;
-    let recent = app.create_page(&alice, app.general, "Recent", "").await;
-    let live = app.create_page(&alice, app.general, "Live", "").await;
+    let general = app.space(&alice, "General", "open").await.id;
+    let old = app.create_page(&alice, general, "Old", "").await;
+    let recent = app.create_page(&alice, general, "Recent", "").await;
+    let live = app.create_page(&alice, general, "Live", "").await;
     app.trash_raw(&alice, old.id).await;
     app.trash_raw(&alice, recent.id).await;
     sqlx::query("UPDATE pages SET trashed_at = trashed_at - interval '31 days' WHERE id = $1")
@@ -415,7 +423,7 @@ async fn old_trash_is_pruned(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn pages_follow_the_channel(pool: PgPool) {
+async fn pages_follow_the_space(pool: PgPool) {
     let app = App::start(pool).await;
     let owner = app.register("owner").await;
     let alice = app.register("alice").await;
@@ -423,16 +431,19 @@ async fn pages_follow_the_channel(pool: PgPool) {
     let boss = app.register("boss").await;
     app.set_role(&boss, "admin").await;
 
-    // A public channel alice has not joined: she reads, but cannot write.
-    let public = app.create_channel(&owner, "notes", "public").await;
-    let page = app.create_page(&owner, public.id, "Notes", "text").await;
-    assert_eq!(page_of(app.get_page_raw(&alice, page.id).await).await, page);
+    // A visible space alice is not a member of: she reads, but cannot write.
+    let visible = app.space(&owner, "notes", "visible").await;
+    let page = app.create_page(&owner, visible.id, "Notes", "text").await;
+    assert!(page.can_edit);
+    let seen = page_of(app.get_page_raw(&alice, page.id).await).await;
+    assert_eq!((seen.id, seen.revision), (page.id, page.revision));
+    assert!(!seen.can_edit, "the answer says what she may do");
     assert_eq!(
-        app.list_pages(&alice, public.id, false).await.pages.len(),
+        app.list_pages(&alice, visible.id, false).await.pages.len(),
         1
     );
     denied(
-        app.create_page_raw(&alice, public.id, PageId::generate(), "x", "")
+        app.create_page_raw(&alice, visible.id, PageId::generate(), "x", "")
             .await,
         ErrorCode::Forbidden,
     )
@@ -451,20 +462,25 @@ async fn pages_follow_the_channel(pool: PgPool) {
     .await;
     denied(app.trash_raw(&alice, page.id).await, ErrorCode::Forbidden).await;
 
-    // Joined, she writes; anyone in the channel may edit anyone's page.
-    app.add_to_conversation(public.id, &alice).await;
+    // Made an editor, she writes; any editor may edit anyone's page.
+    app.add_to_space(visible.id, &alice).await;
     let edited = app
         .save(&alice, &page, json!({ "body": "alice was here" }))
         .await;
     assert_eq!(edited.creator_id, owner.user.id);
 
-    // A private channel is invisible to someone outside it.
-    let private = app.create_channel(&owner, "secret", "private").await;
+    // A private space is invisible to someone outside it.
+    let private = app.space(&owner, "secret", "private").await;
     let secret = app.create_page(&owner, private.id, "Secret", "shh").await;
     denied(app.get_page_raw(&bob, secret.id).await, ErrorCode::NotFound).await;
     denied(
-        app.call(reqwest::Method::GET, &paths::pages(private.id), &bob, None)
-            .await,
+        app.call(
+            reqwest::Method::GET,
+            &format!("{}?space={}", paths::pages(app.workspace_id), private.id),
+            &bob,
+            None,
+        )
+        .await,
         ErrorCode::NotFound,
     )
     .await;
@@ -475,28 +491,40 @@ async fn pages_follow_the_channel(pool: PgPool) {
     )
     .await;
     denied(app.trash_raw(&bob, secret.id).await, ErrorCode::NotFound).await;
-
-    // An admin who is not in the channel can moderate: trash and purge, but not write.
-    let moderated = app.create_page(&owner, public.id, "Spam", "").await;
-    denied(
-        app.save_raw(
-            &boss,
-            &moderated,
-            OperationId::generate(),
-            1,
-            json!({ "body": "x" }),
-        )
-        .await,
-        ErrorCode::Forbidden,
-    )
-    .await;
     assert!(
-        page_of(app.trash_raw(&boss, moderated.id).await)
+        app.list_pages(&bob, visible.id, false)
+            .await
+            .pages
+            .iter()
+            .all(|listed| listed.id != secret.id)
+    );
+
+    // An admin governs every shared space, private ones included: reads, writes, removes.
+    let governed = app.save(&boss, &secret, json!({ "body": "seen" })).await;
+    assert_eq!(governed.body, "seen");
+    let spam = app.create_page(&owner, visible.id, "Spam", "").await;
+    assert!(
+        page_of(app.trash_raw(&boss, spam.id).await)
             .await
             .trashed_at
             .is_some()
     );
-    assert_eq!(app.purge_raw(&boss, moderated.id).await.status(), 204);
+    assert_eq!(app.purge_raw(&boss, spam.id).await.status(), 204);
+
+    // A personal space is its owner's alone: not even an admin can open it.
+    let mine = page_of(
+        app.call(
+            reqwest::Method::POST,
+            &paths::pages(app.workspace_id),
+            &owner,
+            Some(json!({ "page_id": PageId::generate(), "title": "Diary", "body": "" })),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(mine.space_name, "My space");
+    denied(app.get_page_raw(&boss, mine.id).await, ErrorCode::NotFound).await;
+    denied(app.get_page_raw(&alice, mine.id).await, ErrorCode::NotFound).await;
     app.server.shutdown().await.unwrap();
 }
 
@@ -505,11 +533,11 @@ async fn a_page_follows_a_member_who_leaves(pool: PgPool) {
     let app = App::start(pool).await;
     let owner = app.register("owner").await;
     let alice = app.register("alice").await;
-    let private = app.create_channel(&owner, "team", "private").await;
-    app.add_to_conversation(private.id, &alice).await;
+    let private = app.space(&owner, "team", "private").await;
+    app.add_to_space(private.id, &alice).await;
     let page = app.create_page(&alice, private.id, "Mine", "text").await;
 
-    app.remove_from_conversation(private.id, &alice).await;
+    app.remove_from_space(private.id, &alice).await;
     denied(app.get_page_raw(&alice, page.id).await, ErrorCode::NotFound).await;
     denied(
         app.save_raw(
@@ -530,7 +558,8 @@ async fn a_page_follows_a_member_who_leaves(pool: PgPool) {
 async fn simultaneous_saves_from_one_revision_let_one_win(pool: PgPool) {
     let app = App::start(pool).await;
     let alice = app.register("alice").await;
-    let page = app.create_page(&alice, app.general, "Race", "start").await;
+    let general = app.space(&alice, "General", "open").await.id;
+    let page = app.create_page(&alice, general, "Race", "start").await;
 
     let saves = (0..8).map(|n| {
         let app = &app;
@@ -643,7 +672,8 @@ impl App {
 async fn an_edit_keeps_the_page_as_it_was_at_most_once_in_five_minutes(pool: PgPool) {
     let app = App::start(pool).await;
     let alice = app.register("alice").await;
-    let page = app.create_page(&alice, app.general, "Plan", "one").await;
+    let general = app.space(&alice, "General", "open").await.id;
+    let page = app.create_page(&alice, general, "Plan", "one").await;
     assert!(
         app.versions(&alice, &page).await.is_empty(),
         "a new page has no history"
@@ -711,7 +741,8 @@ async fn page_version(app: &App, who: &Account, page: PageId, id: PageVersionId)
 async fn a_page_equal_to_its_latest_version_is_not_kept_again(pool: PgPool) {
     let app = App::start(pool).await;
     let alice = app.register("alice").await;
-    let one = app.create_page(&alice, app.general, "T", "one").await;
+    let general = app.space(&alice, "General", "open").await.id;
+    let one = app.create_page(&alice, general, "T", "one").await;
     let two = app.save(&alice, &one, json!({ "body": "two" })).await; // keeps "one"
     let back = app.save(&alice, &two, json!({ "body": "one" })).await; // too soon to keep
     app.age_versions(one.id).await;
@@ -728,8 +759,9 @@ async fn a_page_equal_to_its_latest_version_is_not_kept_again(pool: PgPool) {
 async fn a_version_says_who_wrote_what_it_holds(pool: PgPool) {
     let app = App::start(pool).await;
     let alice = app.register("alice").await;
+    let general = app.space(&alice, "General", "open").await.id;
     let bob = app.register("bob").await;
-    let page = app.create_page(&alice, app.general, "T", "alice's").await;
+    let page = app.create_page(&alice, general, "T", "alice's").await;
     let by_bob = app.save(&bob, &page, json!({ "body": "bob's" })).await;
     app.age_versions(page.id).await;
     app.save(&alice, &by_bob, json!({ "body": "alice again" }))
@@ -747,7 +779,8 @@ async fn a_version_says_who_wrote_what_it_holds(pool: PgPool) {
 async fn only_the_newest_hundred_versions_are_kept(pool: PgPool) {
     let app = App::start(pool).await;
     let alice = app.register("alice").await;
-    let page = app.create_page(&alice, app.general, "T", "start").await;
+    let general = app.space(&alice, "General", "open").await.id;
+    let page = app.create_page(&alice, general, "T", "start").await;
     // A hundred old versions, one a minute apart, the oldest first.
     sqlx::query(
         "INSERT INTO page_versions (id, page_id, user_id, title, body, revision, reason, created_at) \
@@ -785,9 +818,8 @@ async fn only_the_newest_hundred_versions_are_kept(pool: PgPool) {
 async fn restoring_makes_a_version_current_and_keeps_what_it_replaced(pool: PgPool) {
     let app = App::start(pool).await;
     let alice = app.register("alice").await;
-    let one = app
-        .create_page(&alice, app.general, "First title", "one")
-        .await;
+    let general = app.space(&alice, "General", "open").await.id;
+    let one = app.create_page(&alice, general, "First title", "one").await;
     let two = app
         .save(&alice, &one, json!({ "title": "Second", "body": "two" }))
         .await;
@@ -852,7 +884,8 @@ async fn restoring_makes_a_version_current_and_keeps_what_it_replaced(pool: PgPo
 async fn a_restore_is_checked_like_a_save(pool: PgPool) {
     let app = App::start(pool).await;
     let alice = app.register("alice").await;
-    let page = app.create_page(&alice, app.general, "T", "one").await;
+    let general = app.space(&alice, "General", "open").await.id;
+    let page = app.create_page(&alice, general, "T", "one").await;
     let two = app.save(&alice, &page, json!({ "body": "two" })).await;
     let version = app.versions(&alice, &page).await[0].id;
 
@@ -870,7 +903,7 @@ async fn a_restore_is_checked_like_a_save(pool: PgPool) {
     assert_eq!(app.version_rows(page.id).await, 1, "and nothing was kept");
 
     // A version of another page is not found.
-    let other = app.create_page(&alice, app.general, "Other", "x").await;
+    let other = app.create_page(&alice, general, "Other", "x").await;
     app.save(&alice, &other, json!({ "body": "y" })).await;
     let theirs = app.versions(&alice, &other).await[0].id;
     denied(
@@ -910,16 +943,16 @@ async fn a_restore_is_checked_like_a_save(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn versions_follow_the_channel(pool: PgPool) {
+async fn versions_follow_the_space(pool: PgPool) {
     let app = App::start(pool).await;
     let owner = app.register("owner").await;
     let alice = app.register("alice").await;
-    let public = app.create_channel(&owner, "notes", "public").await;
+    let public = app.space(&owner, "notes", "visible").await;
     let page = app.create_page(&owner, public.id, "Notes", "one").await;
     let two = app.save(&owner, &page, json!({ "body": "two" })).await;
     let version = app.versions(&owner, &page).await[0].id;
 
-    // Alice reads a public channel without joining it: she sees the history, but cannot restore.
+    // Alice reads a visible space without being a member: she sees the history, but cannot restore.
     assert_eq!(app.versions(&alice, &page).await.len(), 1);
     page_version(&app, &alice, page.id, version).await;
     denied(
@@ -935,8 +968,8 @@ async fn versions_follow_the_channel(pool: PgPool) {
     )
     .await;
 
-    // A private channel's history is hidden from outsiders.
-    let private = app.create_channel(&owner, "secret", "private").await;
+    // A private space's history is hidden from outsiders.
+    let private = app.space(&owner, "secret", "private").await;
     let secret = app.create_page(&owner, private.id, "S", "a").await;
     app.save(&owner, &secret, json!({ "body": "b" })).await;
     denied(
@@ -972,7 +1005,8 @@ async fn versions_follow_the_channel(pool: PgPool) {
 async fn purging_a_page_removes_its_history(pool: PgPool) {
     let app = App::start(pool).await;
     let alice = app.register("alice").await;
-    let page = app.create_page(&alice, app.general, "T", "one").await;
+    let general = app.space(&alice, "General", "open").await.id;
+    let page = app.create_page(&alice, general, "T", "one").await;
     app.save(&alice, &page, json!({ "body": "two" })).await;
     assert_eq!(app.version_rows(page.id).await, 1);
     app.trash_raw(&alice, page.id).await;
@@ -1110,9 +1144,10 @@ impl App {
 async fn a_note_is_made_on_a_quote_and_listed_with_its_replies(pool: PgPool) {
     let app = App::start(pool).await;
     let alice = app.register("alice").await;
+    let general = app.space(&alice, "General", "open").await.id;
     let bob = app.register("bob").await;
     let page = app
-        .create_page(&alice, app.general, "Plan", "# Plan\n\nShip it.")
+        .create_page(&alice, general, "Plan", "# Plan\n\nShip it.")
         .await;
 
     let note = app
@@ -1155,8 +1190,9 @@ async fn a_note_is_made_on_a_quote_and_listed_with_its_replies(pool: PgPool) {
 async fn a_retried_note_is_the_same_note_and_a_reused_id_is_a_conflict(pool: PgPool) {
     let app = App::start(pool).await;
     let alice = app.register("alice").await;
+    let general = app.space(&alice, "General", "open").await.id;
     let bob = app.register("bob").await;
-    let page = app.create_page(&alice, app.general, "T", "Ship it").await;
+    let page = app.create_page(&alice, general, "T", "Ship it").await;
 
     let id = PageNoteId::generate();
     let first = note_of(app.pn_raw(&alice, page.id, id, "words", None).await).await;
@@ -1174,7 +1210,7 @@ async fn a_retried_note_is_the_same_note_and_a_reused_id_is_a_conflict(pool: PgP
     )
     .await;
     // The same id on another page is not the same note either.
-    let other = app.create_page(&alice, app.general, "O", "x").await;
+    let other = app.create_page(&alice, general, "O", "x").await;
     denied(
         app.pn_raw(&alice, other.id, id, "words", None).await,
         ErrorCode::Conflict,
@@ -1187,7 +1223,8 @@ async fn a_retried_note_is_the_same_note_and_a_reused_id_is_a_conflict(pool: PgP
 async fn notes_are_checked_for_words_quote_and_range(pool: PgPool) {
     let app = App::start(pool).await;
     let alice = app.register("alice").await;
-    let page = app.create_page(&alice, app.general, "T", "Ship it").await;
+    let general = app.space(&alice, "General", "open").await.id;
+    let page = app.create_page(&alice, general, "T", "Ship it").await;
     let bad = |body: serde_json::Value| {
         let app = &app;
         let alice = &alice;
@@ -1219,14 +1256,14 @@ async fn notes_are_checked_for_words_quote_and_range(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn notes_follow_the_channel_and_assignees_must_be_able_to_read_it(pool: PgPool) {
+async fn notes_follow_the_space_and_assignees_must_be_able_to_read_it(pool: PgPool) {
     let app = App::start(pool).await;
     let owner = app.register("owner").await;
     let alice = app.register("alice").await;
     let bob = app.register("bob").await;
 
-    // A public channel alice has not joined: she reads notes but cannot add one.
-    let public = app.create_channel(&owner, "notes", "public").await;
+    // A visible space alice is not a member of: she reads notes but cannot add one.
+    let public = app.space(&owner, "notes", "visible").await;
     let page = app.create_page(&owner, public.id, "N", "Ship it").await;
     let note = app.pn(&owner, page.id, "hello", None).await;
     assert_eq!(app.pns(&alice, page.id).await.len(), 1);
@@ -1243,9 +1280,9 @@ async fn notes_follow_the_channel_and_assignees_must_be_able_to_read_it(pool: Pg
     )
     .await;
 
-    // A private channel: outsiders cannot see the page's notes at all, and a note cannot be for them.
-    let private = app.create_channel(&owner, "secret", "private").await;
-    app.add_to_conversation(private.id, &alice).await;
+    // A private space: outsiders cannot see the page's notes at all, and a note cannot be for them.
+    let private = app.space(&owner, "secret", "private").await;
+    app.add_to_space(private.id, &alice).await;
     let secret = app.create_page(&owner, private.id, "S", "Ship it").await;
     let hidden = app.pn(&owner, secret.id, "shh", None).await;
     denied(
@@ -1288,9 +1325,10 @@ async fn notes_follow_the_channel_and_assignees_must_be_able_to_read_it(pool: Pg
 async fn the_author_and_the_assignee_change_a_note_and_nobody_else_does(pool: PgPool) {
     let app = App::start(pool).await;
     let alice = app.register("alice").await;
+    let general = app.space(&alice, "General", "open").await.id;
     let bob = app.register("bob").await;
     let carol = app.register("carol").await;
-    let page = app.create_page(&alice, app.general, "T", "Ship it").await;
+    let page = app.create_page(&alice, general, "T", "Ship it").await;
     let note = app.pn(&alice, page.id, "first", Some(bob.user.id)).await;
 
     let edited = note_of(
@@ -1330,9 +1368,10 @@ async fn the_author_and_the_assignee_change_a_note_and_nobody_else_does(pool: Pg
 async fn completing_a_note_records_who_and_is_idempotent(pool: PgPool) {
     let app = App::start(pool).await;
     let alice = app.register("alice").await;
+    let general = app.space(&alice, "General", "open").await.id;
     let bob = app.register("bob").await;
     let carol = app.register("carol").await;
-    let page = app.create_page(&alice, app.general, "T", "Ship it").await;
+    let page = app.create_page(&alice, general, "T", "Ship it").await;
     let note = app.pn(&alice, page.id, "do it", Some(bob.user.id)).await;
 
     denied(
@@ -1365,8 +1404,9 @@ async fn completing_a_note_records_who_and_is_idempotent(pool: PgPool) {
 async fn replies_are_retried_safely_and_stop_when_the_note_is_done(pool: PgPool) {
     let app = App::start(pool).await;
     let alice = app.register("alice").await;
+    let general = app.space(&alice, "General", "open").await.id;
     let bob = app.register("bob").await;
-    let page = app.create_page(&alice, app.general, "T", "Ship it").await;
+    let page = app.create_page(&alice, general, "T", "Ship it").await;
     let note = app.pn(&alice, page.id, "q", None).await;
 
     let id = PageNoteReplyId::generate();
@@ -1413,11 +1453,12 @@ async fn replies_are_retried_safely_and_stop_when_the_note_is_done(pool: PgPool)
 async fn removing_notes_and_replies_follows_who_wrote_them(pool: PgPool) {
     let app = App::start(pool).await;
     let owner = app.register("owner").await;
+    let general = app.space(&owner, "General", "open").await.id;
     let alice = app.register("alice").await;
     let bob = app.register("bob").await;
     let boss = app.register("boss").await;
     app.set_role(&boss, "admin").await;
-    let page = app.create_page(&alice, app.general, "T", "Ship it").await;
+    let page = app.create_page(&alice, general, "T", "Ship it").await;
     let note = app.pn(&alice, page.id, "q", Some(bob.user.id)).await;
     let reply_id = PageNoteReplyId::generate();
     app.pn_reply(&bob, note.id, reply_id, "a").await;
@@ -1484,10 +1525,9 @@ async fn removing_notes_and_replies_follows_who_wrote_them(pool: PgPool) {
 async fn the_inbox_lists_what_is_assigned_to_me_and_counts_the_open_ones(pool: PgPool) {
     let app = App::start(pool).await;
     let alice = app.register("alice").await;
+    let general = app.space(&alice, "General", "open").await.id;
     let bob = app.register("bob").await;
-    let page = app
-        .create_page(&alice, app.general, "Launch", "Ship it")
-        .await;
+    let page = app.create_page(&alice, general, "Launch", "Ship it").await;
     let first = app.pn(&alice, page.id, "first", Some(bob.user.id)).await;
     let second = app.pn(&alice, page.id, "second", Some(bob.user.id)).await;
     app.pn(&alice, page.id, "for alice", None).await;
@@ -1500,7 +1540,7 @@ async fn the_inbox_lists_what_is_assigned_to_me_and_counts_the_open_ones(pool: P
         "newest first"
     );
     assert_eq!(open.notes[0].page_title, "Launch");
-    assert_eq!(open.notes[0].conversation_id, app.general);
+    assert_eq!(open.notes[0].space_id, general);
     assert!(app.pn_inbox(&bob, true).await.notes.is_empty());
 
     app.pn_complete(&bob, first.id, true).await;
@@ -1533,18 +1573,18 @@ async fn the_inbox_lists_what_is_assigned_to_me_and_counts_the_open_ones(pool: P
 }
 
 #[sqlx::test]
-async fn the_inbox_skips_channels_the_person_can_no_longer_read(pool: PgPool) {
+async fn the_inbox_skips_spaces_the_person_can_no_longer_read(pool: PgPool) {
     let app = App::start(pool).await;
     let owner = app.register("owner").await;
     let alice = app.register("alice").await;
-    let private = app.create_channel(&owner, "team", "private").await;
-    app.add_to_conversation(private.id, &alice).await;
+    let private = app.space(&owner, "team", "private").await;
+    app.add_to_space(private.id, &alice).await;
     let page = app.create_page(&owner, private.id, "P", "Ship it").await;
     app.pn(&owner, page.id, "for alice", Some(alice.user.id))
         .await;
     assert_eq!(app.pn_inbox(&alice, false).await.notes.len(), 1);
 
-    app.remove_from_conversation(private.id, &alice).await;
+    app.remove_from_space(private.id, &alice).await;
     let after = app.pn_inbox(&alice, false).await;
     assert!(after.notes.is_empty());
     assert_eq!(after.open_count, 0);
@@ -1555,7 +1595,8 @@ async fn the_inbox_skips_channels_the_person_can_no_longer_read(pool: PgPool) {
 async fn removing_a_page_for_good_removes_its_notes(pool: PgPool) {
     let app = App::start(pool).await;
     let alice = app.register("alice").await;
-    let page = app.create_page(&alice, app.general, "T", "Ship it").await;
+    let general = app.space(&alice, "General", "open").await.id;
+    let page = app.create_page(&alice, general, "T", "Ship it").await;
     let note = app.pn(&alice, page.id, "q", None).await;
     app.pn_reply(&alice, note.id, PageNoteReplyId::generate(), "a")
         .await;
@@ -1578,7 +1619,7 @@ impl App {
         &self,
         who: &Account,
         page: PageId,
-        to: ConversationId,
+        to: SpaceId,
         operation: OperationId,
         base_revision: u32,
     ) -> reqwest::Response {
@@ -1587,7 +1628,7 @@ impl App {
             &paths::page_move(page),
             who,
             Some(json!({
-                "operation_id": operation, "base_revision": base_revision, "conversation_id": to,
+                "operation_id": operation, "base_revision": base_revision, "space_id": to,
             })),
         )
         .await
@@ -1622,15 +1663,14 @@ impl App {
 }
 
 #[sqlx::test]
-async fn a_page_moves_to_another_channel_with_its_notes_and_history(pool: PgPool) {
+async fn a_page_moves_to_another_space_with_its_notes_and_history(pool: PgPool) {
     let app = App::start(pool).await;
     let owner = app.register("owner").await;
+    let general = app.space(&owner, "General", "open").await.id;
     let alice = app.register("alice").await;
-    let design = app.create_channel(&owner, "design", "public").await;
-    app.add_to_conversation(design.id, &alice).await;
-    let page = app
-        .create_page(&alice, app.general, "Plan", "Ship it")
-        .await;
+    let design = app.space(&owner, "design", "visible").await;
+    app.add_to_space(design.id, &alice).await;
+    let page = app.create_page(&alice, general, "Plan", "Ship it").await;
     let edited = app
         .save(&alice, &page, json!({ "body": "Ship it soon" }))
         .await;
@@ -1642,14 +1682,14 @@ async fn a_page_moves_to_another_channel_with_its_notes_and_history(pool: PgPool
             .await,
     )
     .await;
-    assert_eq!(moved.conversation_id, design.id);
+    assert_eq!(moved.space_id, design.id);
     assert_eq!(moved.revision, edited.revision + 1);
     assert_eq!(
         (moved.title.as_str(), moved.body.as_str()),
         ("Plan", "Ship it soon")
     );
     assert!(
-        app.list_pages(&alice, app.general, false)
+        app.list_pages(&alice, general, false)
             .await
             .pages
             .is_empty()
@@ -1673,37 +1713,38 @@ async fn a_page_moves_to_another_channel_with_its_notes_and_history(pool: PgPool
 }
 
 #[sqlx::test]
-async fn a_move_is_checked_like_a_save_and_needs_both_channels(pool: PgPool) {
+async fn a_move_is_checked_like_a_save_and_needs_both_spaces(pool: PgPool) {
     let app = App::start(pool).await;
     let owner = app.register("owner").await;
+    let general = app.space(&owner, "General", "open").await.id;
     let alice = app.register("alice").await;
-    let public = app.create_channel(&owner, "open", "public").await; // alice has not joined
-    let private = app.create_channel(&owner, "secret", "private").await;
-    let page = app.create_page(&alice, app.general, "T", "x").await;
+    let public = app.space(&owner, "open", "visible").await; // alice has not joined
+    let private = app.space(&owner, "secret", "private").await;
+    let page = app.create_page(&alice, general, "T", "x").await;
     let op = OperationId::generate;
 
     denied(
-        app.pg_move_raw(&alice, page.id, app.general, op(), 7).await,
+        app.pg_move_raw(&alice, page.id, general, op(), 7).await,
         ErrorCode::StaleRevision,
     )
     .await;
-    // To the channel it is in: no revision.
-    let same = page_of(app.pg_move_raw(&alice, page.id, app.general, op(), 1).await).await;
+    // To the space it is in: no revision.
+    let same = page_of(app.pg_move_raw(&alice, page.id, general, op(), 1).await).await;
     assert_eq!(same.revision, 1);
-    // Reading a channel without being in it is not enough to move a page there.
+    // Reading a space without editing in it is not enough to move a page there.
     denied(
         app.pg_move_raw(&alice, page.id, public.id, op(), 1).await,
         ErrorCode::Forbidden,
     )
     .await;
-    // A private channel alice cannot see does not exist for her, nor does one that is not there.
+    // A private space alice cannot see does not exist for her, nor does one that is not there.
     denied(
         app.pg_move_raw(&alice, page.id, private.id, op(), 1).await,
         ErrorCode::NotFound,
     )
     .await;
     denied(
-        app.pg_move_raw(&alice, page.id, ConversationId::generate(), op(), 1)
+        app.pg_move_raw(&alice, page.id, SpaceId::generate(), op(), 1)
             .await,
         ErrorCode::NotFound,
     )
@@ -1711,15 +1752,14 @@ async fn a_move_is_checked_like_a_save_and_needs_both_channels(pool: PgPool) {
     // Someone who cannot write the page cannot move it.
     let in_open = app.create_page(&owner, public.id, "Notes", "x").await;
     denied(
-        app.pg_move_raw(&alice, in_open.id, app.general, op(), 1)
-            .await,
+        app.pg_move_raw(&alice, in_open.id, general, op(), 1).await,
         ErrorCode::Forbidden,
     )
     .await;
     // A trashed page stays where it is.
     app.trash_raw(&alice, page.id).await;
     denied(
-        app.pg_move_raw(&alice, page.id, app.general, op(), 1).await,
+        app.pg_move_raw(&alice, page.id, general, op(), 1).await,
         ErrorCode::Forbidden,
     )
     .await;
@@ -1730,18 +1770,14 @@ async fn a_move_is_checked_like_a_save_and_needs_both_channels(pool: PgPool) {
 async fn pages_are_found_by_their_words_and_by_part_of_a_title(pool: PgPool) {
     let app = App::start(pool).await;
     let alice = app.register("alice").await;
+    let general = app.space(&alice, "General", "open").await.id;
     let launch = app
-        .create_page(&alice, app.general, "Launch plan", "Steps for the rollout")
+        .create_page(&alice, general, "Launch plan", "Steps for the rollout")
         .await;
     let notes = app
-        .create_page(
-            &alice,
-            app.general,
-            "Meeting notes",
-            "We discussed the launch",
-        )
+        .create_page(&alice, general, "Meeting notes", "We discussed the launch")
         .await;
-    app.create_page(&alice, app.general, "Unrelated", "nothing to see")
+    app.create_page(&alice, general, "Unrelated", "nothing to see")
         .await;
 
     // A title match comes before a body match.
@@ -1768,18 +1804,17 @@ async fn pages_are_found_by_their_words_and_by_part_of_a_title(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn search_leaves_out_trash_unreadable_channels_and_wildcards(pool: PgPool) {
+async fn search_leaves_out_trash_unreadable_spaces_and_wildcards(pool: PgPool) {
     let app = App::start(pool).await;
     let owner = app.register("owner").await;
+    let general = app.space(&owner, "General", "open").await.id;
     let alice = app.register("alice").await;
-    let private = app.create_channel(&owner, "secret", "private").await;
+    let private = app.space(&owner, "secret", "private").await;
     let hidden = app
         .create_page(&owner, private.id, "Secret launch", "x")
         .await;
-    let shown = app.create_page(&owner, app.general, "Launch", "x").await;
-    let gone = app
-        .create_page(&owner, app.general, "Launch retro", "x")
-        .await;
+    let shown = app.create_page(&owner, general, "Launch", "x").await;
+    let gone = app.create_page(&owner, general, "Launch retro", "x").await;
     app.trash_raw(&owner, gone.id).await;
 
     let for_alice = app.pg_search(&alice, "launch").await;
@@ -1790,7 +1825,7 @@ async fn search_leaves_out_trash_unreadable_channels_and_wildcards(pool: PgPool)
     let for_owner = app.pg_search(&owner, "launch").await;
     assert!(
         for_owner.iter().any(|p| p.id == hidden.id),
-        "the owner is in the channel"
+        "the owner manages the space"
     );
     assert!(
         for_owner.iter().all(|p| p.id != gone.id),
@@ -1798,8 +1833,8 @@ async fn search_leaves_out_trash_unreadable_channels_and_wildcards(pool: PgPool)
     );
 
     // Characters LIKE reads as its own are only characters.
-    app.create_page(&owner, app.general, "100% done", "x").await;
-    app.create_page(&owner, app.general, "plain", "x").await;
+    app.create_page(&owner, general, "100% done", "x").await;
+    app.create_page(&owner, general, "plain", "x").await;
     assert_eq!(app.pg_search(&owner, "100%").await.len(), 1);
     assert!(
         app.pg_search(&owner, "%").await.len() <= 1,
@@ -1827,8 +1862,9 @@ async fn search_leaves_out_trash_unreadable_channels_and_wildcards(pool: PgPool)
 async fn the_search_returns_at_most_the_limit(pool: PgPool) {
     let app = App::start(pool).await;
     let alice = app.register("alice").await;
+    let general = app.space(&alice, "General", "open").await.id;
     for n in 0..30 {
-        app.create_page(&alice, app.general, &format!("Plan {n}"), "x")
+        app.create_page(&alice, general, &format!("Plan {n}"), "x")
             .await;
     }
     assert_eq!(app.pg_search(&alice, "plan").await.len(), 25, "the default");
@@ -1924,13 +1960,13 @@ impl App {
 }
 
 #[sqlx::test]
-async fn a_file_on_a_page_is_stored_and_read_by_anyone_who_can_read_the_channel(pool: PgPool) {
+async fn a_file_on_a_page_is_stored_and_read_by_anyone_who_can_read_the_space(pool: PgPool) {
     let app = App::start(pool).await;
     let owner = app.register("owner").await;
     let alice = app.register("alice").await;
     let bob = app.register("bob").await;
-    let private = app.create_channel(&owner, "team", "private").await;
-    app.add_to_conversation(private.id, &alice).await;
+    let private = app.space(&owner, "team", "private").await;
+    app.add_to_space(private.id, &alice).await;
     let page = app.create_page(&owner, private.id, "Docs", "x").await;
 
     let attachment = app
@@ -1943,7 +1979,7 @@ async fn a_file_on_a_page_is_stored_and_read_by_anyone_who_can_read_the_channel(
     let got = app.pf_download(&owner, attachment.id).await;
     assert_eq!(got.status(), 200);
     assert_eq!(got.bytes().await.unwrap().as_ref(), b"the plan, in words");
-    // Someone outside the private channel cannot read it, or tell it exists.
+    // Someone outside the private space cannot read it, or tell it exists.
     denied(
         app.pf_download(&bob, attachment.id).await,
         ErrorCode::NotFound,
@@ -1970,7 +2006,8 @@ async fn a_file_on_a_page_is_stored_and_read_by_anyone_who_can_read_the_channel(
 async fn page_files_are_not_waiting_to_be_sent(pool: PgPool) {
     let app = App::start(pool).await;
     let alice = app.register("alice").await;
-    let page = app.create_page(&alice, app.general, "Docs", "x").await;
+    let general = app.space(&alice, "General", "open").await.id;
+    let page = app.create_page(&alice, general, "Docs", "x").await;
 
     // Far more than a person may have waiting to be sent: none of them is waiting.
     let mut first = None;
@@ -2019,20 +2056,20 @@ async fn an_upload_to_a_page_is_checked_like_writing_the_page(pool: PgPool) {
     let owner = app.register("owner").await;
     let alice = app.register("alice").await;
     let bob = app.register("bob").await;
-    let public = app.create_channel(&owner, "open", "public").await; // alice has not joined
-    let private = app.create_channel(&owner, "secret", "private").await;
+    let public = app.space(&owner, "open", "visible").await; // alice has not joined
+    let private = app.space(&owner, "secret", "private").await;
     let page = app.create_page(&owner, public.id, "Docs", "x").await;
     let secret = app.create_page(&owner, private.id, "S", "x").await;
     let id = AttachmentId::generate;
 
-    // Reading a public channel is not writing in it.
+    // Reading a visible space is not writing in it.
     denied(
         app.pf_upload_raw(&alice, page.id, id(), b"x".to_vec(), "a")
             .await,
         ErrorCode::Forbidden,
     )
     .await;
-    // A private channel is not there for an outsider; neither is a page that does not exist.
+    // A private space is not there for an outsider; neither is a page that does not exist.
     denied(
         app.pf_upload_raw(&bob, secret.id, id(), b"x".to_vec(), "a")
             .await,
@@ -2054,8 +2091,8 @@ async fn an_upload_to_a_page_is_checked_like_writing_the_page(pool: PgPool) {
         ErrorCode::Forbidden,
     )
     .await;
-    // Once in the channel, alice can.
-    app.add_to_conversation(public.id, &alice).await;
+    // Once an editor, alice can.
+    app.add_to_space(public.id, &alice).await;
     assert_eq!(
         app.pf_upload_raw(&alice, page.id, id(), b"x".to_vec(), "a")
             .await
@@ -2069,9 +2106,10 @@ async fn an_upload_to_a_page_is_checked_like_writing_the_page(pool: PgPool) {
 async fn a_retried_page_upload_is_the_same_upload_and_an_id_is_not_shared(pool: PgPool) {
     let app = App::start(pool).await;
     let alice = app.register("alice").await;
+    let general = app.space(&alice, "General", "open").await.id;
     let bob = app.register("bob").await;
-    let page = app.create_page(&alice, app.general, "A", "x").await;
-    let other = app.create_page(&alice, app.general, "B", "x").await;
+    let page = app.create_page(&alice, general, "A", "x").await;
+    let other = app.create_page(&alice, general, "B", "x").await;
     let id = AttachmentId::generate();
 
     let first = app
@@ -2123,7 +2161,8 @@ async fn a_retried_page_upload_is_the_same_upload_and_an_id_is_not_shared(pool: 
 async fn the_library_lists_files_by_name_and_kind_newest_first(pool: PgPool) {
     let app = App::start(pool).await;
     let alice = app.register("alice").await;
-    let page = app.create_page(&alice, app.general, "Launch", "x").await;
+    let general = app.space(&alice, "General", "open").await.id;
+    let page = app.create_page(&alice, general, "Launch", "x").await;
     let doc = app
         .pf_upload(&alice, page.id, b"report".to_vec(), "Quarterly report.pdf")
         .await;
@@ -2141,12 +2180,8 @@ async fn the_library_lists_files_by_name_and_kind_newest_first(pool: PgPool) {
         "newest first"
     );
     assert_eq!(
-        (
-            all[0].page_id,
-            all[0].page_title.as_str(),
-            all[0].conversation_id
-        ),
-        (page.id, "Launch", app.general)
+        (all[0].page_id, all[0].page_title.as_str(), all[0].space_id),
+        (page.id, "Launch", general)
     );
     assert_eq!(app.pf_list(&alice, "kind=image").await.len(), 1);
     assert_eq!(app.pf_list(&alice, "kind=document").await.len(), 2);
@@ -2172,11 +2207,12 @@ async fn the_library_lists_files_by_name_and_kind_newest_first(pool: PgPool) {
 async fn the_library_leaves_out_the_trash_and_what_cannot_be_read(pool: PgPool) {
     let app = App::start(pool).await;
     let owner = app.register("owner").await;
+    let general = app.space(&owner, "General", "open").await.id;
     let alice = app.register("alice").await;
-    let private = app.create_channel(&owner, "secret", "private").await;
+    let private = app.space(&owner, "secret", "private").await;
     let hidden = app.create_page(&owner, private.id, "S", "x").await;
-    let shown = app.create_page(&owner, app.general, "G", "x").await;
-    let gone = app.create_page(&owner, app.general, "Old", "x").await;
+    let shown = app.create_page(&owner, general, "G", "x").await;
+    let gone = app.create_page(&owner, general, "Old", "x").await;
     app.pf_upload(&owner, hidden.id, b"h".to_vec(), "hidden.txt")
         .await;
     let visible = app
@@ -2197,7 +2233,7 @@ async fn the_library_leaves_out_the_trash_and_what_cannot_be_read(pool: PgPool) 
     assert_eq!(
         app.pf_list(&owner, "").await.len(),
         2,
-        "the owner is in the private channel too"
+        "the owner manages the private space too"
     );
     // Not a member of the workspace: not found.
     let response = app
@@ -2218,17 +2254,17 @@ async fn a_file_is_removed_by_whoever_can_edit_the_page(pool: PgPool) {
     let owner = app.register("owner").await;
     let alice = app.register("alice").await;
     let bob = app.register("bob").await;
-    let public = app.create_channel(&owner, "open", "public").await;
-    app.add_to_conversation(public.id, &alice).await;
+    let public = app.space(&owner, "open", "visible").await;
+    app.add_to_space(public.id, &alice).await;
     let page = app.create_page(&owner, public.id, "Docs", "x").await;
     let file = app
         .pf_upload(&owner, page.id, b"data".to_vec(), "a.txt")
         .await;
 
-    // bob reads the channel without being in it: he can see the file but not remove it.
+    // bob reads the space without being a member: he can see the file but not remove it.
     assert_eq!(app.pf_download(&bob, file.id).await.status(), 200);
     denied(app.pf_delete_raw(&bob, file.id).await, ErrorCode::Forbidden).await;
-    // alice is in the channel, so she may.
+    // alice is an editor, so she may.
     assert_eq!(app.pf_delete_raw(&alice, file.id).await.status(), 204);
     denied(app.pf_download(&owner, file.id).await, ErrorCode::NotFound).await;
     denied(
@@ -2272,11 +2308,12 @@ async fn a_file_is_removed_by_whoever_can_edit_the_page(pool: PgPool) {
 async fn files_follow_their_page_when_it_moves(pool: PgPool) {
     let app = App::start(pool).await;
     let owner = app.register("owner").await;
+    let general = app.space(&owner, "General", "open").await.id;
     let alice = app.register("alice").await;
     let bob = app.register("bob").await;
-    let team = app.create_channel(&owner, "team", "private").await;
-    app.add_to_conversation(team.id, &alice).await;
-    let page = app.create_page(&alice, app.general, "Docs", "x").await;
+    let team = app.space(&owner, "team", "private").await;
+    app.add_to_space(team.id, &alice).await;
+    let page = app.create_page(&alice, general, "Docs", "x").await;
     let file = app
         .pf_upload(&alice, page.id, b"data".to_vec(), "a.txt")
         .await;
@@ -2291,7 +2328,7 @@ async fn files_follow_their_page_when_it_moves(pool: PgPool) {
     denied(app.pf_download(&bob, file.id).await, ErrorCode::NotFound).await;
     assert_eq!(app.pf_download(&owner, file.id).await.status(), 200);
     assert!(app.pf_list(&bob, "").await.is_empty());
-    assert_eq!(app.pf_list(&alice, "").await[0].conversation_id, team.id);
+    assert_eq!(app.pf_list(&alice, "").await[0].space_id, team.id);
     app.server.shutdown().await.unwrap();
 }
 
@@ -2299,8 +2336,9 @@ async fn files_follow_their_page_when_it_moves(pool: PgPool) {
 async fn removing_a_page_for_good_removes_its_files(pool: PgPool) {
     let app = App::start(pool).await;
     let alice = app.register("alice").await;
-    let a = app.create_page(&alice, app.general, "A", "x").await;
-    let b = app.create_page(&alice, app.general, "B", "x").await;
+    let general = app.space(&alice, "General", "open").await.id;
+    let a = app.create_page(&alice, general, "A", "x").await;
+    let b = app.create_page(&alice, general, "B", "x").await;
     let on_a = app.pf_upload(&alice, a.id, b"a".to_vec(), "a.txt").await;
     let on_b = app.pf_upload(&alice, b.id, b"b".to_vec(), "b.txt").await;
     app.trash_raw(&alice, a.id).await;
@@ -2337,6 +2375,7 @@ impl App {
         .await
     }
 
+    /// The entries about pages (not the spaces' own: `tests/spaces.rs` reads those).
     async fn pa_entries(&self, who: &Account, query: &str) -> Vec<lazy_protocol::PageAuditEntry> {
         let response = self.pa_list(who, query).await;
         assert!(response.status().is_success(), "{}", response.status());
@@ -2345,6 +2384,9 @@ impl App {
             .await
             .unwrap()
             .entries
+            .into_iter()
+            .filter(|entry| entry.page_id.is_some())
+            .collect()
     }
 }
 
@@ -2353,11 +2395,12 @@ async fn the_audit_log_records_what_happens_to_a_page_oldest_last(pool: PgPool) 
     use lazy_protocol::PageAuditAction as A;
     let app = App::start(pool).await;
     let owner = app.register("owner").await;
+    let general = app.space(&owner, "General", "open").await.id;
     let alice = app.register("alice").await;
-    let other = app.create_channel(&owner, "other", "public").await;
-    app.add_to_conversation(other.id, &alice).await;
+    let other = app.space(&owner, "other", "visible").await;
+    app.add_to_space(other.id, &alice).await;
 
-    let page = app.create_page(&alice, app.general, "Plans", "one").await;
+    let page = app.create_page(&alice, general, "Plans", "one").await;
     let page = app.save(&alice, &page, json!({ "body": "two" })).await;
     let page = app.save(&alice, &page, json!({ "title": "Plans 2" })).await;
     let moved = page_of(
@@ -2368,7 +2411,7 @@ async fn the_audit_log_records_what_happens_to_a_page_oldest_last(pool: PgPool) 
             Some(json!({
                 "operation_id": OperationId::generate(),
                 "base_revision": page.revision,
-                "conversation_id": other.id,
+                "space_id": other.id,
             })),
         )
         .await,
@@ -2402,9 +2445,10 @@ async fn the_audit_log_records_what_happens_to_a_page_oldest_last(pool: PgPool) 
     assert!(
         entries
             .iter()
-            .all(|entry| entry.page_title == "Plans 2" || entry.action == A::Created)
+            .all(|entry| entry.page_title.as_deref() == Some("Plans 2")
+                || entry.action == A::Created)
     );
-    assert!(entries.iter().all(|entry| entry.page_id == page.id));
+    assert!(entries.iter().all(|entry| entry.page_id == Some(page.id)));
     app.server.shutdown().await.unwrap();
 }
 
@@ -2413,8 +2457,9 @@ async fn edits_are_one_entry_only_for_one_person_within_ten_minutes(pool: PgPool
     use lazy_protocol::PageAuditAction as A;
     let app = App::start(pool).await;
     let owner = app.register("owner").await;
+    let general = app.space(&owner, "General", "open").await.id;
     let alice = app.register("alice").await;
-    let page = app.create_page(&owner, app.general, "Notes", "0").await;
+    let page = app.create_page(&owner, general, "Notes", "0").await;
     let page = app.save(&owner, &page, json!({ "body": "1" })).await;
     let page = app.save(&alice, &page, json!({ "body": "2" })).await;
     let page = app.save(&alice, &page, json!({ "body": "3" })).await;
@@ -2456,12 +2501,13 @@ async fn edits_are_one_entry_only_for_one_person_within_ten_minutes(pool: PgPool
 async fn only_admins_read_the_log_and_it_pages_and_filters(pool: PgPool) {
     let app = App::start(pool).await;
     let owner = app.register("owner").await;
+    let general = app.space(&owner, "General", "open").await.id;
     let alice = app.register("alice").await;
     let boss = app.register("boss").await;
     app.set_role(&boss, "admin").await;
-    let one = app.create_page(&alice, app.general, "One", "").await;
+    let one = app.create_page(&alice, general, "One", "").await;
     for n in 0..4 {
-        app.create_page(&alice, app.general, &format!("More {n}"), "")
+        app.create_page(&alice, general, &format!("More {n}"), "")
             .await;
     }
     denied(app.pa_list(&alice, "").await, ErrorCode::Forbidden).await;
@@ -2479,7 +2525,7 @@ async fn only_admins_read_the_log_and_it_pages_and_filters(pool: PgPool) {
     let rest = app
         .pa_entries(&owner, &format!("before={next}&limit=10"))
         .await;
-    assert_eq!(rest.len(), 3);
+    assert_eq!(rest.len(), 3, "the space's own entry is not a page's");
     assert!(rest.iter().all(|entry| entry.id < next));
     assert_eq!(
         app.pa_entries(&owner, &format!("page={}", one.id))
@@ -2495,7 +2541,8 @@ async fn old_entries_are_pruned_and_a_file_removed_is_recorded(pool: PgPool) {
     use lazy_protocol::PageAuditAction as A;
     let app = App::start(pool).await;
     let owner = app.register("owner").await;
-    let page = app.create_page(&owner, app.general, "Docs", "").await;
+    let general = app.space(&owner, "General", "open").await.id;
+    let page = app.create_page(&owner, general, "Docs", "").await;
     let file = app.pf_upload(&owner, page.id, b"x".to_vec(), "x.txt").await;
     app.pf_delete_raw(&owner, file.id).await;
     let actions: Vec<A> = app

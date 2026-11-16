@@ -98,6 +98,9 @@ pub struct World {
     pub workspace: Workspace,
     pub channel: Conversation,
     pub second_channel: Conversation,
+    /// Two spaces pages can live in (D56).
+    pub space: lazy_domain::SpaceId,
+    pub second_space: lazy_domain::SpaceId,
     pub head: EventSeq,
     /// The person's read state, as the bootstrap reports it. Empty means the core starts every
     /// conversation unread-free.
@@ -139,6 +142,8 @@ impl World {
             workspace,
             channel,
             second_channel,
+            space: lazy_domain::SpaceId::generate(),
+            second_space: lazy_domain::SpaceId::generate(),
             head: seq(10),
             user_states: Vec::new(),
             role: WorkspaceRole::Member,

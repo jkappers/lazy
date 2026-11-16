@@ -642,8 +642,93 @@ impl Reader {
     }
 }
 
+/// How much of a body [`plain_excerpt`] reads: enough for a list's few lines.
+const EXCERPT_SOURCE_CHARS: usize = 4_000;
+
+/// The start of a page's body as plain text for a list: no markdown marks, pictures, or rules, a
+/// first heading that only repeats the title left out, and whitespace folded into single spaces.
+/// At most `max_chars` characters.
+pub fn plain_excerpt(title: &str, body: &str, max_chars: usize) -> String {
+    let source: String = body.chars().take(EXCERPT_SOURCE_CHARS).collect();
+    let document = PageDocument::parse(&source);
+    let mut blocks = document.blocks.as_slice();
+    if let [Block::Heading { inlines, .. }, rest @ ..] = blocks {
+        let mut heading = String::new();
+        inline_text(inlines, &mut heading);
+        if heading.trim().eq_ignore_ascii_case(title.trim()) {
+            blocks = rest;
+        }
+    }
+    let mut text = String::new();
+    for block in blocks {
+        block_text(block, &mut text);
+        if text.chars().count() > max_chars {
+            break;
+        }
+    }
+    let folded = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    folded.chars().take(max_chars).collect()
+}
+
+fn block_text(block: &Block, out: &mut String) {
+    match block {
+        Block::Paragraph(inlines) | Block::Heading { inlines, .. } => inline_text(inlines, out),
+        Block::Quote(blocks) | Block::Alert { blocks, .. } => {
+            for block in blocks {
+                block_text(block, out);
+            }
+        }
+        Block::List { items, .. } => {
+            for item in items {
+                for block in &item.blocks {
+                    block_text(block, out);
+                }
+            }
+        }
+        Block::Code { text, .. } => {
+            out.push(' ');
+            out.push_str(text);
+        }
+        Block::Table { head, rows, .. } => {
+            for cell in head.iter().chain(rows.iter().flatten()) {
+                inline_text(cell, out);
+            }
+        }
+        Block::Rule => {}
+    }
+    out.push(' ');
+}
+
+fn inline_text(inlines: &[Inline], out: &mut String) {
+    for inline in inlines {
+        match inline {
+            Inline::Text { text, .. } => out.push_str(text),
+            Inline::LineBreak => out.push(' '),
+            Inline::Image { .. } => {}
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn an_excerpt_is_plain_text_without_the_repeated_title() {
+        let body = "# Launch checklist\n\n- [ ] Final **QA** pass\n- [x] Tell [support](https://x)\n\n![shot](a.png)\n\n---\n\n> [!NOTE]\n> Be  quick";
+        assert_eq!(
+            super::plain_excerpt("Launch checklist", body, 160),
+            "Final QA pass Tell support Be quick"
+        );
+        assert_eq!(
+            super::plain_excerpt("Other", "# Heading\nText", 160),
+            "Heading Text"
+        );
+        assert_eq!(
+            super::plain_excerpt("T", &"word ".repeat(100), 12),
+            "word word wo"
+        );
+        assert_eq!(super::plain_excerpt("T", "", 160), "");
+    }
     use super::*;
 
     fn text(text: &str) -> Inline {

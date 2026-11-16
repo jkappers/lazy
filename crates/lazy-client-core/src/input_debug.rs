@@ -392,16 +392,12 @@ impl fmt::Debug for Input {
                 .field("attachment", attachment)
                 .field("ok", &result.is_ok())
                 .finish(),
-            Input::LoadTrash { conversation } => f
-                .debug_struct("LoadTrash")
-                .field("conversation", conversation)
-                .finish(),
-            Input::TrashLoaded {
-                conversation,
-                result,
-            } => f
+            Input::LoadTrash { space } => {
+                f.debug_struct("LoadTrash").field("space", space).finish()
+            }
+            Input::TrashLoaded { space, result } => f
                 .debug_struct("TrashLoaded")
-                .field("conversation", conversation)
+                .field("space", space)
                 .field("ok", &result.is_ok())
                 .finish(),
             Input::RestorePage { page } => {
@@ -516,21 +512,56 @@ impl fmt::Debug for Input {
                 .field("operation", operation)
                 .field("ok", &result.is_ok())
                 .finish(),
-            Input::LoadPages { conversation } => f
-                .debug_struct("LoadPages")
-                .field("conversation", conversation)
-                .finish(),
-            Input::PagesLoaded {
-                conversation,
-                result,
-            } => f
-                .debug_struct("PagesLoaded")
-                .field("conversation", conversation)
+            Input::LoadSpaces => f.write_str("LoadSpaces"),
+            Input::SpacesLoaded { workspace, result } => f
+                .debug_struct("SpacesLoaded")
+                .field("workspace", workspace)
                 .field("ok", &result.is_ok())
                 .finish(),
-            Input::CreatePage { conversation, .. } => f
+            Input::OpenSpace { space } => {
+                f.debug_struct("OpenSpace").field("space", space).finish()
+            }
+            Input::CloseSpace => f.write_str("CloseSpace"),
+            Input::SpaceLoaded { space, result } => f
+                .debug_struct("SpaceLoaded")
+                .field("space", space)
+                .field("ok", &result.is_ok())
+                .finish(),
+            // A space's name is the person's words: never logged.
+            Input::CreateSpace { visibility, .. } => f
+                .debug_struct("CreateSpace")
+                .field("visibility", visibility)
+                .finish_non_exhaustive(),
+            Input::SpaceCreated { space, result } => f
+                .debug_struct("SpaceCreated")
+                .field("space", space)
+                .field("ok", &result.is_ok())
+                .finish(),
+            Input::UpdateSpace { space, request } => f
+                .debug_struct("UpdateSpace")
+                .field("space", space)
+                .field("visibility", &request.visibility)
+                .finish_non_exhaustive(),
+            Input::SetSpaceMember { space, user, role } => f
+                .debug_struct("SetSpaceMember")
+                .field("space", space)
+                .field("user", user)
+                .field("role", role)
+                .finish(),
+            Input::DeleteSpace { space } => {
+                f.debug_struct("DeleteSpace").field("space", space).finish()
+            }
+            Input::LoadPages { space } => {
+                f.debug_struct("LoadPages").field("space", space).finish()
+            }
+            Input::PagesLoaded { space, result } => f
+                .debug_struct("PagesLoaded")
+                .field("space", space)
+                .field("ok", &result.is_ok())
+                .finish(),
+            Input::CreatePage { space, .. } => f
                 .debug_struct("CreatePage")
-                .field("conversation", conversation)
+                .field("space", space)
                 .finish_non_exhaustive(),
             Input::PageCreated { page, result } => f
                 .debug_struct("PageCreated")

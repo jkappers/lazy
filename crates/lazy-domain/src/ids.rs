@@ -63,7 +63,13 @@ uuid_id!(
     Uuid::now_v7()
 );
 uuid_id!(
-    /// A page: a long-form markdown document that lives in one channel. Chosen by the creating
+    /// A space: where pages live (D56). A shared space's id is chosen by the creating client, so
+    /// a retried create is the same create; a personal space's by the server.
+    SpaceId,
+    Uuid::now_v7()
+);
+uuid_id!(
+    /// A page: a long-form markdown document that lives in a space. Chosen by the creating
     /// client, so a retried create is the same create.
     PageId,
     Uuid::now_v7()

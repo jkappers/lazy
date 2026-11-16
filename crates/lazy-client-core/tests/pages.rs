@@ -1,11 +1,11 @@
-//! Pages in the core (D55): a channel's list, creating and opening, editing and saving with
+//! Pages in the core (D55): lists by space (D56), creating and opening, editing and saving with
 //! revisions, conflicts, saves of unknown outcome, and the trash.
 
 mod common;
 
 use common::{Driver, World};
 use lazy_client_core::{Change, Effect, Input, PageLoad, RequestError, SaveState};
-use lazy_domain::{ConversationId, PageId, Timestamp, UserId};
+use lazy_domain::{PageId, SpaceId, Timestamp, UserId};
 use lazy_protocol::{ApiError, ErrorCode, Page, PageList, PageSummary};
 
 fn at(seconds: i64) -> Timestamp {
@@ -14,37 +14,39 @@ fn at(seconds: i64) -> Timestamp {
     )
 }
 
-fn page(
-    id: PageId,
-    conversation: ConversationId,
-    creator: UserId,
-    revision: u32,
-    body: &str,
-) -> Page {
+fn page(id: PageId, conversation: SpaceId, creator: UserId, revision: u32, body: &str) -> Page {
     Page {
         id,
-        conversation_id: conversation,
+        space_id: conversation,
+        space_name: "General".into(),
         creator_id: creator,
         title: "Plan".into(),
         body: body.into(),
         revision,
         created_at: at(1_000),
         updated_at: at(1_000 + i64::from(revision)),
+        updated_by: creator,
         trashed_at: None,
+        can_edit: true,
+        can_purge: true,
     }
 }
 
 fn summary(page: &Page) -> PageSummary {
     PageSummary {
         id: page.id,
-        conversation_id: page.conversation_id,
+        space_id: page.space_id,
+        space_name: page.space_name.clone(),
         creator_id: page.creator_id,
         title: page.title.clone(),
         excerpt: page.body.clone(),
         revision: page.revision,
         created_at: page.created_at,
         updated_at: page.updated_at,
+        updated_by: page.updated_by,
         trashed_at: None,
+        can_edit: true,
+        can_purge: true,
     }
 }
 
@@ -60,7 +62,7 @@ fn with_open_page() -> (Driver, World, Page) {
     let world = World::new();
     let mut driver = Driver::ready(&world);
     let id = PageId::generate();
-    let page = page(id, world.channel.id, world.me.id, 1, "one");
+    let page = page(id, world.space, world.me.id, 1, "one");
     driver.send(Input::OpenPage { page: id });
     driver.send(Input::PageLoaded {
         page: id,
@@ -84,35 +86,34 @@ fn a_channels_pages_are_asked_for_and_kept() {
     let world = World::new();
     let mut driver = Driver::ready(&world);
     let out = driver.send(Input::LoadPages {
-        conversation: world.channel.id,
+        space: Some(world.space),
     });
     assert_eq!(
         out.effects,
         [Effect::LoadPages {
-            conversation: world.channel.id
+            workspace: world.workspace.id,
+            space: Some(world.space)
         }]
     );
-    assert!(driver.core.page_list(world.channel.id).is_none());
+    assert!(driver.core.page_list(Some(world.space)).is_none());
 
-    let a = page(PageId::generate(), world.channel.id, world.me.id, 1, "a");
+    let a = page(PageId::generate(), world.space, world.me.id, 1, "a");
     driver.send(Input::PagesLoaded {
-        conversation: world.channel.id,
+        space: Some(world.space),
         result: Ok(PageList {
             pages: vec![summary(&a)],
         }),
     });
-    let view = driver.core.page_list(world.channel.id).unwrap();
+    let view = driver.core.page_list(Some(world.space)).unwrap();
     assert!(view.loaded && view.error.is_none());
     assert_eq!(view.pages, [summary(&a)]);
-    assert!(driver.changes.contains(&Change::PagesChanged {
-        conversation: world.channel.id
-    }));
+    assert!(driver.changes.contains(&Change::PagesChanged));
 
     driver.send(Input::PagesLoaded {
-        conversation: world.channel.id,
+        space: Some(world.space),
         result: Err(RequestError::Unknown("timed out".into())),
     });
-    let view = driver.core.page_list(world.channel.id).unwrap();
+    let view = driver.core.page_list(Some(world.space)).unwrap();
     assert_eq!(view.pages.len(), 1, "a failure keeps what was shown");
     assert!(view.error.is_some());
 }
@@ -122,7 +123,7 @@ fn creating_a_page_opens_it_and_repeats_the_same_create_after_an_unknown_outcome
     let world = World::new();
     let mut driver = Driver::ready(&world);
     let out = driver.send(Input::CreatePage {
-        conversation: world.channel.id,
+        space: Some(world.space),
         title: "Plan".into(),
     });
     let [Effect::CreatePage { request, .. }] = &out.effects[..] else {
@@ -139,7 +140,7 @@ fn creating_a_page_opens_it_and_repeats_the_same_create_after_an_unknown_outcome
     };
     assert_eq!(*again, request, "the same page id");
 
-    let created = page(request.page_id, world.channel.id, world.me.id, 1, "");
+    let created = page(request.page_id, world.space, world.me.id, 1, "");
     driver.send(Input::PageCreated {
         page: request.page_id,
         result: Ok(created.clone()),
@@ -147,7 +148,12 @@ fn creating_a_page_opens_it_and_repeats_the_same_create_after_an_unknown_outcome
     let open = driver.core.open_page().unwrap();
     assert_eq!((open.id, &open.load), (created.id, &PageLoad::Ready));
     assert_eq!(
-        driver.core.page_list(world.channel.id).unwrap().pages.len(),
+        driver
+            .core
+            .page_list(Some(world.space))
+            .unwrap()
+            .pages
+            .len(),
         1
     );
 
@@ -157,7 +163,12 @@ fn creating_a_page_opens_it_and_repeats_the_same_create_after_an_unknown_outcome
         result: Ok(created),
     });
     assert_eq!(
-        driver.core.page_list(world.channel.id).unwrap().pages.len(),
+        driver
+            .core
+            .page_list(Some(world.space))
+            .unwrap()
+            .pages
+            .len(),
         1
     );
 }
@@ -167,7 +178,7 @@ fn a_rejected_create_is_shown_and_not_repeated() {
     let world = World::new();
     let mut driver = Driver::ready(&world);
     let out = driver.send(Input::CreatePage {
-        conversation: world.channel.id,
+        space: Some(world.space),
         title: String::new(),
     });
     let Effect::CreatePage { request, .. } = &out.effects[0] else {
@@ -181,7 +192,7 @@ fn a_rejected_create_is_shown_and_not_repeated() {
     assert!(
         driver
             .core
-            .page_list(world.channel.id)
+            .page_list(Some(world.space))
             .unwrap()
             .error
             .is_some()
@@ -203,13 +214,7 @@ fn opening_a_page_loads_it_and_a_failure_is_shown() {
     // Another page's late answer is dropped.
     driver.send(Input::PageLoaded {
         page: PageId::generate(),
-        result: Ok(page(
-            PageId::generate(),
-            world.channel.id,
-            world.me.id,
-            1,
-            "x",
-        )),
+        result: Ok(page(PageId::generate(), world.space, world.me.id, 1, "x")),
     });
     assert_eq!(driver.core.open_page().unwrap().load, PageLoad::Loading);
 
@@ -254,7 +259,7 @@ fn edits_are_unsaved_until_a_save_succeeds() {
 
     let saved = lazy_protocol::Page {
         body: "two".into(),
-        ..self::page(page.id, world.channel.id, world.me.id, 2, "two")
+        ..self::page(page.id, world.space, world.me.id, 2, "two")
     };
     driver.send(Input::PageSaved {
         page: page.id,
@@ -266,7 +271,7 @@ fn edits_are_unsaved_until_a_save_succeeds() {
     assert!(!open.has_unsaved());
     assert_eq!(open.page.as_ref().unwrap().revision, 2);
     assert_eq!(
-        driver.core.page_list(world.channel.id).unwrap().pages[0].revision,
+        driver.core.page_list(Some(world.space)).unwrap().pages[0].revision,
         2
     );
 }
@@ -287,7 +292,7 @@ fn edits_made_while_saving_are_kept_and_saved_next() {
     driver.send(Input::PageSaved {
         page: page.id,
         operation: request.operation_id,
-        result: Ok(self::page(page.id, world.channel.id, world.me.id, 2, "two")),
+        result: Ok(self::page(page.id, world.space, world.me.id, 2, "two")),
     });
     let open = driver.core.open_page().unwrap();
     assert_eq!(open.body, "three", "the newer edit is not overwritten");
@@ -367,13 +372,7 @@ fn a_stale_save_is_a_conflict_that_keeps_the_edits_until_reloaded() {
     );
     driver.send(Input::PageLoaded {
         page: page.id,
-        result: Ok(self::page(
-            page.id,
-            world.channel.id,
-            world.me.id,
-            5,
-            "theirs",
-        )),
+        result: Ok(self::page(page.id, world.space, world.me.id, 5, "theirs")),
     });
     let open = driver.core.open_page().unwrap();
     assert_eq!(
@@ -395,7 +394,7 @@ fn a_late_answer_for_a_closed_page_is_ignored() {
     driver.send(Input::PageSaved {
         page: page.id,
         operation: request.operation_id,
-        result: Ok(self::page(page.id, world.channel.id, world.me.id, 2, "two")),
+        result: Ok(self::page(page.id, world.space, world.me.id, 2, "two")),
     });
     assert!(driver.core.open_page().is_none());
 }
@@ -404,7 +403,7 @@ fn a_late_answer_for_a_closed_page_is_ignored() {
 fn trashing_removes_the_page_from_the_list_and_closes_it() {
     let (mut driver, world, page) = with_open_page();
     driver.send(Input::PagesLoaded {
-        conversation: world.channel.id,
+        space: Some(world.space),
         result: Ok(PageList {
             pages: vec![summary(&page)],
         }),
@@ -422,7 +421,7 @@ fn trashing_removes_the_page_from_the_list_and_closes_it() {
     assert!(
         driver
             .core
-            .page_list(world.channel.id)
+            .page_list(Some(world.space))
             .unwrap()
             .pages
             .is_empty()
@@ -434,14 +433,14 @@ fn trashing_removes_the_page_from_the_list_and_closes_it() {
 fn signing_out_forgets_pages() {
     let (mut driver, world, page) = with_open_page();
     driver.send(Input::PagesLoaded {
-        conversation: world.channel.id,
+        space: Some(world.space),
         result: Ok(PageList {
             pages: vec![summary(&page)],
         }),
     });
     driver.send(Input::SignOut);
     assert!(driver.core.open_page().is_none());
-    assert!(driver.core.page_list(world.channel.id).is_none());
+    assert!(driver.core.page_list(Some(world.space)).is_none());
 }
 
 #[test]

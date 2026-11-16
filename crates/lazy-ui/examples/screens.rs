@@ -1642,17 +1642,21 @@ fn pages_scene(
     reach_chat(cx, model, cast, rec, true);
     draw(cx, win);
     window_shell_do(cx, win, |shell, window, cx| shell.open_pages(window, cx));
-    let conversation = cast.general;
+    let space = lazy_domain::SpaceId::generate();
     let page = |title: &str, body: &str, revision: u32, ago: i64| lazy_protocol::Page {
         id: lazy_domain::PageId::generate(),
-        conversation_id: conversation,
+        space_id: space,
+        space_name: "Engineering".into(),
         creator_id: cast.bob.id,
         title: title.into(),
         body: body.into(),
         revision,
         created_at: minutes(-(ago + 600)),
         updated_at: minutes(-ago),
+        updated_by: cast.bob.id,
         trashed_at: None,
+        can_edit: true,
+        can_purge: true,
     };
     let pages = [
         page(
@@ -1676,21 +1680,29 @@ fn pages_scene(
     ];
     let summary = |page: &lazy_protocol::Page| lazy_protocol::PageSummary {
         id: page.id,
-        conversation_id: page.conversation_id,
+        space_id: page.space_id,
+        space_name: page.space_name.clone(),
         creator_id: page.creator_id,
         title: page.title.clone(),
-        excerpt: lazy_domain::page::excerpt(&page.body),
+        excerpt: lazy_domain::page_markdown::plain_excerpt(
+            &page.title,
+            &page.body,
+            lazy_domain::page::EXCERPT_CHARS,
+        ),
         revision: page.revision,
         created_at: page.created_at,
         updated_at: page.updated_at,
+        updated_by: page.updated_by,
         trashed_at: None,
+        can_edit: true,
+        can_purge: true,
     };
     match stage {
         PagesStage::Empty => dispatch(
             cx,
             model,
             Input::PagesLoaded {
-                conversation,
+                space: None,
                 result: Ok(lazy_protocol::PageList { pages: Vec::new() }),
             },
         ),
@@ -1698,7 +1710,7 @@ fn pages_scene(
             cx,
             model,
             Input::PagesLoaded {
-                conversation,
+                space: None,
                 result: Ok(lazy_protocol::PageList {
                     pages: pages.iter().map(summary).collect(),
                 }),
@@ -1709,7 +1721,7 @@ fn pages_scene(
                 cx,
                 model,
                 Input::PagesLoaded {
-                    conversation,
+                    space: None,
                     result: Ok(lazy_protocol::PageList {
                         pages: pages.iter().map(summary).collect(),
                     }),
@@ -1734,7 +1746,8 @@ fn pages_scene(
                     },
                     page_id: pages[page].id,
                     page_title: pages[page].title.clone(),
-                    conversation_id: conversation,
+                    space_id: space,
+                    space_name: "Engineering".into(),
                     uploader_id: cast.bob.id,
                     created_at: minutes(-ago),
                 }
@@ -1761,7 +1774,7 @@ fn pages_scene(
                 cx,
                 model,
                 Input::PagesLoaded {
-                    conversation,
+                    space: None,
                     result: Ok(lazy_protocol::PageList {
                         pages: pages.iter().map(summary).collect(),
                     }),
@@ -1775,8 +1788,10 @@ fn pages_scene(
             let entry = |id: i64, action, title: &str, who: &lazy_protocol::User, ago: i64| {
                 lazy_protocol::PageAuditEntry {
                     id,
-                    page_id: lazy_domain::PageId::generate(),
-                    page_title: title.into(),
+                    space_id: space,
+                    space_name: "Engineering".into(),
+                    page_id: Some(lazy_domain::PageId::generate()),
+                    page_title: Some(title.into()),
                     actor_id: who.id,
                     action,
                     at: minutes(-ago),
@@ -1807,7 +1822,7 @@ fn pages_scene(
                 cx,
                 model,
                 Input::PagesLoaded {
-                    conversation,
+                    space: None,
                     result: Ok(lazy_protocol::PageList {
                         pages: pages.iter().map(summary).collect(),
                     }),
@@ -1843,7 +1858,7 @@ fn pages_scene(
                 cx,
                 model,
                 Input::PagesLoaded {
-                    conversation,
+                    space: None,
                     result: Ok(lazy_protocol::PageList {
                         pages: pages.iter().map(summary).collect(),
                     }),

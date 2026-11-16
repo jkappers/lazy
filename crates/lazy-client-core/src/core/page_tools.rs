@@ -1,16 +1,16 @@
 //! The trash, moving, and searching of pages (D55, task 8.7).
 //!
-//! A channel's trash is asked for on its own. Restoring and removing for good set a state or remove
+//! The trash is asked for on its own. Restoring and removing for good set a state or remove
 //! something, so they are safe to send again; a move is a save (it names the revision the page is
 //! at and carries an operation id), so it is refused here while the page has unsaved edits and an
 //! unknown outcome is sent again with the same operation id. A search is asked for each time the
 //! text changes, and an answer for text that is no longer the text is dropped.
 
-use lazy_domain::{ConversationId, OperationId, PageId, WorkspaceId};
+use lazy_domain::{OperationId, PageId, SpaceId, WorkspaceId};
 use lazy_protocol::{ErrorCode, MovePageRequest, Page, PageList, PageSearchResponse};
 
 use super::*;
-use crate::pages::{MoveInFlight, MoveState, NotesLoad, PageSearchView};
+use crate::pages::{MoveInFlight, MoveState, NotesLoad, PageListKey, PageSearchView};
 
 /// A search is not made for less text than this (after trimming).
 const MIN_SEARCH_CHARS: usize = 1;
@@ -28,20 +28,23 @@ impl ClientCore {
 
     // ----- The trash -----
 
-    pub(super) fn load_trash(&mut self, conversation: ConversationId, out: &mut Output) {
-        if !self.ready() {
+    pub(super) fn load_trash(&mut self, key: PageListKey, out: &mut Output) {
+        let Some(workspace) = self.pages_workspace(out) else {
             return;
-        }
-        out.effects.push(Effect::LoadTrash { conversation });
+        };
+        out.effects.push(Effect::LoadTrash {
+            workspace,
+            space: key,
+        });
     }
 
     pub(super) fn trash_loaded(
         &mut self,
-        conversation: ConversationId,
+        key: PageListKey,
         result: Result<PageList, RequestError>,
         out: &mut Output,
     ) {
-        let view = self.pages.lists.entry(conversation).or_default();
+        let view = self.pages.lists.entry(key).or_default();
         match result {
             Ok(list) => {
                 view.trash = list.pages;
@@ -50,7 +53,7 @@ impl ClientCore {
             }
             Err(error) => view.error = Some(error.message()),
         }
-        out.changes.push(Change::PagesChanged { conversation });
+        out.changes.push(Change::PagesChanged);
     }
 
     pub(super) fn restore_page(&mut self, page: PageId, out: &mut Output) {
@@ -68,12 +71,11 @@ impl ClientCore {
     ) {
         match result {
             Ok(restored) => {
-                let conversation = restored.conversation_id;
-                if let Some(view) = self.pages.lists.get_mut(&conversation) {
+                for view in self.pages.lists.values_mut() {
                     view.trash.retain(|summary| summary.id != page);
                 }
                 self.put_summary(&restored);
-                out.changes.push(Change::PagesChanged { conversation });
+                out.changes.push(Change::PagesChanged);
             }
             Err(error) => self.trash_error(page, error, out),
         }
@@ -99,40 +101,29 @@ impl ClientCore {
             Err(RequestError::Unknown(_)) => false,
         };
         if gone {
-            let mut changed = Vec::new();
-            for (conversation, view) in &mut self.pages.lists {
-                let before = view.trash.len();
+            for view in self.pages.lists.values_mut() {
                 view.trash.retain(|summary| summary.id != page);
-                if view.trash.len() != before {
-                    changed.push(*conversation);
-                }
             }
-            for conversation in changed {
-                out.changes.push(Change::PagesChanged { conversation });
-            }
+            out.changes.push(Change::PagesChanged);
         } else if let Err(error) = result {
             self.trash_error(page, error, out);
         }
     }
 
-    /// Says on the channel's list why a change to a trashed page failed.
+    /// Says on the lists holding a trashed page why a change to it failed.
     fn trash_error(&mut self, page: PageId, error: RequestError, out: &mut Output) {
-        let owner = self
-            .pages
-            .lists
-            .iter()
-            .find(|(_, view)| view.trash.iter().any(|summary| summary.id == page))
-            .map(|(conversation, _)| *conversation);
-        if let Some(conversation) = owner {
-            self.pages.lists.entry(conversation).or_default().error = Some(error.message());
-            out.changes.push(Change::PagesChanged { conversation });
+        for view in self.pages.lists.values_mut() {
+            if view.trash.iter().any(|summary| summary.id == page) {
+                view.error = Some(error.message());
+            }
         }
+        out.changes.push(Change::PagesChanged);
     }
 
     // ----- Moving -----
 
-    /// Moves the open page to another channel.
-    pub(super) fn move_page(&mut self, to: ConversationId, out: &mut Output) {
+    /// Moves the open page to another space.
+    pub(super) fn move_page(&mut self, to: SpaceId, out: &mut Output) {
         if !self.ready() || self.pages.moving.is_some() {
             return;
         }
@@ -142,7 +133,7 @@ impl ClientCore {
         let Some(page) = open.page.as_ref() else {
             return;
         };
-        if page.trashed_at.is_some() || page.conversation_id == to {
+        if page.trashed_at.is_some() || page.space_id == to {
             return;
         }
         if open.has_unsaved() || self.pages.in_flight.is_some() {
@@ -186,17 +177,13 @@ impl ClientCore {
                     view.pages.retain(|summary| summary.id != page);
                 }
                 self.put_summary(&moved);
-                let conversation = moved.conversation_id;
                 if self.pages.open.as_ref().is_some_and(|open| open.id == page) {
-                    // Still open, now in its new channel, with the edits it had (none: a move
-                    // is refused while there are any).
+                    // Still open, now in its new space, with the edits it had (none: a move is
+                    // refused while there are any).
                     self.show_page(moved, out);
                 }
                 self.pages.move_state = MoveState::Idle;
-                out.changes.push(Change::PagesChanged { conversation });
-                out.changes.push(Change::PagesChanged {
-                    conversation: in_flight.to,
-                });
+                out.changes.push(Change::PagesChanged);
             }
             Err(RequestError::Unknown(_)) if in_flight.resends < MAX_RESENDS => {
                 let resent = MoveInFlight {
@@ -298,7 +285,7 @@ fn move_effect(page: PageId, moving: &MoveInFlight) -> Effect {
         request: MovePageRequest {
             operation_id: moving.operation,
             base_revision: moving.base_revision,
-            conversation_id: moving.to,
+            space_id: moving.to,
         },
     }
 }

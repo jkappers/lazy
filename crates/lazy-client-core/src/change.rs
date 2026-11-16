@@ -155,10 +155,10 @@ pub enum Change {
     DownloadChanged {
         attachment: AttachmentId,
     },
-    /// `ClientCore::page_list` of this channel changed.
-    PagesChanged {
-        conversation: ConversationId,
-    },
+    /// A `ClientCore::page_list` changed.
+    PagesChanged,
+    /// `ClientCore::spaces` or `ClientCore::open_space` changed.
+    SpacesChanged,
     /// `ClientCore::page_uploads` changed.
     PageUploadsChanged,
     /// `ClientCore::page_files` changed.

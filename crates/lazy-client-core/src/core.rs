@@ -55,6 +55,7 @@ mod reactions;
 mod readstate;
 mod search;
 mod server;
+mod spaces;
 mod switcher;
 mod threads;
 mod view;
@@ -829,15 +830,25 @@ impl ClientCore {
             Input::SetAppInteractivity { app, url } => {
                 self.set_app_interactivity(app, &url, &mut out)
             }
-            Input::LoadPages { conversation } => self.load_pages(conversation, &mut out),
-            Input::PagesLoaded {
-                conversation,
-                result,
-            } => self.pages_loaded(conversation, result, &mut out),
-            Input::CreatePage {
-                conversation,
-                title,
-            } => self.create_page(conversation, title, &mut out),
+            Input::LoadSpaces => self.load_spaces(&mut out),
+            Input::SpacesLoaded { workspace, result } => {
+                self.spaces_loaded(workspace, result, &mut out)
+            }
+            Input::OpenSpace { space } => self.open_space_by_id(space, &mut out),
+            Input::CloseSpace => self.close_space(&mut out),
+            Input::SpaceLoaded { space, result } => self.space_loaded(space, result, &mut out),
+            Input::CreateSpace { name, visibility } => {
+                self.create_space(name, visibility, &mut out)
+            }
+            Input::SpaceCreated { space, result } => self.space_created(space, result, &mut out),
+            Input::UpdateSpace { space, request } => self.update_space(space, request, &mut out),
+            Input::SetSpaceMember { space, user, role } => {
+                self.set_space_member(space, user, role, &mut out)
+            }
+            Input::DeleteSpace { space } => self.delete_space(space, &mut out),
+            Input::LoadPages { space } => self.load_pages(space, &mut out),
+            Input::PagesLoaded { space, result } => self.pages_loaded(space, result, &mut out),
+            Input::CreatePage { space, title } => self.create_page(space, title, &mut out),
             Input::PageCreated { page, result } => self.page_created(page, result, &mut out),
             Input::OpenPage { page } => self.open_page_by_id(page, &mut out),
             Input::PageLoaded { page, result } => self.page_loaded(page, result, &mut out),
@@ -880,11 +891,8 @@ impl ClientCore {
             Input::PageFileDeleted { attachment, result } => {
                 self.page_file_deleted(attachment, result, &mut out)
             }
-            Input::LoadTrash { conversation } => self.load_trash(conversation, &mut out),
-            Input::TrashLoaded {
-                conversation,
-                result,
-            } => self.trash_loaded(conversation, result, &mut out),
+            Input::LoadTrash { space } => self.load_trash(space, &mut out),
+            Input::TrashLoaded { space, result } => self.trash_loaded(space, result, &mut out),
             Input::RestorePage { page } => self.restore_page(page, &mut out),
             Input::PageRestored { page, result } => self.page_restored(page, result, &mut out),
             Input::PurgePage { page } => self.purge_page(page, &mut out),

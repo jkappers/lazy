@@ -1892,35 +1892,115 @@ impl Inner {
                     inner.emit(Input::ActionResult { kind, result }).await;
                 });
             }
-            Effect::LoadPages { conversation } => {
+            Effect::LoadSpaces { workspace } => {
                 let inner = self.clone();
                 self.spawn(async move {
-                    let path = paths::pages(conversation);
+                    let path = paths::spaces(workspace);
                     let result = inner
-                        .retry_read(|| inner.api.get::<lazy_protocol::PageList>(&path))
+                        .retry_read(|| inner.api.get::<lazy_protocol::SpaceList>(&path))
                         .await;
-                    inner
-                        .emit(Input::PagesLoaded {
-                            conversation,
-                            result,
-                        })
-                        .await;
+                    inner.emit(Input::SpacesLoaded { workspace, result }).await;
                 });
             }
-            Effect::CreatePage {
-                conversation,
-                request,
-            } => {
+            Effect::LoadSpace { space } => {
+                let inner = self.clone();
+                self.spawn(async move {
+                    let path = paths::space(space);
+                    let result = inner
+                        .retry_read(|| inner.api.get::<lazy_protocol::SpaceResponse>(&path))
+                        .await
+                        .map(Some);
+                    inner.emit(Input::SpaceLoaded { space, result }).await;
+                });
+            }
+            Effect::CreateSpace { workspace, request } => {
+                let inner = self.clone();
+                self.spawn(async move {
+                    // One attempt: the core repeats an unknown outcome with the same space id.
+                    let space = request.space_id;
+                    let result = inner
+                        .api
+                        .post::<lazy_protocol::SpaceResponse, _>(
+                            &paths::spaces(workspace),
+                            &request,
+                        )
+                        .await;
+                    inner.emit(Input::SpaceCreated { space, result }).await;
+                });
+            }
+            Effect::UpdateSpace { space, request } => {
+                let inner = self.clone();
+                self.spawn(async move {
+                    let result = inner
+                        .api
+                        .patch::<lazy_protocol::SpaceResponse, _>(&paths::space(space), &request)
+                        .await
+                        .map(Some);
+                    inner.emit(Input::SpaceLoaded { space, result }).await;
+                });
+            }
+            Effect::SetSpaceMember { space, user, role } => {
+                let inner = self.clone();
+                self.spawn(async move {
+                    let path = paths::space_member(space, user);
+                    let result = match role {
+                        Some(role) => {
+                            inner
+                                .api
+                                .put::<lazy_protocol::SpaceResponse, _>(
+                                    &path,
+                                    &lazy_protocol::SetSpaceMemberRequest { role },
+                                )
+                                .await
+                        }
+                        None => {
+                            inner
+                                .api
+                                .delete::<lazy_protocol::SpaceResponse>(&path)
+                                .await
+                        }
+                    }
+                    .map(Some);
+                    inner.emit(Input::SpaceLoaded { space, result }).await;
+                });
+            }
+            Effect::DeleteSpace { space } => {
+                let inner = self.clone();
+                self.spawn(async move {
+                    let result = inner
+                        .api
+                        .delete_unit(&paths::space(space))
+                        .await
+                        .map(|()| None);
+                    inner.emit(Input::SpaceLoaded { space, result }).await;
+                });
+            }
+            Effect::LoadPages { workspace, space } => {
+                let inner = self.clone();
+                self.spawn(async move {
+                    let path = paths::pages(workspace);
+                    let query = lazy_protocol::PageListQuery {
+                        space,
+                        trashed: false,
+                    };
+                    let result = inner
+                        .retry_read(|| {
+                            inner
+                                .api
+                                .get_query::<lazy_protocol::PageList, _>(&path, &query)
+                        })
+                        .await;
+                    inner.emit(Input::PagesLoaded { space, result }).await;
+                });
+            }
+            Effect::CreatePage { workspace, request } => {
                 let inner = self.clone();
                 self.spawn(async move {
                     // One attempt: the core repeats an unknown outcome with the same page id.
                     let page = request.page_id;
                     let result = inner
                         .api
-                        .post::<lazy_protocol::PageResponse, _>(
-                            &paths::pages(conversation),
-                            &request,
-                        )
+                        .post::<lazy_protocol::PageResponse, _>(&paths::pages(workspace), &request)
                         .await
                         .map(|response| response.page);
                     inner.emit(Input::PageCreated { page, result }).await;
@@ -2054,11 +2134,14 @@ impl Inner {
                         .await;
                 });
             }
-            Effect::LoadTrash { conversation } => {
+            Effect::LoadTrash { workspace, space } => {
                 let inner = self.clone();
                 self.spawn(async move {
-                    let path = paths::pages(conversation);
-                    let query = lazy_protocol::PageListQuery { trashed: true };
+                    let path = paths::pages(workspace);
+                    let query = lazy_protocol::PageListQuery {
+                        space,
+                        trashed: true,
+                    };
                     let result = inner
                         .retry_read(|| {
                             inner
@@ -2066,12 +2149,7 @@ impl Inner {
                                 .get_query::<lazy_protocol::PageList, _>(&path, &query)
                         })
                         .await;
-                    inner
-                        .emit(Input::TrashLoaded {
-                            conversation,
-                            result,
-                        })
-                        .await;
+                    inner.emit(Input::TrashLoaded { space, result }).await;
                 });
             }
             Effect::RestorePage { page } => {

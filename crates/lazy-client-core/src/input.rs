@@ -378,19 +378,67 @@ pub enum Input {
         action_id: String,
         label: String,
     },
-    // ----- Pages (D55) -----
-    /// Ask for a channel's pages. Answered with `PagesLoaded`.
-    LoadPages {
-        conversation: ConversationId,
+    // ----- Spaces (D56) -----
+    /// Ask for the spaces of the active workspace. Answered with `SpacesLoaded`.
+    LoadSpaces,
+    /// The spaces of a workspace arrived (or could not be read).
+    SpacesLoaded {
+        workspace: lazy_domain::WorkspaceId,
+        result: Result<lazy_protocol::SpaceList, RequestError>,
     },
-    /// A channel's pages arrived (or could not be read).
+    /// Show a space with its members (its settings). Answered with `SpaceLoaded`.
+    OpenSpace {
+        space: lazy_domain::SpaceId,
+    },
+    /// Stop showing the open space.
+    CloseSpace,
+    /// A space asked for by `OpenSpace`, or changed by one of the space actions, arrived; `None`
+    /// when the change made it disappear for this person (deleted, or they left it).
+    SpaceLoaded {
+        space: lazy_domain::SpaceId,
+        result: Result<Option<lazy_protocol::SpaceResponse>, RequestError>,
+    },
+    /// Make a shared space, with this person as its manager.
+    CreateSpace {
+        name: String,
+        visibility: lazy_domain::SpaceVisibility,
+    },
+    /// A create was answered.
+    SpaceCreated {
+        space: lazy_domain::SpaceId,
+        result: Result<lazy_protocol::SpaceResponse, RequestError>,
+    },
+    /// Rename a space and/or change its visibility. Answered with `SpaceLoaded`.
+    UpdateSpace {
+        space: lazy_domain::SpaceId,
+        request: lazy_protocol::UpdateSpaceRequest,
+    },
+    /// Add a member, change their role, or (`None`) remove them. Answered with `SpaceLoaded`.
+    SetSpaceMember {
+        space: lazy_domain::SpaceId,
+        user: UserId,
+        role: Option<lazy_domain::SpaceRole>,
+    },
+    /// Delete an empty shared space. Answered with `SpaceLoaded`.
+    DeleteSpace {
+        space: lazy_domain::SpaceId,
+    },
+
+    // ----- Pages (D55) -----
+    /// Ask for the pages of one space, or (`None`) of every space this person can see. Answered
+    /// with `PagesLoaded`.
+    LoadPages {
+        space: Option<lazy_domain::SpaceId>,
+    },
+    /// Pages arrived (or could not be read).
     PagesLoaded {
-        conversation: ConversationId,
+        space: Option<lazy_domain::SpaceId>,
         result: Result<lazy_protocol::PageList, RequestError>,
     },
-    /// Make a page in a channel and open it. A blank title becomes "Untitled".
+    /// Make a page in a space (`None`: the person's own) and open it. A blank title becomes
+    /// "Untitled".
     CreatePage {
-        conversation: ConversationId,
+        space: Option<lazy_domain::SpaceId>,
         title: String,
     },
     /// A create was answered.
@@ -483,11 +531,11 @@ pub enum Input {
     // ----- The trash, moving, and searching pages (D55, task 8.7) -----
     /// Ask for a channel's trash.
     LoadTrash {
-        conversation: ConversationId,
+        space: Option<lazy_domain::SpaceId>,
     },
-    /// A channel's trash arrived (or could not be read).
+    /// The trash arrived (or could not be read).
     TrashLoaded {
-        conversation: ConversationId,
+        space: Option<lazy_domain::SpaceId>,
         result: Result<lazy_protocol::PageList, RequestError>,
     },
     /// Bring a page back from the trash.
@@ -508,7 +556,7 @@ pub enum Input {
     },
     /// Move the open page to another channel. Refused while it has unsaved edits.
     MovePage {
-        to: ConversationId,
+        to: lazy_domain::SpaceId,
     },
     PageMoved {
         page: lazy_domain::PageId,

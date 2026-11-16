@@ -56,6 +56,7 @@ pub mod receipts;
 pub mod search;
 pub mod seed_demo;
 pub mod slack_compat;
+pub mod spaces;
 pub mod threads;
 pub mod throttle;
 pub mod web;

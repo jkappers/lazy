@@ -267,7 +267,10 @@ impl Render for NoteInboxView {
                         for (index, item) in view.items.iter().enumerate() {
                             let note = &item.note;
                             let id = note.id;
-                            let (page, conversation) = (note.page_id, item.conversation_id);
+                            // Pages live in spaces (D56): the page opens beside the channel that is
+                            // showing.
+                            let page = note.page_id;
+                            let conversation = self.model.read(cx).core().selected_conversation();
                             let author = self
                                 .model
                                 .read(cx)
@@ -344,14 +347,16 @@ impl Render for NoteInboxView {
                                                 true,
                                                 &go_focus,
                                                 move |_, cx| {
-                                                    go_to
-                                                        .update(cx, |_, cx| {
-                                                            cx.emit(NoteInboxEvent::OpenPage {
-                                                                conversation,
-                                                                page,
+                                                    if let Some(conversation) = conversation {
+                                                        go_to
+                                                            .update(cx, |_, cx| {
+                                                                cx.emit(NoteInboxEvent::OpenPage {
+                                                                    conversation,
+                                                                    page,
+                                                                })
                                                             })
-                                                        })
-                                                        .ok();
+                                                            .ok();
+                                                    }
                                                 },
                                             ))
                                             .child(form::button(

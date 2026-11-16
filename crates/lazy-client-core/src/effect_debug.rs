@@ -351,9 +351,10 @@ impl fmt::Debug for Effect {
                 .debug_struct("DeletePageFile")
                 .field("attachment", attachment)
                 .finish(),
-            Effect::LoadTrash { conversation } => f
+            Effect::LoadTrash { workspace, space } => f
                 .debug_struct("LoadTrash")
-                .field("conversation", conversation)
+                .field("workspace", workspace)
+                .field("space", space)
                 .finish(),
             Effect::RestorePage { page } => {
                 f.debug_struct("RestorePage").field("page", page).finish()
@@ -363,7 +364,7 @@ impl fmt::Debug for Effect {
                 .debug_struct("MovePage")
                 .field("page", page)
                 .field("operation", &request.operation_id)
-                .field("to", &request.conversation_id)
+                .field("to", &request.space_id)
                 .finish_non_exhaustive(),
             Effect::SearchPages { workspace, .. } => f
                 .debug_struct("SearchPages")
@@ -398,16 +399,41 @@ impl fmt::Debug for Effect {
                 .field("version", version)
                 .field("operation", &request.operation_id)
                 .finish_non_exhaustive(),
-            Effect::LoadPages { conversation } => f
-                .debug_struct("LoadPages")
-                .field("conversation", conversation)
+            Effect::LoadSpaces { workspace } => f
+                .debug_struct("LoadSpaces")
+                .field("workspace", workspace)
                 .finish(),
-            Effect::CreatePage {
-                conversation,
-                request,
-            } => f
+            Effect::LoadSpace { space } => {
+                f.debug_struct("LoadSpace").field("space", space).finish()
+            }
+            Effect::CreateSpace { workspace, request } => f
+                .debug_struct("CreateSpace")
+                .field("workspace", workspace)
+                .field("space", &request.space_id)
+                .finish_non_exhaustive(),
+            Effect::UpdateSpace { space, request } => f
+                .debug_struct("UpdateSpace")
+                .field("space", space)
+                .field("visibility", &request.visibility)
+                .finish_non_exhaustive(),
+            Effect::SetSpaceMember { space, user, role } => f
+                .debug_struct("SetSpaceMember")
+                .field("space", space)
+                .field("user", user)
+                .field("role", role)
+                .finish(),
+            Effect::DeleteSpace { space } => {
+                f.debug_struct("DeleteSpace").field("space", space).finish()
+            }
+            Effect::LoadPages { workspace, space } => f
+                .debug_struct("LoadPages")
+                .field("workspace", workspace)
+                .field("space", space)
+                .finish(),
+            Effect::CreatePage { workspace, request } => f
                 .debug_struct("CreatePage")
-                .field("conversation", conversation)
+                .field("workspace", workspace)
+                .field("space", &request.space_id)
                 .field("page", &request.page_id)
                 .finish_non_exhaustive(),
             Effect::LoadPage { page } => f.debug_struct("LoadPage").field("page", page).finish(),

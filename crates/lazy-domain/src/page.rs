@@ -1,10 +1,10 @@
-//! Pages: long-form markdown documents that live in one channel.
+//! Pages: long-form markdown documents that live in a space (D55, D56).
 //!
-//! A page's body is markdown text (D55). Who may do what follows the channel the page is in, so
-//! a page needs no access rules of its own.
+//! A page's body is markdown text. Who may do what follows the space the page is in
+//! ([`crate::space`]), so a page needs few access rules of its own.
 
 use crate::PageId;
-use crate::authz::{ChannelAccess, WorkspaceRole};
+use crate::space::SpaceFacts;
 
 /// Longest title, in characters.
 pub const TITLE_MAX: usize = 255;
@@ -115,45 +115,44 @@ pub fn excerpt(body: &str) -> String {
 /// One person's relationship to one page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PageFacts {
-    /// The person's access to the page's channel.
-    pub access: ChannelAccess,
+    /// The person's relationship to the page's space.
+    pub space: SpaceFacts,
+    /// The person made the page.
+    pub is_creator: bool,
     /// The page is in the trash.
     pub trashed: bool,
 }
 
 impl PageFacts {
-    /// Anyone who can read the channel can read its pages, including trashed ones (the trash).
+    /// Anyone who can read the space can read its pages, including trashed ones (the trash).
     pub fn can_view(&self) -> bool {
-        self.access.can_read()
+        self.space.can_view()
     }
 
-    /// Writing a page takes what posting in its channel takes. A trashed page is read-only.
+    /// Writing a page takes what writing in its space takes. A trashed page is read-only.
     pub fn can_edit(&self) -> bool {
-        !self.trashed && self.access.can_post()
+        !self.trashed && self.space.can_edit()
     }
 
-    /// Whoever can edit a page can trash it. Admins and owners may also moderate pages in
-    /// channels they can read, as with messages.
+    /// Whoever can edit a page can put it in the trash.
     pub fn can_trash(&self) -> bool {
-        !self.trashed && (self.access.can_post() || self.is_admin_reader())
+        self.can_edit()
     }
 
-    /// Bringing a page back needs the same as trashing it.
+    /// Bringing a page back takes what editing it took.
     pub fn can_restore(&self) -> bool {
-        self.trashed && (self.access.can_post() || self.is_admin_reader())
+        self.trashed && self.space.can_edit()
     }
 
-    /// Removing a trashed page for good needs the same as restoring it.
+    /// Removing a trashed page for good: its creator, while they can still write in the space, or
+    /// whoever manages the space.
     pub fn can_purge(&self) -> bool {
-        self.can_restore()
+        self.trashed && (self.space.can_manage() || (self.is_creator && self.space.can_edit()))
     }
 
-    pub(crate) fn is_admin_reader(&self) -> bool {
-        self.access.can_read()
-            && matches!(
-                self.access.workspace_role,
-                Some(WorkspaceRole::Admin | WorkspaceRole::Owner)
-            )
+    /// Managing the space lets a person remove others' notes and replies (moderation).
+    pub(crate) fn moderates(&self) -> bool {
+        self.space.can_manage()
     }
 }
 
@@ -180,10 +179,9 @@ impl NoteFacts {
         self.page.can_view() && (self.is_author || self.is_assignee)
     }
 
-    /// The author may remove a note, and so may an admin or owner (moderation), where they can
-    /// read the page.
+    /// The author may remove a note, and so may whoever manages the space (moderation).
     pub fn can_delete(&self) -> bool {
-        self.page.can_view() && (self.is_author || self.page.is_admin_reader())
+        self.page.can_view() && (self.is_author || self.page.moderates())
     }
 
     /// Anyone who can edit the page may answer a note, until it is marked done.
@@ -191,23 +189,35 @@ impl NoteFacts {
         !self.completed && self.page.can_edit()
     }
 
-    /// A reply's author may remove it, and so may an admin or owner.
+    /// A reply's author may remove it, and so may whoever manages the space.
     pub fn can_delete_reply(&self, is_reply_author: bool) -> bool {
-        self.page.can_view() && (is_reply_author || self.page.is_admin_reader())
+        self.page.can_view() && (is_reply_author || self.page.moderates())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::authz::ChannelVisibility;
+    use crate::authz::WorkspaceRole;
+    use crate::space::{SpaceKind, SpaceRole, SpaceVisibility};
 
-    fn access(role: WorkspaceRole, member: bool, archived: bool) -> ChannelAccess {
-        ChannelAccess {
+    fn space(
+        visibility: SpaceVisibility,
+        role: WorkspaceRole,
+        member: Option<SpaceRole>,
+    ) -> SpaceFacts {
+        SpaceFacts {
             workspace_role: Some(role),
-            is_channel_member: member,
-            visibility: ChannelVisibility::Public,
-            archived,
+            kind: SpaceKind::Shared(visibility),
+            member_role: member,
+        }
+    }
+
+    fn page(space: SpaceFacts) -> PageFacts {
+        PageFacts {
+            space,
+            is_creator: false,
+            trashed: false,
         }
     }
 
@@ -238,46 +248,48 @@ mod tests {
     }
 
     #[test]
-    fn members_edit_and_non_members_only_read() {
-        let member = PageFacts {
-            access: access(WorkspaceRole::Member, true, false),
-            trashed: false,
-        };
-        assert!(member.can_view() && member.can_edit() && member.can_trash());
-        let outsider = PageFacts {
-            access: access(WorkspaceRole::Member, false, false),
-            trashed: false,
-        };
-        assert!(outsider.can_view() && !outsider.can_edit() && !outsider.can_trash());
-        let archived = PageFacts {
-            access: access(WorkspaceRole::Member, true, true),
-            trashed: false,
-        };
-        assert!(archived.can_view() && !archived.can_edit() && !archived.can_trash());
+    fn editors_edit_and_viewers_only_read() {
+        let editor = page(space(
+            SpaceVisibility::Visible,
+            WorkspaceRole::Member,
+            Some(SpaceRole::Editor),
+        ));
+        assert!(editor.can_view() && editor.can_edit() && editor.can_trash());
+        let viewer = page(space(SpaceVisibility::Visible, WorkspaceRole::Member, None));
+        assert!(viewer.can_view() && !viewer.can_edit() && !viewer.can_trash());
+        let outsider = page(space(SpaceVisibility::Private, WorkspaceRole::Member, None));
+        assert!(!outsider.can_view() && !outsider.can_edit());
     }
 
     #[test]
-    fn admins_moderate_without_joining() {
-        let admin = PageFacts {
-            access: access(WorkspaceRole::Admin, false, true),
-            trashed: false,
-        };
-        assert!(!admin.can_edit() && admin.can_trash());
-        let trashed = PageFacts {
+    fn the_creator_or_a_manager_removes_for_good() {
+        let trashed = |member, is_creator| PageFacts {
+            space: space(SpaceVisibility::Open, WorkspaceRole::Member, member),
+            is_creator,
             trashed: true,
-            ..admin
         };
-        assert!(!trashed.can_edit() && !trashed.can_trash());
-        assert!(trashed.can_restore() && trashed.can_purge());
+        assert!(trashed(None, true).can_purge());
+        assert!(
+            !trashed(None, false).can_purge(),
+            "an open space's member restores, not purges"
+        );
+        assert!(trashed(None, false).can_restore());
+        assert!(trashed(Some(SpaceRole::Manager), false).can_purge());
+        let admin = PageFacts {
+            space: space(SpaceVisibility::Private, WorkspaceRole::Admin, None),
+            is_creator: false,
+            trashed: true,
+        };
+        assert!(admin.can_restore() && admin.can_purge());
     }
 
     #[test]
     fn a_trashed_page_is_read_only() {
         let facts = PageFacts {
-            access: access(WorkspaceRole::Member, true, false),
             trashed: true,
+            ..page(space(SpaceVisibility::Open, WorkspaceRole::Member, None))
         };
-        assert!(facts.can_view() && !facts.can_edit() && facts.can_restore());
+        assert!(facts.can_view() && !facts.can_edit() && !facts.can_trash() && facts.can_restore());
     }
 
     #[test]
@@ -299,10 +311,7 @@ mod tests {
 
     #[test]
     fn who_may_do_what_to_a_note() {
-        let member = PageFacts {
-            access: access(WorkspaceRole::Member, true, false),
-            trashed: false,
-        };
+        let member = page(space(SpaceVisibility::Open, WorkspaceRole::Member, None));
         let note = |is_author, is_assignee, completed| NoteFacts {
             page: member,
             is_author,
@@ -314,7 +323,7 @@ mod tests {
         assert!(note(true, false, false).can_update());
         assert!(note(false, true, false).can_update());
         assert!(!note(false, false, false).can_update());
-        // Only the author removes it (a member is not an admin).
+        // Only the author removes it (a member does not manage the space).
         assert!(note(true, false, false).can_delete());
         assert!(!note(false, true, false).can_delete());
         // Anyone who can edit answers, until it is done.
@@ -327,10 +336,11 @@ mod tests {
 
     #[test]
     fn a_reader_who_cannot_edit_cannot_make_or_answer_notes() {
-        let reader = PageFacts {
-            access: access(WorkspaceRole::Member, false, false),
-            trashed: false,
-        };
+        let reader = page(space(
+            SpaceVisibility::Visible,
+            WorkspaceRole::Member,
+            Some(SpaceRole::Viewer),
+        ));
         assert!(!NoteFacts::can_create(reader));
         let facts = NoteFacts {
             page: reader,
@@ -346,11 +356,8 @@ mod tests {
     }
 
     #[test]
-    fn an_admin_moderates_notes_without_joining() {
-        let admin = PageFacts {
-            access: access(WorkspaceRole::Admin, false, false),
-            trashed: false,
-        };
+    fn a_manager_moderates_notes() {
+        let admin = page(space(SpaceVisibility::Visible, WorkspaceRole::Admin, None));
         let facts = NoteFacts {
             page: admin,
             is_author: false,
@@ -358,7 +365,7 @@ mod tests {
             completed: false,
         };
         assert!(facts.can_delete() && facts.can_delete_reply(false));
-        assert!(!facts.can_update() && !facts.can_reply());
+        assert!(!facts.can_update());
     }
 
     #[test]

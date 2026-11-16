@@ -7,7 +7,7 @@ use common::{Driver, World};
 use lazy_client_core::{
     Change, Effect, Input, RequestError, RestoreState, VersionPreview, VersionsLoad,
 };
-use lazy_domain::{ConversationId, OperationId, PageId, PageVersionId, Timestamp, UserId};
+use lazy_domain::{OperationId, PageId, PageVersionId, SpaceId, Timestamp, UserId};
 use lazy_protocol::{
     ApiError, ErrorCode, Page, PageVersion, PageVersionList, PageVersionReason, PageVersionSummary,
 };
@@ -18,23 +18,21 @@ fn at(seconds: i64) -> Timestamp {
     )
 }
 
-fn page(
-    id: PageId,
-    conversation: ConversationId,
-    creator: UserId,
-    revision: u32,
-    body: &str,
-) -> Page {
+fn page(id: PageId, conversation: SpaceId, creator: UserId, revision: u32, body: &str) -> Page {
     Page {
         id,
-        conversation_id: conversation,
+        space_id: conversation,
+        space_name: "General".into(),
         creator_id: creator,
         title: "Plan".into(),
         body: body.into(),
         revision,
         created_at: at(1_000),
         updated_at: at(1_000 + i64::from(revision)),
+        updated_by: creator,
         trashed_at: None,
+        can_edit: true,
+        can_purge: true,
     }
 }
 
@@ -70,7 +68,7 @@ fn with_history() -> Setup {
     let world = World::new();
     let mut driver = Driver::ready(&world);
     let id = PageId::generate();
-    let page = page(id, world.channel.id, world.me.id, 3, "current");
+    let page = page(id, world.space, world.me.id, 3, "current");
     driver.send(Input::OpenPage { page: id });
     driver.send(Input::PageLoaded {
         page: id,
@@ -242,7 +240,7 @@ fn restoring_sends_the_chosen_version_at_the_current_revision_and_replaces_the_p
 
     let restored = page(
         setup.page.id,
-        setup.world.channel.id,
+        setup.world.space,
         setup.world.me.id,
         4,
         "older words",
@@ -303,7 +301,7 @@ fn a_restore_is_refused_while_the_page_has_unsaved_edits_or_a_save_in_flight() {
         operation: OperationId::generate(), // not the one sent: still in flight
         result: Ok(page(
             saving.page.id,
-            saving.world.channel.id,
+            saving.world.space,
             saving.world.me.id,
             4,
             "two",

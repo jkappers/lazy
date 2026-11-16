@@ -72,8 +72,9 @@ pub use notify::{
 pub use onboarding::{InvitationCheck, PreviewFailure};
 pub use pages::{
     AuditView, FilesView, MoveState, NoteInboxView, NoteOutcome, NoteRequest, NotesLoad, NotesView,
-    OpenPage, PageListView, PageLoad, PageSearchView, PageUpload, PageUploadState, RestoreState,
-    SaveState, VersionPreview, VersionsLoad, VersionsView,
+    OpenPage, OpenSpace, PageListKey, PageListView, PageLoad, PageSearchView, PageUpload,
+    PageUploadState, RestoreState, SaveState, SpaceLoad, SpacesView, VersionPreview, VersionsLoad,
+    VersionsView,
 };
 pub use search::{MAX_RECENT_SEARCHES, SEARCH_PAGE, SearchStatus, SearchView};
 pub use server::{

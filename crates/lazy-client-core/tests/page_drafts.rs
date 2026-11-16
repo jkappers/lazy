@@ -20,14 +20,18 @@ fn at(seconds: i64) -> Timestamp {
 fn page(world: &World, id: PageId, title: &str, body: &str, revision: u32) -> Page {
     Page {
         id,
-        conversation_id: world.channel.id,
+        space_id: world.space,
+        space_name: "General".into(),
         creator_id: world.me.id,
         title: title.into(),
         body: body.into(),
         revision,
         created_at: at(1),
         updated_at: at(1),
+        updated_by: world.me.id,
         trashed_at: None,
+        can_edit: true,
+        can_purge: true,
     }
 }
 
@@ -123,7 +127,6 @@ fn kept_edits_come_back_on_the_same_revision_as_unsaved_edits() {
     let id = PageId::generate();
     let draft = PageDraft {
         page: id,
-        conversation: world.channel.id,
         base_revision: 3,
         title: "Plan v2".into(),
         body: "my unsaved words".into(),
@@ -151,7 +154,6 @@ fn kept_edits_over_a_page_that_moved_on_come_back_as_a_conflict_and_stay_one() {
     let id = PageId::generate();
     let draft = PageDraft {
         page: id,
-        conversation: world.channel.id,
         base_revision: 3,
         title: "Plan".into(),
         body: "my unsaved words".into(),
@@ -191,7 +193,6 @@ fn kept_edits_equal_to_the_page_are_dropped_and_other_pages_are_left_alone() {
     let (a, b) = (PageId::generate(), PageId::generate());
     let draft = |page, body: &str| PageDraft {
         page,
-        conversation: world.channel.id,
         base_revision: 1,
         title: "T".into(),
         body: body.into(),

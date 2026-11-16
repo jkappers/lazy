@@ -17,7 +17,7 @@
 
 use axum::http::{HeaderMap, StatusCode};
 use lazy_domain::app::AppScope;
-use lazy_domain::{ConversationId, OperationId, PageId, PageNoteId, PageVersionId, UserId};
+use lazy_domain::{OperationId, PageId, PageNoteId, PageVersionId, SpaceId, UserId};
 use lazy_protocol::{
     CreatePageNoteRequest, CreatePageRequest, PageBodyMode, PageSearchQuery,
     RestorePageVersionRequest, UpdatePageRequest,
@@ -315,11 +315,18 @@ fn object(properties: Value, required: &[&str]) -> Value {
 
 const ID: &str = "A UUID.";
 
-static TOOLS: [Tool; 12] = [
+static TOOLS: [Tool; 13] = [
     Tool {
         name: "list_channels",
-        description: "The channels this app is in. Pages live in channels; use a channel's id to create a page.",
+        description: "The channels this app is in.",
         scope: AppScope::ChannelsRead,
+        read_only: true,
+        schema: || object(json!({}), &[]),
+    },
+    Tool {
+        name: "list_spaces",
+        description: "The spaces whose pages this app can read. Pages live in spaces; can_edit says where it may create and change them.",
+        scope: AppScope::PagesRead,
         read_only: true,
         schema: || object(json!({}), &[]),
     },
@@ -340,16 +347,16 @@ static TOOLS: [Tool; 12] = [
     },
     Tool {
         name: "list_pages",
-        description: "A channel's pages, most recently changed first (or its trash).",
+        description: "Pages, most recently changed first (or the trash): of one space, or of every space this app can read.",
         scope: AppScope::PagesRead,
         read_only: true,
         schema: || {
             object(
                 json!({
-                    "channel_id": { "type": "string", "description": ID },
+                    "space_id": { "type": "string", "description": "Optional; one space's pages." },
                     "trashed": { "type": "boolean", "description": "List the trash instead." },
                 }),
-                &["channel_id"],
+                &[],
             )
         },
     },
@@ -367,18 +374,18 @@ static TOOLS: [Tool; 12] = [
     },
     Tool {
         name: "create_page",
-        description: "Make a page in a channel. The body is markdown. Pass the same page_id to retry safely.",
+        description: "Make a page in a space (see list_spaces). The body is markdown. Pass the same page_id to retry safely.",
         scope: AppScope::PagesWrite,
         read_only: false,
         schema: || {
             object(
                 json!({
-                    "channel_id": { "type": "string", "description": ID },
+                    "space_id": { "type": "string", "description": ID },
                     "title": { "type": "string", "maxLength": 255 },
                     "body": { "type": "string", "description": "Markdown." },
                     "page_id": { "type": "string", "description": "Optional; makes a retry the same create." },
                 }),
-                &["channel_id", "title"],
+                &["space_id", "title"],
             )
         },
     },
@@ -498,7 +505,8 @@ struct SearchArgs {
 }
 #[derive(Deserialize)]
 struct ListArgs {
-    channel_id: ConversationId,
+    #[serde(default)]
+    space_id: Option<SpaceId>,
     #[serde(default)]
     trashed: bool,
 }
@@ -508,7 +516,7 @@ struct PageArgs {
 }
 #[derive(Deserialize)]
 struct CreateArgs {
-    channel_id: ConversationId,
+    space_id: SpaceId,
     title: String,
     #[serde(default)]
     body: String,
@@ -584,9 +592,22 @@ async fn call(
             };
             json_of(&crate::pages::search_pages(pool, actor, bot.workspace_id, &query).await?)
         }
+        "list_spaces" => json_of(
+            &crate::spaces::list_spaces(pool, actor, bot.workspace_id)
+                .await?
+                .spaces
+                .into_iter()
+                // Its own personal space would hold pages nobody else can ever see.
+                .filter(|space| space.owner_id.is_none())
+                .collect::<Vec<_>>(),
+        ),
         "list_pages" => {
             let a: ListArgs = args(arguments)?;
-            json_of(&crate::pages::list_pages(pool, actor, a.channel_id, a.trashed).await?)
+            let query = lazy_protocol::PageListQuery {
+                space: a.space_id,
+                trashed: a.trashed,
+            };
+            json_of(&crate::pages::list_pages(pool, actor, bot.workspace_id, &query).await?)
         }
         "fetch" => {
             let a: PageArgs = args(arguments)?;
@@ -596,10 +617,11 @@ async fn call(
             let a: CreateArgs = args(arguments)?;
             let request = CreatePageRequest {
                 page_id: a.page_id.unwrap_or_else(PageId::generate),
+                space_id: Some(a.space_id),
                 title: a.title,
                 body: a.body,
             };
-            json_of(&crate::pages::create_page(pool, actor, a.channel_id, request).await?)
+            json_of(&crate::pages::create_page(pool, actor, bot.workspace_id, request).await?)
         }
         "update_page" => {
             let a: UpdateArgs = args(arguments)?;

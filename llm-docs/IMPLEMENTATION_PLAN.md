@@ -571,9 +571,9 @@ Goal: Lazy in a browser for people who cannot install the app, served by the ser
 
 ## [ ] Phase 8: Pages
 
-Source: the "pages" of Corpus (`~/Projects/corpus`), without its boards. D55.
+Source: the "pages" of Corpus (`~/Projects/corpus`), without its boards (D55), then put in spaces after the Knowledge pages of automator-group-ops (D56). Tasks 8.1 to 8.9 were built with pages in channels and on the desktop; 8.10 moved them into spaces, and 8.11 onward bring them to the web client, which is where pages are worked on from now on (the desktop keeps what it has and changes only to keep compiling).
 
-Goal: long-form markdown documents that live in a channel, with a rich editor, autosave, history, notes, files, and a trash. Corpus has no co-editing, page tree, backlinks, templates, or export, so none are built.
+Goal: long-form markdown documents in spaces, with a live-styled editor, autosave, history, notes, files, and a trash. There is no co-editing, page tree, backlinks, templates, or export.
 
 - [ ] 8.1 Core pages (D55)
   - [X] Domain: `PageId`, limits, title and body rules, who may do what (`lazy-domain::page`)
@@ -629,6 +629,27 @@ Goal: long-form markdown documents that live in a channel, with a rich editor, a
 - [ ] 8.9 Phase gate
   - [X] Two-client verification of saves, conflicts, and notes (`lazy-e2e/tests/pages.rs`, 9 tests through a real server and Postgres)
   - [X] Verification outcomes recorded (`VERIFICATION.md`, phase gate)
+  - [ ] The whole phase again once 8.10 to 8.13 are done
+- [X] 8.10 Spaces (D56)
+  - [X] Domain: `SpaceFacts` with the visibility and role table, personal spaces, and `PageFacts` over it (`lazy-domain::space`)
+  - [X] Server: migrations 0029 to 0034 rewritten (spaces, members, pages in spaces, page files without a conversation, audit of spaces); `spaces.rs` with create, list (making the personal space), get, rename and visibility, members, delete; every list of pages, files, notes, search hits, and audit entries kept to the spaces the caller can see
+  - [X] Server tests: `lazy-server/tests/spaces.rs` (7) and `pages.rs` (46) on spaces; MCP `list_spaces` and pages in a named space
+  - [X] Protocol: spaces, pages and files with their space, `can_edit` and `can_purge` for the caller, audit entries of spaces
+  - [X] Client core and runtime: the spaces, the showing space and its changes, lists of pages by space, the trash by space, moves between spaces
+  - [X] Desktop: compiles and its tests pass; it lists every space's pages and moves between spaces, with no spaces screens
+  - [X] End-to-end: pages in shared spaces, and a private space with an editor, a viewer, and an outsider
+- [ ] 8.11 Pages in the web client
+  - [ ] Addresses (D51): the pages list, a page, spaces, a space, the inbox, files, trash, activity
+  - [ ] Runtime: the page, space, note, version, and file requests
+  - [ ] Unsaved page edits kept in the browser and sent again after a reload
+  - [ ] Views: the Wiki group in the sidebar, the pages list with space filter and search, spaces and a space's settings, a page with its bar, notes, history, files, trash, and activity
+  - [ ] Read view and preview from `page_markdown`
+- [ ] 8.12 The live-styled editor on the web (D57)
+  - [ ] CodeMirror 6, vendored and pinned, with marks styled and hidden off the caret's line
+  - [ ] Block widgets: task boxes, rules, pictures, tables, alerts, code blocks
+  - [ ] The slash menu, `@` page links, formatting keys, the format bar, pasting and dropping files
+  - [ ] IME and selection checked by hand and recorded
+- [ ] 8.13 Web gate: Playwright (`tests/browser/pages.mjs`), screenshots read light and dark, and verification recorded
 
 ---
 

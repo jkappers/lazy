@@ -1,17 +1,15 @@
 //! Notes on pages (D55, task 8.5): comments anchored to a quote, assigned to someone, answered by
 //! replies, marked done, and listed in the inbox of whoever they are assigned to.
 //!
-//! Who may do what follows `lazy_domain::NoteFacts`, which follows the page's channel. A note is
+//! Who may do what follows `lazy_domain::NoteFacts`, which follows the page's space. A note is
 //! anchored by its quote and the range the quote had; the server stores both and never reads
 //! them against the page, since the page changes and finding the quote again is the view's job.
 //! Notes are fetched, not pushed (as pages are, D55): nothing is appended to the event log.
 
 use std::collections::HashMap;
 
-use lazy_domain::page::{self, NoteFacts, PageFacts};
-use lazy_domain::{
-    ConversationId, PageId, PageNoteId, PageNoteReplyId, Timestamp, UserId, WorkspaceId,
-};
+use lazy_domain::page::{self, NoteFacts};
+use lazy_domain::{PageId, PageNoteId, PageNoteReplyId, SpaceId, Timestamp, UserId, WorkspaceId};
 use lazy_protocol::{
     CreatePageNoteReplyRequest, CreatePageNoteRequest, ErrorCode, InboxNote, PageNote,
     PageNoteInbox, PageNoteList, PageNoteReply, UpdatePageNoteRequest,
@@ -20,9 +18,9 @@ use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use crate::conversations::{self, Loaded};
 use crate::error::AppError;
 use crate::pages::{self, PageRow};
+use crate::spaces::{self, Loaded, Lock};
 
 /// Most notes the inbox looks through for one person in one workspace.
 const INBOX_LIMIT: i64 = 500;
@@ -159,20 +157,21 @@ async fn fetch_note(
         .await?)
 }
 
-/// Starts a transaction holding the note's channel. A note that does not exist, or whose
-/// channel the person cannot read, is `not_found`.
+/// Starts a transaction holding the note's space as `lock` says. A note that does not exist, or
+/// whose space the person cannot read, is `not_found`.
 async fn begin_note(
     pool: &PgPool,
     actor: UserId,
     id: PageNoteId,
+    lock: Lock,
 ) -> Result<(Transaction<'static, Postgres>, Loaded, PageId), AppError> {
     let page: Option<Uuid> = sqlx::query_scalar("SELECT page_id FROM page_notes WHERE id = $1")
         .bind(id.as_uuid())
         .fetch_optional(pool)
         .await?;
     let page = page.map(PageId::from_uuid).ok_or_else(note_not_found)?;
-    let (tx, loaded, _) =
-        pages::begin_page(pool, actor, page)
+    let (tx, loaded) =
+        pages::begin_page(pool, actor, page, lock)
             .await
             .map_err(|error| match error {
                 AppError::Api(api) if api.code == ErrorCode::NotFound => note_not_found(),
@@ -183,22 +182,22 @@ async fn begin_note(
 
 fn note_facts(actor: UserId, note: &NoteRow, page: &PageRow, loaded: &Loaded) -> NoteFacts {
     NoteFacts {
-        page: page.facts(loaded),
+        page: page.facts(loaded, actor),
         is_author: note.author_id == actor.as_uuid(),
         is_assignee: note.assignee_id == actor.as_uuid(),
         completed: note.completed_at.is_some(),
     }
 }
 
-/// Whether `person` can read the channel a page is in: who a note may be for.
-async fn can_read_channel(
+/// Whether `person` can read the space a page is in: who a note may be for.
+async fn can_read_space(
     conn: &mut PgConnection,
     person: UserId,
-    conversation: ConversationId,
+    space: Uuid,
 ) -> Result<bool, AppError> {
-    Ok(conversations::load(conn, person, conversation)
+    Ok(spaces::load(conn, person, space, Lock::None)
         .await?
-        .is_some_and(|loaded| loaded.can_read()))
+        .is_some_and(|loaded| loaded.facts.can_view()))
 }
 
 fn create_note_fingerprint(
@@ -229,7 +228,7 @@ pub async fn list_notes(
     actor: UserId,
     page: PageId,
 ) -> Result<PageNoteList, AppError> {
-    let (mut tx, _, _) = pages::begin_page(pool, actor, page).await?;
+    let (mut tx, _) = pages::begin_page(pool, actor, page, Lock::None).await?;
     let rows: Vec<NoteRow> = sqlx::query_as(concat!(
         "SELECT ",
         note_columns!(),
@@ -260,7 +259,7 @@ pub async fn create_note(
     let assignee = request.assignee.unwrap_or(actor);
     let fingerprint = create_note_fingerprint(page, actor, &request, &body, assignee);
 
-    let (mut tx, loaded, _) = pages::begin_page(pool, actor, page).await?;
+    let (mut tx, loaded) = pages::begin_page(pool, actor, page, Lock::Share).await?;
     // A retried create finds its note.
     if let Some(existing) = fetch_note(&mut tx, request.note_id, false).await? {
         if existing.page_id != page.as_uuid()
@@ -278,17 +277,12 @@ pub async fn create_note(
     let row = pages::fetch_row(&mut tx, page, false)
         .await?
         .ok_or_else(|| AppError::not_found("page not found"))?;
-    let facts = PageFacts {
-        access: loaded.access(),
-        trashed: row.trashed_at.is_some(),
-    };
-    if !NoteFacts::can_create(facts) {
+    if !NoteFacts::can_create(row.facts(&loaded, actor)) {
         return Err(AppError::forbidden("you cannot add notes to this page"));
     }
-    let conversation = ConversationId::from_uuid(row.conversation_id);
-    if assignee != actor && !can_read_channel(&mut tx, assignee, conversation).await? {
+    if assignee != actor && !can_read_space(&mut tx, assignee, row.space_id).await? {
         return Err(AppError::invalid(
-            "that person cannot read this channel, so a note cannot be assigned to them",
+            "that person cannot read this page, so a note cannot be assigned to them",
         ));
     }
     let inserted: NoteRow = sqlx::query_as(concat!(
@@ -326,7 +320,7 @@ pub async fn update_note(
         .map(page::normalize_note_text)
         .transpose()
         .map_err(invalid)?;
-    let (mut tx, loaded, page_id) = begin_note(pool, actor, id).await?;
+    let (mut tx, loaded, page_id) = begin_note(pool, actor, id, Lock::Share).await?;
     let note = fetch_note(&mut tx, id, true)
         .await?
         .ok_or_else(note_not_found)?;
@@ -340,15 +334,10 @@ pub async fn update_note(
         .assignee
         .map_or(note.assignee_id, |assignee| assignee.as_uuid());
     if assignee != note.assignee_id
-        && !can_read_channel(
-            &mut tx,
-            UserId::from_uuid(assignee),
-            ConversationId::from_uuid(page.conversation_id),
-        )
-        .await?
+        && !can_read_space(&mut tx, UserId::from_uuid(assignee), page.space_id).await?
     {
         return Err(AppError::invalid(
-            "that person cannot read this channel, so a note cannot be assigned to them",
+            "that person cannot read this page, so a note cannot be assigned to them",
         ));
     }
     let new_body = body.unwrap_or_else(|| note.body.clone());
@@ -372,7 +361,7 @@ pub async fn update_note(
 
 /// Removes a note and its replies: its author, or an admin or owner who can read the page.
 pub async fn delete_note(pool: &PgPool, actor: UserId, id: PageNoteId) -> Result<(), AppError> {
-    let (mut tx, loaded, page_id) = begin_note(pool, actor, id).await?;
+    let (mut tx, loaded, page_id) = begin_note(pool, actor, id, Lock::Share).await?;
     let note = fetch_note(&mut tx, id, true)
         .await?
         .ok_or_else(note_not_found)?;
@@ -398,7 +387,7 @@ pub async fn set_completed(
     id: PageNoteId,
     done: bool,
 ) -> Result<PageNote, AppError> {
-    let (mut tx, loaded, page_id) = begin_note(pool, actor, id).await?;
+    let (mut tx, loaded, page_id) = begin_note(pool, actor, id, Lock::Share).await?;
     let note = fetch_note(&mut tx, id, true)
         .await?
         .ok_or_else(note_not_found)?;
@@ -452,7 +441,7 @@ pub async fn create_reply(
             body.as_bytes(),
         ],
     );
-    let (mut tx, loaded, page_id) = begin_note(pool, actor, note_id).await?;
+    let (mut tx, loaded, page_id) = begin_note(pool, actor, note_id, Lock::Share).await?;
     let note = fetch_note(&mut tx, note_id, true)
         .await?
         .ok_or_else(note_not_found)?;
@@ -516,15 +505,14 @@ pub async fn delete_reply(
             .await?;
     let (note_id, author) = found.ok_or_else(|| AppError::not_found("reply not found"))?;
     let note_id = PageNoteId::from_uuid(note_id);
-    let (mut tx, loaded, page_id) =
-        begin_note(pool, actor, note_id)
-            .await
-            .map_err(|error| match error {
-                AppError::Api(api) if api.code == ErrorCode::NotFound => {
-                    AppError::not_found("reply not found")
-                }
-                other => other,
-            })?;
+    let (mut tx, loaded, page_id) = begin_note(pool, actor, note_id, Lock::Share)
+        .await
+        .map_err(|error| match error {
+            AppError::Api(api) if api.code == ErrorCode::NotFound => {
+                AppError::not_found("reply not found")
+            }
+            other => other,
+        })?;
     let note = fetch_note(&mut tx, note_id, false)
         .await?
         .ok_or_else(note_not_found)?;
@@ -544,82 +532,64 @@ pub async fn delete_reply(
 }
 
 /// The notes assigned to `actor` in a workspace: open ones, or (with `done`) finished ones,
-/// newest first, on pages that are not in the trash and in channels the person can read.
+/// newest first, on pages that are not in the trash and in spaces the person can read.
 pub async fn inbox(
     pool: &PgPool,
     actor: UserId,
     workspace: WorkspaceId,
     done: bool,
 ) -> Result<PageNoteInbox, AppError> {
-    if crate::accounts::workspace_role(pool, workspace, actor)
-        .await?
-        .is_none()
-    {
-        return Err(AppError::not_found("workspace not found"));
-    }
     let mut tx = pool.begin().await?;
-    let rows: Vec<(NoteRow, String, Uuid)> = {
-        #[derive(sqlx::FromRow)]
-        struct Joined {
-            #[sqlx(flatten)]
-            note: NoteRow,
-            page_title: String,
-            conversation_id: Uuid,
-        }
-        let joined: Vec<Joined> = sqlx::query_as(
-            "SELECT n.id, n.page_id, n.author_id, n.assignee_id, n.quote, n.range_from, n.range_to, \
-                    n.body, n.create_hash, n.created_at, n.updated_at, n.completed_at, \
-                    n.resolved_by_id, p.title AS page_title, p.conversation_id \
-             FROM page_notes n JOIN pages p ON p.id = n.page_id \
-             WHERE n.assignee_id = $1 AND p.workspace_id = $2 AND p.trashed_at IS NULL \
-             ORDER BY n.created_at DESC, n.id DESC LIMIT $3",
-        )
-        .bind(actor.as_uuid())
-        .bind(workspace.as_uuid())
-        .bind(INBOX_LIMIT)
-        .fetch_all(&mut *tx)
-        .await?;
-        joined
-            .into_iter()
-            .map(|j| (j.note, j.page_title, j.conversation_id))
-            .collect()
-    };
-    // Only notes on pages in channels the person can read.
-    let mut readable: HashMap<Uuid, bool> = HashMap::new();
-    let mut kept = Vec::new();
-    for (note, title, conversation) in rows {
-        let ok = match readable.get(&conversation) {
-            Some(ok) => *ok,
-            None => {
-                let ok = can_read_channel(&mut tx, actor, ConversationId::from_uuid(conversation))
-                    .await?;
-                readable.insert(conversation, ok);
-                ok
-            }
-        };
-        if ok {
-            kept.push((note, title, conversation));
-        }
+    let visible = spaces::visible_by_id(&mut tx, actor, workspace).await?;
+    let ids: Vec<Uuid> = visible.keys().copied().collect();
+    #[derive(sqlx::FromRow)]
+    struct Joined {
+        #[sqlx(flatten)]
+        note: NoteRow,
+        page_title: String,
+        space_id: Uuid,
     }
+    let kept: Vec<Joined> = sqlx::query_as(
+        "SELECT n.id, n.page_id, n.author_id, n.assignee_id, n.quote, n.range_from, n.range_to, \
+                n.body, n.create_hash, n.created_at, n.updated_at, n.completed_at, \
+                n.resolved_by_id, p.title AS page_title, p.space_id \
+         FROM page_notes n JOIN pages p ON p.id = n.page_id \
+         WHERE n.assignee_id = $1 AND p.workspace_id = $2 AND p.trashed_at IS NULL \
+           AND p.space_id = ANY($4) \
+         ORDER BY n.created_at DESC, n.id DESC LIMIT $3",
+    )
+    .bind(actor.as_uuid())
+    .bind(workspace.as_uuid())
+    .bind(INBOX_LIMIT)
+    .bind(&ids)
+    .fetch_all(&mut *tx)
+    .await?;
     let open_count = kept
         .iter()
-        .filter(|(n, _, _)| n.completed_at.is_none())
+        .filter(|j| j.note.completed_at.is_none())
         .count();
-    let wanted: Vec<(NoteRow, String, Uuid)> = kept
+    let wanted: Vec<Joined> = kept
         .into_iter()
-        .filter(|(n, _, _)| n.completed_at.is_some() == done)
+        .filter(|j| j.note.completed_at.is_some() == done)
         .collect();
-    let meta: Vec<(String, Uuid)> = wanted.iter().map(|(_, t, c)| (t.clone(), *c)).collect();
-    let notes = with_replies(&mut tx, wanted.into_iter().map(|(n, _, _)| n).collect()).await?;
+    let meta: Vec<(String, Uuid)> = wanted
+        .iter()
+        .map(|j| (j.page_title.clone(), j.space_id))
+        .collect();
+    let notes = with_replies(&mut tx, wanted.into_iter().map(|j| j.note).collect()).await?;
     tx.commit().await?;
     Ok(PageNoteInbox {
         notes: notes
             .into_iter()
             .zip(meta)
-            .map(|(note, (page_title, conversation))| InboxNote {
+            .map(|(note, (page_title, space))| InboxNote {
                 note,
                 page_title,
-                conversation_id: ConversationId::from_uuid(conversation),
+                space_id: SpaceId::from_uuid(space),
+                space_name: visible
+                    .get(&space)
+                    .map(|loaded| loaded.name().to_owned())
+                    .unwrap_or_default(),
             })
             .collect(),
         open_count: u32::try_from(open_count).unwrap_or(u32::MAX),

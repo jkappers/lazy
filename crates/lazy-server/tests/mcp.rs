@@ -328,14 +328,14 @@ async fn the_endpoint_wants_a_bot_token_and_lists_only_what_the_scopes_allow(poo
             .await
             .unwrap(),
     );
-    assert_eq!(all.len(), 12, "{all:?}");
+    assert_eq!(all.len(), 13, "{all:?}");
 
     // Calling what the scopes do not allow is a tool error saying which scope, not a crash.
     let denied = tool(
         app,
         &read,
         "create_page",
-        json!({"channel_id": app.general, "title": "No"}),
+        json!({"space_id": lazy_domain::SpaceId::generate(), "title": "No"}),
     )
     .await;
     assert!(error_text(&denied).contains("pages:write"), "{denied}");
@@ -356,7 +356,7 @@ async fn the_endpoint_wants_a_bot_token_and_lists_only_what_the_scopes_allow(poo
 }
 
 #[sqlx::test]
-async fn a_bot_writes_and_reads_pages_like_a_member_of_the_channel(pool: PgPool) {
+async fn a_bot_writes_and_reads_pages_like_a_member_of_the_workspace(pool: PgPool) {
     let t = team(pool).await;
     let app = &t.app;
     let token = token_with(
@@ -376,18 +376,32 @@ async fn a_bot_writes_and_reads_pages_like_a_member_of_the_channel(pool: PgPool)
             .unwrap()
             .is_empty()
     );
+    // An open space anyone in the workspace writes in, the bot included; it lists it, and never its
+    // own personal space.
+    let space = app.space_as(&t.alice, "Runbooks", "open").await;
+    let spaces = tool(app, &token, "list_spaces", json!({})).await;
+    let listed: Vec<Value> = data(&spaces).as_array().unwrap().clone();
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed[0]["id"], json!(space));
+    assert_eq!(listed[0]["can_edit"], json!(true));
 
     let made = tool(
         app,
         &token,
         "create_page",
-        json!({"channel_id": app.general, "title": "Runbook", "body": "step one"}),
+        json!({"space_id": space, "title": "Runbook", "body": "step one"}),
     )
     .await;
     let page: Page = serde_json::from_value(data(&made).clone()).unwrap();
     assert_eq!((page.title.as_str(), page.revision), ("Runbook", 1));
     // The same create again is the same page.
-    let again = tool(app, &token, "create_page", json!({"channel_id": app.general, "title": "Runbook", "body": "step one", "page_id": page.id})).await;
+    let again = tool(
+        app,
+        &token,
+        "create_page",
+        json!({"space_id": space, "title": "Runbook", "body": "step one", "page_id": page.id}),
+    )
+    .await;
     assert_eq!(data(&again)["id"], json!(page.id));
     // A person in the channel sees it, written by the bot.
     let seen = app.get_page_raw_as(&t.alice, page.id).await;
@@ -416,13 +430,7 @@ async fn a_bot_writes_and_reads_pages_like_a_member_of_the_channel(pool: PgPool)
     assert_eq!(data(&fetched)["revision"], 2);
     let found = tool(app, &token, "search", json!({"query": "runbook"})).await;
     assert_eq!(data(&found)["pages"][0]["id"], json!(page.id));
-    let listed = tool(
-        app,
-        &token,
-        "list_pages",
-        json!({"channel_id": app.general}),
-    )
-    .await;
+    let listed = tool(app, &token, "list_pages", json!({"space_id": space})).await;
     assert_eq!(data(&listed)["pages"].as_array().unwrap().len(), 1);
 
     // Versions: the first text was kept, and restoring it makes a new revision.
@@ -457,14 +465,14 @@ async fn a_bot_writes_and_reads_pages_like_a_member_of_the_channel(pool: PgPool)
         app,
         &token,
         "list_pages",
-        json!({"channel_id": app.general, "trashed": true}),
+        json!({"space_id": space, "trashed": true}),
     )
     .await;
     assert_eq!(data(&trash)["pages"].as_array().unwrap().len(), 1);
 
-    // What the bot is not in, it cannot see: a private channel's page is not found.
-    let secret = app.create_channel(&t.boss, "secret", "private").await;
-    let hidden = app.create_page_as(&t.boss, secret.id, "Hidden").await;
+    // What the bot is not in, it cannot see: a private space's page is not found.
+    let secret = app.space_as(&t.boss, "Secret", "private").await;
+    let hidden = app.create_page_as(&t.boss, secret, "Hidden").await;
     let miss = tool(app, &token, "fetch", json!({"page_id": hidden.id})).await;
     assert!(error_text(&miss).starts_with("not_found"), "{miss}");
     let none = tool(app, &token, "search", json!({"query": "hidden"})).await;
@@ -484,18 +492,45 @@ impl App {
         response.json::<PageResponse>().await.unwrap().page
     }
 
+    async fn space_as(&self, who: &Account, name: &str, visibility: &str) -> lazy_domain::SpaceId {
+        let response = self
+            .call(
+                reqwest::Method::POST,
+                &paths::spaces(self.workspace_id),
+                who,
+                Some(json!({
+                    "space_id": lazy_domain::SpaceId::generate(),
+                    "name": name,
+                    "visibility": visibility,
+                })),
+            )
+            .await;
+        assert!(response.status().is_success());
+        response
+            .json::<lazy_protocol::SpaceResponse>()
+            .await
+            .unwrap()
+            .space
+            .id
+    }
+
     async fn create_page_as(
         &self,
         who: &Account,
-        conversation: lazy_domain::ConversationId,
+        space: lazy_domain::SpaceId,
         title: &str,
     ) -> Page {
         let response = self
             .call(
                 reqwest::Method::POST,
-                &paths::pages(conversation),
+                &paths::pages(self.workspace_id),
                 who,
-                Some(json!({ "page_id": lazy_domain::PageId::generate(), "title": title, "body": "" })),
+                Some(json!({
+                    "page_id": lazy_domain::PageId::generate(),
+                    "space_id": space,
+                    "title": title,
+                    "body": "",
+                })),
             )
             .await;
         assert!(response.status().is_success());

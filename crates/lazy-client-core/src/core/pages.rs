@@ -1,26 +1,34 @@
-//! Pages (D55): a channel's list and one open page that is edited and saved.
+//! Pages (D55): lists of pages by space (D56), and one open page that is edited and saved.
 //!
 //! Pages are asked for, not pushed. A save names the revision it started from; the answer to a
 //! save of a revision someone else has changed is a conflict, never an overwrite. A save whose
 //! outcome is unknown is sent again with the **same** operation id, which the server answers
 //! with the page as it now stands if it already applied it.
 
-use lazy_domain::{ConversationId, OperationId, PageId};
+use lazy_domain::{OperationId, PageId, WorkspaceId};
 use lazy_protocol::{
     CreatePageRequest, ErrorCode, Page, PageBodyMode, PageList, PageSummary, UpdatePageRequest,
 };
 
 use super::*;
-use crate::pages::{OpenPage, PageListView, PageLoad, SaveInFlight, SaveState};
+use crate::pages::{OpenPage, PageListKey, PageListView, PageLoad, SaveInFlight, SaveState};
 
-/// Everything held about pages.
+/// Everything held about pages and spaces.
 #[derive(Debug, Default)]
 pub(super) struct PagesState {
-    pub(super) lists: HashMap<ConversationId, PageListView>,
+    /// The workspace the lists and spaces are of; they are dropped when another one is asked for.
+    pub(super) workspace: Option<WorkspaceId>,
+    pub(super) lists: HashMap<PageListKey, PageListView>,
     pub(super) open: Option<OpenPage>,
     pub(super) in_flight: Option<SaveInFlight>,
     /// Creates on their way, by page id, with the number of times each was sent again.
-    creating: HashMap<PageId, (ConversationId, CreatePageRequest, u32)>,
+    creating: HashMap<PageId, (CreatePageRequest, u32)>,
+    /// The spaces of `workspace` (D56).
+    pub(super) spaces: crate::pages::SpacesView,
+    /// The space showing with its members, if any.
+    pub(super) open_space: Option<crate::pages::OpenSpace>,
+    /// A space create on its way, with the number of times it was sent again.
+    pub(super) space_creating: Option<(lazy_protocol::CreateSpaceRequest, u32)>,
     /// The history of the open page, while it is showing (task 8.4).
     pub(super) versions: Option<crate::pages::VersionsView>,
     pub(super) restoring: Option<crate::pages::RestoreInFlight>,
@@ -44,21 +52,29 @@ pub(super) struct PagesState {
 fn summary_of(page: &Page) -> PageSummary {
     PageSummary {
         id: page.id,
-        conversation_id: page.conversation_id,
+        space_id: page.space_id,
+        space_name: page.space_name.clone(),
         creator_id: page.creator_id,
         title: page.title.clone(),
-        excerpt: lazy_domain::page::excerpt(&page.body),
+        excerpt: lazy_domain::page_markdown::plain_excerpt(
+            &page.title,
+            &page.body,
+            lazy_domain::page::EXCERPT_CHARS,
+        ),
         revision: page.revision,
         created_at: page.created_at,
         updated_at: page.updated_at,
+        updated_by: page.updated_by,
         trashed_at: page.trashed_at,
+        can_edit: page.can_edit,
+        can_purge: page.can_purge,
     }
 }
 
 impl ClientCore {
-    /// A channel's pages, as last asked for.
-    pub fn page_list(&self, conversation: ConversationId) -> Option<&PageListView> {
-        self.pages.lists.get(&conversation)
+    /// Pages of one space, or (`None`) of every space the person can see, as last asked for.
+    pub fn page_list(&self, key: PageListKey) -> Option<&PageListView> {
+        self.pages.lists.get(&key)
     }
 
     /// The page that is open, if any.
@@ -71,20 +87,44 @@ impl ClientCore {
         self.pages = PagesState::default();
     }
 
-    pub(super) fn load_pages(&mut self, conversation: ConversationId, out: &mut Output) {
+    /// The active workspace, with the lists and spaces held dropped if they were of another one.
+    pub(super) fn pages_workspace(&mut self, out: &mut Output) -> Option<WorkspaceId> {
         if !self.ready() {
-            return;
+            return None;
         }
-        out.effects.push(Effect::LoadPages { conversation });
+        let workspace = self.active_workspace()?;
+        if self.pages.workspace != Some(workspace) {
+            self.pages.workspace = Some(workspace);
+            self.pages.lists.clear();
+            self.pages.spaces = crate::pages::SpacesView::default();
+            self.pages.open_space = None;
+            self.pages.space_creating = None;
+            self.pages.search = None;
+            self.pages.library = None;
+            self.pages.audit = None;
+            out.changes.push(Change::PagesChanged);
+            out.changes.push(Change::SpacesChanged);
+        }
+        Some(workspace)
+    }
+
+    pub(super) fn load_pages(&mut self, key: PageListKey, out: &mut Output) {
+        let Some(workspace) = self.pages_workspace(out) else {
+            return;
+        };
+        out.effects.push(Effect::LoadPages {
+            workspace,
+            space: key,
+        });
     }
 
     pub(super) fn pages_loaded(
         &mut self,
-        conversation: ConversationId,
+        key: PageListKey,
         result: Result<PageList, RequestError>,
         out: &mut Output,
     ) {
-        let view = self.pages.lists.entry(conversation).or_default();
+        let view = self.pages.lists.entry(key).or_default();
         match result {
             Ok(list) => {
                 view.pages = list.pages;
@@ -93,32 +133,30 @@ impl ClientCore {
             }
             Err(error) => view.error = Some(error.message()),
         }
-        out.changes.push(Change::PagesChanged { conversation });
+        out.changes.push(Change::PagesChanged);
     }
 
     /// Makes a page and opens it. The core chooses the id, so a send that is repeated is the same
     /// create.
     pub(super) fn create_page(
         &mut self,
-        conversation: ConversationId,
+        space: Option<lazy_domain::SpaceId>,
         title: String,
         out: &mut Output,
     ) {
-        if !self.ready() {
+        let Some(workspace) = self.pages_workspace(out) else {
             return;
-        }
+        };
         let request = CreatePageRequest {
             page_id: PageId::generate(),
+            space_id: space,
             title,
             body: String::new(),
         };
         self.pages
             .creating
-            .insert(request.page_id, (conversation, request.clone(), 0));
-        out.effects.push(Effect::CreatePage {
-            conversation,
-            request,
-        });
+            .insert(request.page_id, (request.clone(), 0));
+        out.effects.push(Effect::CreatePage { workspace, request });
     }
 
     pub(super) fn page_created(
@@ -127,29 +165,29 @@ impl ClientCore {
         result: Result<Page, RequestError>,
         out: &mut Output,
     ) {
-        let Some((conversation, request, resends)) = self.pages.creating.remove(&page_id) else {
+        let Some((request, resends)) = self.pages.creating.remove(&page_id) else {
             return;
         };
         match result {
             Ok(page) => {
                 self.put_summary(&page);
-                out.changes.push(Change::PagesChanged { conversation });
+                out.changes.push(Change::PagesChanged);
                 let id = page.id;
                 self.show_page(page, out);
                 self.start_notes(id, out);
             }
             Err(RequestError::Unknown(_)) if resends < MAX_RESENDS => {
+                let Some(workspace) = self.pages.workspace else {
+                    return;
+                };
                 self.pages
                     .creating
-                    .insert(page_id, (conversation, request.clone(), resends + 1));
-                out.effects.push(Effect::CreatePage {
-                    conversation,
-                    request,
-                });
+                    .insert(page_id, (request.clone(), resends + 1));
+                out.effects.push(Effect::CreatePage { workspace, request });
             }
             Err(error) => {
-                self.pages.lists.entry(conversation).or_default().error = Some(error.message());
-                out.changes.push(Change::PagesChanged { conversation });
+                self.pages.lists.entry(request.space_id).or_default().error = Some(error.message());
+                out.changes.push(Change::PagesChanged);
             }
         }
     }
@@ -246,7 +284,6 @@ impl ClientCore {
         }
         let draft = crate::model::PageDraft {
             page: id,
-            conversation: page.conversation_id,
             base_revision,
             title: open.title.clone(),
             body: open.body.clone(),
@@ -267,10 +304,9 @@ impl ClientCore {
         match result {
             Ok(page) => {
                 self.put_summary(&page);
-                let conversation = page.conversation_id;
                 self.show_page(page, out);
                 self.start_notes(id, out);
-                out.changes.push(Change::PagesChanged { conversation });
+                out.changes.push(Change::PagesChanged);
             }
             Err(error) => {
                 open.load = PageLoad::Failed(error.message());
@@ -406,13 +442,12 @@ impl ClientCore {
         match result {
             Ok(page) => {
                 self.put_summary(&page);
-                let conversation = page.conversation_id;
                 if let Some(open) = self.pages.open.as_mut() {
                     // Edits made while the save was on its way stay; they are saved next.
                     open.page = Some(page);
                     open.save = SaveState::Idle;
                 }
-                out.changes.push(Change::PagesChanged { conversation });
+                out.changes.push(Change::PagesChanged);
                 out.changes.push(Change::OpenPageChanged);
             }
             Err(RequestError::Unknown(_)) if in_flight.resends < MAX_RESENDS => {
@@ -466,10 +501,10 @@ impl ClientCore {
         out: &mut Output,
     ) {
         match result {
-            Ok(page) => {
-                let conversation = page.conversation_id;
-                if let Some(view) = self.pages.lists.get_mut(&conversation) {
+            Ok(_) => {
+                for view in self.pages.lists.values_mut() {
                     view.pages.retain(|summary| summary.id != id);
+                    view.trash_loaded = false;
                 }
                 if self.pages.open.as_ref().is_some_and(|open| open.id == id) {
                     // Gone, not closed: edits to a page in the trash are not sent.
@@ -481,7 +516,7 @@ impl ClientCore {
                     self.reset_move();
                     out.changes.push(Change::OpenPageChanged);
                 }
-                out.changes.push(Change::PagesChanged { conversation });
+                out.changes.push(Change::PagesChanged);
             }
             Err(error) => {
                 if let Some(open) = self.pages.open.as_mut().filter(|open| open.id == id) {
@@ -498,20 +533,34 @@ impl ClientCore {
         self.pages.move_state = crate::pages::MoveState::Idle;
     }
 
-    /// Records `page` in its channel's list, newest change first.
+    /// Records `page` in the lists it belongs in (every space's, and its space's), newest change
+    /// first, and takes it out of the list of a space it has left.
     pub(super) fn put_summary(&mut self, page: &Page) {
-        let view = self.pages.lists.entry(page.conversation_id).or_default();
         let summary = summary_of(page);
-        match view
-            .pages
-            .iter_mut()
-            .find(|existing| existing.id == page.id)
-        {
-            Some(existing) => *existing = summary,
-            None => view.pages.push(summary),
+        for (key, view) in &mut self.pages.lists {
+            let belongs = key.is_none_or(|space| space == page.space_id);
+            let at = view
+                .pages
+                .iter()
+                .position(|existing| existing.id == page.id);
+            match (belongs, at) {
+                (true, Some(at)) => view.pages[at] = summary.clone(),
+                (true, None) => view.pages.push(summary.clone()),
+                (false, Some(at)) => {
+                    view.pages.remove(at);
+                }
+                _ => {}
+            }
+            view.pages
+                .sort_by_key(|page| std::cmp::Reverse((page.updated_at, page.id)));
         }
-        view.pages
-            .sort_by_key(|page| std::cmp::Reverse((page.updated_at, page.id)));
+        // A page arriving in a list nobody asked for yet still makes the list exist.
+        for key in [None, Some(page.space_id)] {
+            self.pages.lists.entry(key).or_insert_with(|| PageListView {
+                pages: vec![summary.clone()],
+                ..PageListView::default()
+            });
+        }
     }
 }
 

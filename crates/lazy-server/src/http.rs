@@ -16,8 +16,8 @@ use axum::routing::{delete, get, patch, post, put};
 use futures_util::FutureExt;
 use lazy_domain::{
     AttachmentId, ConversationId, EmojiId, GroupId, InvitationId, MAX_WEBHOOK_BODY_BYTES,
-    MessageId, OperationId, PageId, PageNoteId, PageNoteReplyId, PageVersionId, UserId, WebhookId,
-    WorkspaceId,
+    MessageId, OperationId, PageId, PageNoteId, PageNoteReplyId, PageVersionId, SpaceId, UserId,
+    WebhookId, WorkspaceId,
 };
 use lazy_protocol::api::paths;
 use lazy_protocol::{
@@ -46,6 +46,9 @@ use lazy_protocol::{
     WebhookDeliveriesResponse, WebhookDeliveryOutcome, WebhooksResponse, WorkspaceResponse,
     WorkspaceWebhooksResponse,
 };
+use lazy_protocol::{
+    CreateSpaceRequest, SetSpaceMemberRequest, SpaceList, SpaceResponse, UpdateSpaceRequest,
+};
 use serde::de::DeserializeOwned;
 use tower_http::timeout::TimeoutLayer;
 
@@ -55,8 +58,8 @@ use crate::error::AppError;
 use crate::throttle::{ClientAddr, Gated};
 use crate::{
     admin, attachments, bootstrap, conversations, discovery, emoji, groups, logging, messages,
-    notifications, onboarding, page_files, page_notes, pages, profile, realtime, search, threads,
-    webhooks, workspaces,
+    notifications, onboarding, page_files, page_notes, pages, profile, realtime, search, spaces,
+    threads, webhooks, workspaces,
 };
 
 /// Largest accepted request body.
@@ -116,6 +119,15 @@ pub fn router(state: AppState) -> Router {
             get(get_message).patch(edit_message).delete(delete_message),
         )
         .route(paths::REACTIONS_ROUTE, put(set_reaction))
+        .route(paths::SPACES_ROUTE, get(list_spaces).post(create_space))
+        .route(
+            paths::SPACE_ROUTE,
+            get(get_space).patch(update_space).delete(delete_space),
+        )
+        .route(
+            paths::SPACE_MEMBER_ROUTE,
+            put(set_space_member).delete(remove_space_member),
+        )
         .route(
             paths::PAGES_ROUTE,
             get(list_pages)
@@ -1682,27 +1694,100 @@ async fn mark_thread_read(
 async fn create_page(
     State(state): State<AppState>,
     Auth(principal): Auth,
-    ApiPath(conversation_id): ApiPath<ConversationId>,
+    ApiPath(workspace_id): ApiPath<WorkspaceId>,
     ApiJson(request): ApiJson<CreatePageRequest>,
 ) -> Result<Json<PageResponse>, AppError> {
-    let page = pages::create_page(&state.pool, principal.user_id, conversation_id, request).await?;
+    let page = pages::create_page(&state.pool, principal.user_id, workspace_id, request).await?;
     Ok(Json(PageResponse { page }))
 }
 
 async fn list_pages(
     State(state): State<AppState>,
     Auth(principal): Auth,
-    ApiPath(conversation_id): ApiPath<ConversationId>,
+    ApiPath(workspace_id): ApiPath<WorkspaceId>,
     ApiQuery(query): ApiQuery<PageListQuery>,
 ) -> Result<Json<PageList>, AppError> {
-    pages::list_pages(
+    pages::list_pages(&state.pool, principal.user_id, workspace_id, &query)
+        .await
+        .map(Json)
+}
+
+async fn list_spaces(
+    State(state): State<AppState>,
+    Auth(principal): Auth,
+    ApiPath(workspace_id): ApiPath<WorkspaceId>,
+) -> Result<Json<SpaceList>, AppError> {
+    spaces::list_spaces(&state.pool, principal.user_id, workspace_id)
+        .await
+        .map(Json)
+}
+
+async fn create_space(
+    State(state): State<AppState>,
+    Auth(principal): Auth,
+    ApiPath(workspace_id): ApiPath<WorkspaceId>,
+    ApiJson(request): ApiJson<CreateSpaceRequest>,
+) -> Result<Json<SpaceResponse>, AppError> {
+    spaces::create_space(&state.pool, principal.user_id, workspace_id, request)
+        .await
+        .map(Json)
+}
+
+async fn get_space(
+    State(state): State<AppState>,
+    Auth(principal): Auth,
+    ApiPath(space_id): ApiPath<SpaceId>,
+) -> Result<Json<SpaceResponse>, AppError> {
+    spaces::get_space(&state.pool, principal.user_id, space_id)
+        .await
+        .map(Json)
+}
+
+async fn update_space(
+    State(state): State<AppState>,
+    Auth(principal): Auth,
+    ApiPath(space_id): ApiPath<SpaceId>,
+    ApiJson(request): ApiJson<UpdateSpaceRequest>,
+) -> Result<Json<SpaceResponse>, AppError> {
+    spaces::update_space(&state.pool, principal.user_id, space_id, request)
+        .await
+        .map(Json)
+}
+
+async fn delete_space(
+    State(state): State<AppState>,
+    Auth(principal): Auth,
+    ApiPath(space_id): ApiPath<SpaceId>,
+) -> Result<StatusCode, AppError> {
+    spaces::delete_space(&state.pool, principal.user_id, space_id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn set_space_member(
+    State(state): State<AppState>,
+    Auth(principal): Auth,
+    ApiPath((space_id, user_id)): ApiPath<(SpaceId, UserId)>,
+    ApiJson(request): ApiJson<SetSpaceMemberRequest>,
+) -> Result<Json<SpaceResponse>, AppError> {
+    spaces::set_member(
         &state.pool,
         principal.user_id,
-        conversation_id,
-        query.trashed,
+        space_id,
+        user_id,
+        Some(request),
     )
     .await
     .map(Json)
+}
+
+async fn remove_space_member(
+    State(state): State<AppState>,
+    Auth(principal): Auth,
+    ApiPath((space_id, user_id)): ApiPath<(SpaceId, UserId)>,
+) -> Result<Json<SpaceResponse>, AppError> {
+    spaces::set_member(&state.pool, principal.user_id, space_id, user_id, None)
+        .await
+        .map(Json)
 }
 
 async fn get_page(

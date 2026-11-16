@@ -24,6 +24,7 @@ pub mod page;
 pub mod page_markdown;
 pub mod rich;
 pub mod search;
+pub mod space;
 pub mod time_stamp;
 pub mod workspace;
 
@@ -38,15 +39,16 @@ pub use emoji::{MAX_CUSTOM_EMOJI, MAX_REACTION_KINDS, ReactionEmoji};
 pub use ids::{
     AppCommandId, AppId, AttachmentId, ConnectorSubscriptionId, ConversationId, EmojiId, EventSeq,
     GithubSubscriptionId, GroupId, InvitationId, MessageId, OperationId, PageId, PageNoteId,
-    PageNoteReplyId, PageVersionId, UserId, WebhookId, WorkspaceId,
+    PageNoteReplyId, PageVersionId, SpaceId, UserId, WebhookId, WorkspaceId,
 };
 pub use mention::{MapDirectory, MentionDirectory, MentionTarget, NoMentions};
 pub use message::{MAX_THREAD_REPLIERS_LISTED, MessageFacts, Permalink};
 pub use names::{
     ChannelName, DisplayName, EmojiName, GroupHandle, NameError, Username, WorkspaceName,
 };
-pub use page::{NoteFacts, PageError, PageFacts};
 pub use notice::{DropInNotice, Notice};
+pub use page::{NoteFacts, PageError, PageFacts};
 pub use rich::{Button, ButtonStyle, RichBlock, RichContent, RichError};
 pub use search::{FileKind, SearchError, SearchQuery};
+pub use space::{SpaceError, SpaceFacts, SpaceKind, SpaceRole, SpaceVisibility};
 pub use time_stamp::Timestamp;

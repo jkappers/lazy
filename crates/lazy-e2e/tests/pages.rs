@@ -1,4 +1,4 @@
-//! Pages (D55) end to end: real clients, a real server, and real Postgres.
+//! Pages (D55) in spaces (D56) end to end: real clients, a real server, and real Postgres.
 
 mod support;
 
@@ -9,6 +9,35 @@ use lazy_client_core::{
 use lazy_client_runtime::MemoryStorage;
 use sqlx::PgPool;
 use support::{Client, World};
+
+/// Makes an open space (everyone in the workspace reads and writes it) and returns its id.
+async fn open_space(client: &Client, name: &str) -> lazy_domain::SpaceId {
+    client.act(Input::LoadSpaces);
+    client.act(Input::CreateSpace {
+        name: name.into(),
+        visibility: lazy_domain::SpaceVisibility::Open,
+    });
+    let wanted = name.to_owned();
+    client
+        .wait_until("the space made", move |core| {
+            core.spaces().creating.is_none()
+                && core
+                    .spaces()
+                    .spaces
+                    .iter()
+                    .any(|space| space.name == wanted)
+        })
+        .await;
+    let wanted = name.to_owned();
+    client.read(move |core| {
+        core.spaces()
+            .spaces
+            .iter()
+            .find(|space| space.name == wanted)
+            .map(|space| space.id)
+            .unwrap()
+    })
+}
 
 fn start(world: &World, dir: &std::path::Path, name: &'static str) -> Client {
     Client::start(
@@ -29,10 +58,10 @@ async fn a_page_is_created_edited_and_seen_by_another_person(pool: PgPool) {
     );
     alice.register("alice").await;
     bob.register("bob").await;
-    let channel = alice.read(|core| core.selected_conversation().expect("a channel"));
+    let channel = open_space(&alice, "General").await;
 
     alice.act(Input::CreatePage {
-        conversation: channel,
+        space: Some(channel),
         title: "Plan".into(),
     });
     alice
@@ -59,12 +88,12 @@ async fn a_page_is_created_edited_and_seen_by_another_person(pool: PgPool) {
         2
     );
 
-    // Bob asks for the channel's pages and opens the page.
+    // Bob asks for the space's pages and opens the page.
     bob.act(Input::LoadPages {
-        conversation: channel,
+        space: Some(channel),
     });
     bob.wait_until("the list", move |core| {
-        core.page_list(channel)
+        core.page_list(Some(channel))
             .is_some_and(|view| view.pages.iter().any(|p| p.id == id && p.revision == 2))
     })
     .await;
@@ -92,10 +121,10 @@ async fn a_save_from_a_stale_copy_is_a_conflict_and_reloading_recovers(pool: PgP
     );
     alice.register("alice").await;
     bob.register("bob").await;
-    let channel = alice.read(|core| core.selected_conversation().expect("a channel"));
+    let channel = open_space(&alice, "General").await;
 
     alice.act(Input::CreatePage {
-        conversation: channel,
+        space: Some(channel),
         title: "Shared".into(),
     });
     alice
@@ -155,9 +184,9 @@ async fn a_trashed_page_leaves_the_list(pool: PgPool) {
     let dir = tempfile::tempdir().unwrap();
     let alice = start(&world, dir.path(), "alice");
     alice.register("alice").await;
-    let channel = alice.read(|core| core.selected_conversation().expect("a channel"));
+    let channel = open_space(&alice, "General").await;
     alice.act(Input::CreatePage {
-        conversation: channel,
+        space: Some(channel),
         title: "Temp".into(),
     });
     alice
@@ -170,7 +199,7 @@ async fn a_trashed_page_leaves_the_list(pool: PgPool) {
         .wait_until("the page gone", move |core| {
             core.open_page().is_none()
                 && core
-                    .page_list(channel)
+                    .page_list(Some(channel))
                     .is_some_and(|view| view.pages.iter().all(|p| p.id != id))
         })
         .await;
@@ -183,10 +212,10 @@ async fn an_earlier_version_can_be_looked_at_and_restored(pool: PgPool) {
     let dir = tempfile::tempdir().unwrap();
     let alice = start(&world, dir.path(), "alice");
     alice.register("alice").await;
-    let channel = alice.read(|core| core.selected_conversation().expect("a channel"));
+    let channel = open_space(&alice, "General").await;
 
     alice.act(Input::CreatePage {
-        conversation: channel,
+        space: Some(channel),
         title: "History".into(),
     });
     alice
@@ -281,12 +310,12 @@ async fn a_note_assigned_to_someone_reaches_their_inbox_and_can_be_answered_and_
     );
     alice.register("alice").await;
     bob.register("bob").await;
-    let channel = alice.read(|core| core.selected_conversation().expect("a channel"));
+    let channel = open_space(&alice, "General").await;
     let workspace = alice.read(|core| core.active_workspace().expect("a workspace"));
     let bob_id = bob.read(|core| core.me().unwrap().id);
 
     alice.act(Input::CreatePage {
-        conversation: channel,
+        space: Some(channel),
         title: "Plan".into(),
     });
     alice
@@ -326,7 +355,7 @@ async fn a_note_assigned_to_someone_reaches_their_inbox_and_can_be_answered_and_
         (item.page_title.as_str(), item.note.body.as_str()),
         ("Plan", "Is this the right date?")
     );
-    assert_eq!(item.conversation_id, channel);
+    assert_eq!(item.space_id, channel);
 
     // Bob opens the page, sees the note, answers it, and finishes it.
     bob.act(Input::OpenPage { page });
@@ -381,12 +410,12 @@ async fn the_trash_restores_and_purges_a_page_moves_and_is_found(pool: PgPool) {
     let dir = tempfile::tempdir().unwrap();
     let alice = start(&world, dir.path(), "alice");
     alice.register("alice").await;
-    let general = alice.read(|core| core.selected_conversation().expect("a channel"));
+    let general = open_space(&alice, "General").await;
     let workspace = alice.read(|core| core.active_workspace().expect("a workspace"));
 
     // Make a page with some words, and wait for its save.
     alice.act(Input::CreatePage {
-        conversation: general,
+        space: Some(general),
         title: "Launch plan".into(),
     });
     alice
@@ -415,35 +444,14 @@ async fn the_trash_restores_and_purges_a_page_moves_and_is_found(pool: PgPool) {
         })
         .await;
 
-    // Moved to a channel the person makes.
-    alice.act(Input::CreateChannel {
-        name: "design".into(),
-        visibility: lazy_domain::ChannelVisibility::Public,
-        topic: String::new(),
-        description: String::new(),
-    });
-    alice
-        .wait_until("the new channel", |core| {
-            core.conversations()
-                .iter()
-                .any(|c| c.name.as_ref().is_some_and(|n| n.to_string() == "design"))
-        })
-        .await;
-    let design = alice.read(|core| {
-        core.conversations()
-            .iter()
-            .find(|c| c.name.as_ref().is_some_and(|n| n.to_string() == "design"))
-            .map(|c| c.id)
-            .unwrap()
-    });
+    // Moved to a space the person makes.
+    let design = open_space(&alice, "Design").await;
     alice.act(Input::MovePage { to: design });
     alice
         .wait_until("the move", move |core| {
-            core.open_page().is_some_and(|open| {
-                open.page
-                    .as_ref()
-                    .is_some_and(|p| p.conversation_id == design)
-            }) && *core.page_move() == MoveState::Idle
+            core.open_page()
+                .is_some_and(|open| open.page.as_ref().is_some_and(|p| p.space_id == design))
+                && *core.page_move() == MoveState::Idle
         })
         .await;
 
@@ -453,18 +461,18 @@ async fn the_trash_restores_and_purges_a_page_moves_and_is_found(pool: PgPool) {
         .wait_until("the trash", |core| core.open_page().is_none())
         .await;
     alice.act(Input::LoadTrash {
-        conversation: design,
+        space: Some(design),
     });
     alice
         .wait_until("the trash list", move |core| {
-            core.page_list(design)
+            core.page_list(Some(design))
                 .is_some_and(|view| view.trash.iter().any(|p| p.id == id))
         })
         .await;
     alice.act(Input::RestorePage { page: id });
     alice
         .wait_until("the restore", move |core| {
-            core.page_list(design).is_some_and(|view| {
+            core.page_list(Some(design)).is_some_and(|view| {
                 view.trash.iter().all(|p| p.id != id) && view.pages.iter().any(|p| p.id == id)
             })
         })
@@ -472,23 +480,23 @@ async fn the_trash_restores_and_purges_a_page_moves_and_is_found(pool: PgPool) {
     alice.act(Input::TrashPage { page: id });
     alice
         .wait_until("the page trashed again", move |core| {
-            core.page_list(design)
+            core.page_list(Some(design))
                 .is_some_and(|view| view.pages.iter().all(|p| p.id != id))
         })
         .await;
     alice.act(Input::LoadTrash {
-        conversation: design,
+        space: Some(design),
     });
     alice
         .wait_until("the trash again", move |core| {
-            core.page_list(design)
+            core.page_list(Some(design))
                 .is_some_and(|view| view.trash.iter().any(|p| p.id == id))
         })
         .await;
     alice.act(Input::PurgePage { page: id });
     alice
         .wait_until("the purge", move |core| {
-            core.page_list(design)
+            core.page_list(Some(design))
                 .is_some_and(|view| view.trash.iter().all(|p| p.id != id))
         })
         .await;
@@ -512,9 +520,9 @@ async fn a_file_is_added_to_a_page_listed_in_the_library_seen_by_another_and_rem
     );
     alice.register("alice").await;
     bob.register("bob").await;
-    let channel = alice.read(|core| core.selected_conversation().expect("a channel"));
+    let channel = open_space(&alice, "General").await;
     alice.act(Input::CreatePage {
-        conversation: channel,
+        space: Some(channel),
         title: "Docs".into(),
     });
     alice
@@ -624,10 +632,10 @@ async fn the_owner_reads_what_happened_to_pages_and_a_member_is_not_offered_it(p
     );
     alice.register("alice").await;
     bob.register("bob").await;
-    let channel = alice.read(|core| core.selected_conversation().expect("a channel"));
+    let channel = open_space(&alice, "General").await;
 
     alice.act(Input::CreatePage {
-        conversation: channel,
+        space: Some(channel),
         title: "Plan".into(),
     });
     alice
@@ -660,6 +668,8 @@ async fn the_owner_reads_what_happened_to_pages_and_a_member_is_not_offered_it(p
             .unwrap()
             .entries
             .iter()
+            // The space's own entry (made) is not about the page.
+            .filter(|entry| entry.page_id.is_some())
             .map(|entry| entry.action)
             .collect::<Vec<_>>()
     });
@@ -686,10 +696,10 @@ async fn unsaved_edits_survive_a_quit_and_meet_a_page_that_changed_meanwhile_as_
     let bob = start(&world, dir.path(), "bob");
     alice.register("alice").await;
     bob.register("bob").await;
-    let channel = alice.read(|core| core.selected_conversation().expect("a channel"));
+    let channel = open_space(&alice, "General").await;
 
     alice.act(Input::CreatePage {
-        conversation: channel,
+        space: Some(channel),
         title: "Plan".into(),
     });
     alice
@@ -775,9 +785,9 @@ async fn unsaved_edits_are_on_disk_after_the_save_delay_without_a_clean_quit(poo
     let profile = dir.path().join("alice");
     let alice = Client::start("alice", &world.server.base_url, &profile, secrets.clone());
     alice.register("alice").await;
-    let channel = alice.read(|core| core.selected_conversation().expect("a channel"));
+    let channel = open_space(&alice, "General").await;
     alice.act(Input::CreatePage {
-        conversation: channel,
+        space: Some(channel),
         title: "Plan".into(),
     });
     alice
@@ -810,4 +820,133 @@ async fn unsaved_edits_are_on_disk_after_the_save_delay_without_a_clean_quit(poo
         "typed before the process died"
     );
     alice.stop().await;
+}
+
+#[sqlx::test(migrations = "../lazy-server/migrations")]
+async fn a_private_space_is_read_by_its_members_and_written_by_its_editors(pool: PgPool) {
+    let world = World::start(pool).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (alice, bob, carol, dave) = (
+        start(&world, dir.path(), "alice"),
+        start(&world, dir.path(), "bob"),
+        start(&world, dir.path(), "carol"),
+        start(&world, dir.path(), "dave"),
+    );
+    alice.register("alice").await;
+    bob.register("bob").await;
+    carol.register("carol").await;
+    dave.register("dave").await;
+    let bob_id = bob.read(|core| core.me().unwrap().id);
+    let carol_id = carol.read(|core| core.me().unwrap().id);
+
+    // Alice makes a private space, adds bob as an editor and carol as a viewer.
+    alice.act(Input::LoadSpaces);
+    alice.act(Input::CreateSpace {
+        name: "Leads".into(),
+        visibility: lazy_domain::SpaceVisibility::Private,
+    });
+    alice
+        .wait_until("the space shown", |core| {
+            core.open_space().is_some_and(|open| open.detail.is_some())
+        })
+        .await;
+    let space = alice.read(|core| core.open_space().unwrap().id);
+    for (user, role) in [
+        (bob_id, lazy_domain::SpaceRole::Editor),
+        (carol_id, lazy_domain::SpaceRole::Viewer),
+    ] {
+        alice.act(Input::SetSpaceMember {
+            space,
+            user,
+            role: Some(role),
+        });
+        alice
+            .wait_until("the member set", move |core| {
+                core.open_space().is_some_and(|open| {
+                    !open.busy
+                        && open
+                            .detail
+                            .as_ref()
+                            .is_some_and(|d| d.members.iter().any(|m| m.user_id == user))
+                })
+            })
+            .await;
+    }
+    alice.act(Input::CreatePage {
+        space: Some(space),
+        title: "Plan".into(),
+    });
+    alice
+        .wait_until("the page open", |core| {
+            core.open_page()
+                .is_some_and(|open| open.load == PageLoad::Ready)
+        })
+        .await;
+    let id = alice.read(|core| core.open_page().unwrap().id);
+
+    // Bob, an editor, sees the space and saves the page.
+    bob.act(Input::LoadSpaces);
+    bob.wait_until("bob sees the space", move |core| {
+        core.spaces().get(space).is_some_and(|s| s.can_edit)
+    })
+    .await;
+    bob.act(Input::OpenPage { page: id });
+    bob.wait_until("bob's copy", |core| {
+        core.open_page()
+            .is_some_and(|open| open.load == PageLoad::Ready)
+    })
+    .await;
+    bob.act(Input::EditPage {
+        title: None,
+        body: Some("bob's words".into()),
+    });
+    bob.act(Input::SavePage);
+    bob.wait_until("bob saved", |core| {
+        core.open_page()
+            .is_some_and(|open| open.save == SaveState::Idle && !open.has_unsaved())
+    })
+    .await;
+
+    // Carol, a viewer, reads it but her save is refused.
+    carol.act(Input::OpenPage { page: id });
+    carol
+        .wait_until("carol's copy", |core| {
+            core.open_page().is_some_and(|open| {
+                open.load == PageLoad::Ready && open.page.as_ref().is_some_and(|p| !p.can_edit)
+            })
+        })
+        .await;
+    assert_eq!(
+        carol.read(|core| core.open_page().unwrap().body.clone()),
+        "bob's words"
+    );
+    carol.act(Input::EditPage {
+        title: None,
+        body: Some("carol's words".into()),
+    });
+    carol.act(Input::SavePage);
+    carol
+        .wait_until("carol refused", |core| {
+            core.open_page()
+                .is_some_and(|open| matches!(open.save, SaveState::Failed(_)))
+                || core.open_page().is_some_and(|open| !open.has_unsaved())
+        })
+        .await;
+
+    // Dave, not a member, does not see the space or the page.
+    dave.act(Input::LoadSpaces);
+    dave.wait_until("dave's spaces", |core| {
+        core.spaces().load == lazy_client_core::SpaceLoad::Ready
+    })
+    .await;
+    assert!(dave.read(move |core| core.spaces().get(space).is_none()));
+    dave.act(Input::OpenPage { page: id });
+    dave.wait_until("dave refused", |core| {
+        core.open_page()
+            .is_some_and(|open| matches!(open.load, PageLoad::Failed(_)))
+    })
+    .await;
+    for client in [alice, bob, carol, dave] {
+        client.stop().await;
+    }
 }

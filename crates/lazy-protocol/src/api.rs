@@ -9,8 +9,8 @@ use lazy_domain::workspace::WorkspaceSettings;
 use lazy_domain::{
     AttachmentId, ChannelName, ChannelVisibility, ConversationId, ConversationKind, DisplayName,
     EmojiId, EmojiName, EventSeq, GroupHandle, GroupId, InvitationId, MessageDocument, MessageId,
-    OperationId, PageId, PageNoteId, PageNoteReplyId, PageVersionId, ReactionEmoji, Timestamp,
-    UserId, Username, WebhookId, WorkspaceId, WorkspaceName, WorkspaceRole,
+    OperationId, PageId, PageNoteId, PageNoteReplyId, PageVersionId, ReactionEmoji, SpaceId,
+    Timestamp, UserId, Username, WebhookId, WorkspaceId, WorkspaceName, WorkspaceRole,
 };
 use serde::{Deserialize, Serialize};
 
@@ -22,7 +22,8 @@ pub mod paths {
     use lazy_domain::connector::ConnectorProvider;
     use lazy_domain::{
         AttachmentId, ConversationId, EmojiId, GroupId, InvitationId, MessageId, OperationId,
-        PageId, PageNoteId, PageNoteReplyId, PageVersionId, UserId, WebhookId, WorkspaceId,
+        PageId, PageNoteId, PageNoteReplyId, PageVersionId, SpaceId, UserId, WebhookId,
+        WorkspaceId,
     };
 
     pub const HEALTH: &str = "/healthz";
@@ -59,8 +60,14 @@ pub mod paths {
     pub const MESSAGE_ROUTE: &str = "/v1/messages/{message_id}";
     /// `PUT` sets or clears the caller's reaction with one emoji.
     pub const REACTIONS_ROUTE: &str = "/v1/messages/{message_id}/reactions";
-    /// `GET` lists a conversation's pages, `POST` creates one (D55).
-    pub const PAGES_ROUTE: &str = "/v1/conversations/{conversation_id}/pages";
+    /// `GET` lists the spaces the caller can see, `POST` creates one (D56).
+    pub const SPACES_ROUTE: &str = "/v1/workspaces/{workspace_id}/spaces";
+    /// `GET` returns a space with its members, `PATCH` changes it, `DELETE` removes an empty one.
+    pub const SPACE_ROUTE: &str = "/v1/spaces/{space_id}";
+    /// `PUT` adds a member or changes their role, `DELETE` removes them.
+    pub const SPACE_MEMBER_ROUTE: &str = "/v1/spaces/{space_id}/members/{user_id}";
+    /// `GET` lists the pages the caller can see in a workspace, `POST` creates one (D55).
+    pub const PAGES_ROUTE: &str = "/v1/workspaces/{workspace_id}/pages";
     /// `GET` returns one page, `PATCH` changes it, `DELETE` puts it in the trash.
     pub const PAGE_ROUTE: &str = "/v1/pages/{page_id}";
     /// `POST` brings a trashed page back.
@@ -73,7 +80,7 @@ pub mod paths {
     pub const WORKSPACE_PAGE_FILES_ROUTE: &str = "/v1/workspaces/{workspace_id}/page-files";
     /// `DELETE` removes a file from its page.
     pub const PAGE_FILE_ROUTE: &str = "/v1/page-files/{attachment_id}";
-    /// `POST` moves a page to another channel (D55).
+    /// `POST` moves a page to another space (D55).
     pub const PAGE_MOVE_ROUTE: &str = "/v1/pages/{page_id}/move";
     /// `GET` searches the pages of a workspace.
     pub const WORKSPACE_PAGE_SEARCH_ROUTE: &str = "/v1/workspaces/{workspace_id}/page-search";
@@ -553,8 +560,20 @@ pub mod paths {
         format!("/v1/groups/{group_id}")
     }
 
-    pub fn pages(conversation_id: ConversationId) -> String {
-        format!("/v1/conversations/{conversation_id}/pages")
+    pub fn spaces(workspace_id: WorkspaceId) -> String {
+        format!("/v1/workspaces/{workspace_id}/spaces")
+    }
+
+    pub fn space(space_id: SpaceId) -> String {
+        format!("/v1/spaces/{space_id}")
+    }
+
+    pub fn space_member(space_id: SpaceId, user_id: UserId) -> String {
+        format!("/v1/spaces/{space_id}/members/{user_id}")
+    }
+
+    pub fn pages(workspace_id: WorkspaceId) -> String {
+        format!("/v1/workspaces/{workspace_id}/pages")
     }
 
     pub fn page(page_id: PageId) -> String {
@@ -2402,49 +2421,154 @@ pub struct UserStateResponse {
     pub state: ConversationUserState,
 }
 
+// --- Spaces (D56) ------------------------------------------------------------------------------
+
+/// A space: where pages live. Shared spaces have a visibility and members; a personal space
+/// (`owner_id` set) is its owner's alone and always private. The `can_*` fields and `role` are
+/// the caller's, computed by the server from `lazy_domain::SpaceFacts`, for deciding what to offer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Space {
+    pub id: SpaceId,
+    pub workspace_id: WorkspaceId,
+    pub name: String,
+    pub visibility: lazy_domain::SpaceVisibility,
+    /// Set for a personal space: whose it is (only its owner ever sees it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_id: Option<UserId>,
+    /// The caller's role in a shared space, if they are a member.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<lazy_domain::SpaceRole>,
+    /// The caller may write the space's pages.
+    pub can_edit: bool,
+    /// The caller may rename the space and, for a shared one, change its visibility, set its
+    /// members, and delete it.
+    pub can_manage: bool,
+    pub member_count: u32,
+    /// Pages in the space outside the trash.
+    pub page_count: u32,
+    /// The space has pages in the trash (it cannot be deleted while it has any pages).
+    pub has_trashed_pages: bool,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+/// A member of a shared space.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpaceMember {
+    pub user_id: UserId,
+    pub role: lazy_domain::SpaceRole,
+}
+
+/// `GET /v1/workspaces/{id}/spaces`: the spaces the caller can see: their personal space first
+/// (made the first time it is asked for), then shared spaces by name. Workspace admins and owners
+/// see every shared space; nobody sees someone else's personal space.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpaceList {
+    pub spaces: Vec<Space>,
+}
+
+/// `GET /v1/spaces/{id}`: a space and its members (none for a personal space). A space the caller
+/// cannot see is `not_found`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpaceResponse {
+    pub space: Space,
+    #[serde(default)]
+    pub members: Vec<SpaceMember>,
+}
+
+/// `POST /v1/workspaces/{id}/spaces`: create a shared space; any workspace member may, and becomes
+/// its manager. The client chooses the id, so a retried create is the same create, and the same
+/// id with anything else is a `conflict`. The name is trimmed, 1 to 255 characters. The answer is a
+/// [`SpaceResponse`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateSpaceRequest {
+    pub space_id: SpaceId,
+    pub name: String,
+    pub visibility: lazy_domain::SpaceVisibility,
+}
+
+/// `PATCH /v1/spaces/{id}`: rename a space and/or change its visibility. Needs `can_manage`. A
+/// personal space stays private whatever is asked. It sets a state, so repeating it is harmless.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateSpaceRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visibility: Option<lazy_domain::SpaceVisibility>,
+}
+
+/// `PUT /v1/spaces/{id}/members/{user}`: add a member to a shared space, or change their role;
+/// `DELETE` removes them. Needs `can_manage` on a shared space. The person must be an active
+/// member of the workspace. A change that would leave the space without a manager is
+/// `invalid_request`. Both set a state, so repeating them is harmless. The answer is a
+/// [`SpaceResponse`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetSpaceMemberRequest {
+    pub role: lazy_domain::SpaceRole,
+}
+
 // --- Pages (D55) -------------------------------------------------------------------------------
 
-/// A page: a markdown document in one channel. `revision` starts at 1 and rises by one with every
-/// change to the title or body.
+/// A page: a markdown document in a space. `revision` starts at 1 and rises by one with every
+/// change to the title, body, or space. `can_edit` and `can_purge` are the caller's.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Page {
     pub id: PageId,
-    pub conversation_id: ConversationId,
+    pub space_id: SpaceId,
+    /// The space's name, as the caller should see it ("My space" for their own).
+    pub space_name: String,
     pub creator_id: UserId,
     pub title: String,
     pub body: String,
     pub revision: u32,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
+    /// Who last changed the title or body.
+    pub updated_by: UserId,
     /// When the page was put in the trash, if it is there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trashed_at: Option<Timestamp>,
+    /// The caller may write in the page's space (a trashed page is still read-only).
+    #[serde(default)]
+    pub can_edit: bool,
+    /// The caller may remove the page for good once it is in the trash.
+    #[serde(default)]
+    pub can_purge: bool,
 }
 
 /// A page as listed: no body, only the start of it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PageSummary {
     pub id: PageId,
-    pub conversation_id: ConversationId,
+    pub space_id: SpaceId,
+    pub space_name: String,
     pub creator_id: UserId,
     pub title: String,
-    /// The first characters of the body ([`lazy_domain::page::EXCERPT_CHARS`]).
+    /// The start of the body as plain text, without markdown marks or a first heading that repeats
+    /// the title ([`lazy_domain::page::EXCERPT_CHARS`] characters at most).
     pub excerpt: String,
     pub revision: u32,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
+    pub updated_by: UserId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trashed_at: Option<Timestamp>,
+    #[serde(default)]
+    pub can_edit: bool,
+    #[serde(default)]
+    pub can_purge: bool,
 }
 
-/// `POST /v1/conversations/{id}/pages`: create a page. The client chooses the id, so a retried
+/// `POST /v1/workspaces/{id}/pages`: create a page. The client chooses the id, so a retried
 /// create is the same create: the same id with the same content returns the page as it was
 /// created (even after later edits it returns the page as it now stands), and the same id with
 /// different content, or from someone else, is a `conflict`. A blank title becomes "Untitled".
-/// Needs what posting in the channel needs.
+/// Without `space_id` the page goes in the caller's personal space. Needs `can_edit` on the space.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreatePageRequest {
     pub page_id: PageId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space_id: Option<SpaceId>,
     #[serde(default)]
     pub title: String,
     #[serde(default)]
@@ -2515,7 +2639,7 @@ pub struct PageVersion {
 
 /// `GET /v1/pages/{id}/versions`: the page's kept versions, newest first. At most
 /// [`lazy_domain::page::MAX_VERSIONS`], so there is nothing to page through. Anyone who can read
-/// the page's channel may list them.
+/// the page may list them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PageVersionList {
     pub versions: Vec<PageVersionSummary>,
@@ -2557,7 +2681,8 @@ pub struct PageFile {
     pub attachment: Attachment,
     pub page_id: PageId,
     pub page_title: String,
-    pub conversation_id: ConversationId,
+    pub space_id: SpaceId,
+    pub space_name: String,
     pub uploader_id: UserId,
     pub created_at: Timestamp,
 }
@@ -2573,25 +2698,24 @@ pub struct PageFilesQuery {
 }
 
 /// `GET /v1/workspaces/{id}/page-files`: the files on the pages of a workspace, newest first, at most
-/// 50: only files on pages outside the trash, in channels the caller can read, and not deleted.
+/// 50: only files on pages outside the trash, in spaces the caller can read, and not deleted.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PageFileList {
     pub files: Vec<PageFile>,
 }
 
-/// `POST /v1/pages/{id}/move`: put a page in another channel of the workspace.
+/// `POST /v1/pages/{id}/move`: put a page in another space of the workspace.
 ///
-/// Needs what editing the page needs in both channels (the person can post in each, and neither
-/// is archived). Like a save it names `base_revision` and carries an operation id: a different
-/// current revision is `stale_revision`, and a repeat of the page's latest operation changes
-/// nothing. Moving a page to the channel it is in makes no revision. The page's notes and
-/// versions go with it; a person who cannot read the new channel stops seeing the page and the
-/// notes on it. A page in the trash is `forbidden`. The answer is the page.
+/// Needs `can_edit` in both spaces. Like a save it names `base_revision` and carries an operation
+/// id: a different current revision is `stale_revision`, and a repeat of the page's latest
+/// operation changes nothing. Moving a page to the space it is in makes no revision. The page's
+/// notes, versions, and files go with it; a person who cannot read the new space stops seeing the
+/// page and the notes on it. A page in the trash is `forbidden`. The answer is the page.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MovePageRequest {
     pub operation_id: OperationId,
     pub base_revision: u32,
-    pub conversation_id: ConversationId,
+    pub space_id: SpaceId,
 }
 
 /// What was done to a page.
@@ -2609,6 +2733,16 @@ pub enum PageAuditAction {
     VersionRestored,
     FileAdded,
     FileRemoved,
+    /// A shared space was made (D56).
+    SpaceCreated,
+    /// A space was renamed or its visibility changed.
+    SpaceUpdated,
+    /// A member was added, changed role, or removed.
+    SpaceMemberSet,
+    SpaceDeleted,
+    /// An action this client does not know (from a newer server).
+    #[serde(other)]
+    Unknown,
 }
 
 /// One entry of the page audit log.
@@ -2616,15 +2750,22 @@ pub enum PageAuditAction {
 pub struct PageAuditEntry {
     /// Rises with time; the cursor for the next older entries.
     pub id: i64,
-    pub page_id: PageId,
+    /// The space it happened in, and its name then.
+    pub space_id: SpaceId,
+    pub space_name: String,
+    /// The page it happened to; absent for a change to the space itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_id: Option<PageId>,
     /// The page's title when it happened.
-    pub page_title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_title: Option<String>,
     pub actor_id: UserId,
     pub action: PageAuditAction,
     pub at: Timestamp,
 }
 
-/// Query string of `GET /v1/workspaces/{id}/page-audit` (workspace admins and owners only).
+/// Query string of `GET /v1/workspaces/{id}/page-audit` (workspace admins and owners only). It
+/// never lists what happened in someone else's personal space.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PageAuditQuery {
     /// Only this page's entries.
@@ -2660,7 +2801,7 @@ pub struct PageSearchQuery {
 
 /// `GET /v1/workspaces/{id}/page-search`: pages whose title contains the text, or whose title or
 /// body has its words, most relevant first (a title match before a body match, then the most
-/// recently changed). Only pages in channels the caller can read, and not in the trash.
+/// recently changed). Only pages in spaces the caller can read, and not in the trash.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PageSearchResponse {
     pub pages: Vec<PageSummary>,
@@ -2706,8 +2847,8 @@ pub struct PageNote {
 /// `POST /v1/pages/{id}/notes`: make a note. The client chooses the id, so a retried create is
 /// the same create: the same id with the same content returns the note as it now stands, and
 /// anything else with that id is a `conflict`. Needs what editing the page needs. `assignee`
-/// defaults to the author; whoever it is must be able to read the page's channel, or the answer
-/// is `invalid_request`. `quote` is 1 to 2,000 characters and `body` 1 to 5,000, trimmed.
+/// defaults to the author; whoever it is must be able to read the page, or the answer is
+/// `invalid_request`. `quote` is 1 to 2,000 characters and `body` 1 to 5,000, trimmed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreatePageNoteRequest {
     pub note_id: PageNoteId,
@@ -2721,7 +2862,7 @@ pub struct CreatePageNoteRequest {
 
 /// `PATCH /v1/notes/{id}`: change a note's words and/or assignee. The author or the assignee may,
 /// as long as they can read the page. It sets a state, so repeating it is harmless. The new
-/// assignee must be able to read the page's channel.
+/// assignee must be able to read the page.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdatePageNoteRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2745,7 +2886,7 @@ pub struct PageNoteResponse {
 }
 
 /// `GET /v1/pages/{id}/notes`: the page's notes, oldest first, with their replies. Anyone who can
-/// read the page's channel may read them.
+/// read the page may read them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PageNoteList {
     pub notes: Vec<PageNote>,
@@ -2756,7 +2897,8 @@ pub struct PageNoteList {
 pub struct InboxNote {
     pub note: PageNote,
     pub page_title: String,
-    pub conversation_id: ConversationId,
+    pub space_id: SpaceId,
+    pub space_name: String,
 }
 
 /// Query string of `GET /v1/workspaces/{id}/page-notes`.
@@ -2768,7 +2910,7 @@ pub struct PageNoteInboxQuery {
 }
 
 /// `GET /v1/workspaces/{id}/page-notes`: the notes assigned to the caller, newest first, on pages
-/// that are not in the trash and in channels the caller can read. `open_count` is how many open
+/// that are not in the trash and in spaces the caller can read. `open_count` is how many open
 /// ones there are (whatever `done` asked for), for a badge.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PageNoteInbox {
@@ -2776,9 +2918,12 @@ pub struct PageNoteInbox {
     pub open_count: u32,
 }
 
-/// Query string of `GET /v1/conversations/{id}/pages`.
+/// Query string of `GET /v1/workspaces/{id}/pages`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PageListQuery {
+    /// Only this space's pages; absent lists every space the caller can see.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<SpaceId>,
     /// `true` lists only the trash; absent or `false` lists live pages.
     #[serde(default)]
     pub trashed: bool,
@@ -2790,12 +2935,16 @@ pub struct PageResponse {
     pub page: Page,
 }
 
-/// `GET /v1/conversations/{id}/pages?trashed=true|false`: the channel's pages, most recently
-/// changed first (ties broken by id, newest first). `trashed=true` lists only the trash.
+/// `GET /v1/workspaces/{id}/pages?space=…&trashed=true|false`: the pages of the spaces the caller
+/// can see, most recently changed first (ties broken by id, newest first), at most
+/// [`MAX_PAGES_LISTED`]. `trashed=true` lists only the trash, most recently trashed first.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PageList {
     pub pages: Vec<PageSummary>,
 }
+
+/// Most pages one list returns.
+pub const MAX_PAGES_LISTED: u32 = 500;
 
 #[cfg(test)]
 mod tests {

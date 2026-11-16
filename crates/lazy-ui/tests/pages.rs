@@ -49,6 +49,9 @@ struct World {
     general: ConversationId,
     /// A second channel the person is in, to move pages to.
     design: ConversationId,
+    /// The spaces pages live in (D56): a shared one and another to move pages to.
+    general_space: lazy_domain::SpaceId,
+    design_space: lazy_domain::SpaceId,
     /// Whether #general is archived, which leaves the person able to read but not write.
     archived: bool,
     role: WorkspaceRole,
@@ -83,6 +86,8 @@ fn start(cx: &mut TestAppContext, archived: bool) -> (World, &mut VisualTestCont
         workspace: WorkspaceId::generate(),
         general: ConversationId::generate(),
         design: ConversationId::generate(),
+        general_space: lazy_domain::SpaceId::generate(),
+        design_space: lazy_domain::SpaceId::generate(),
         archived,
         role: WorkspaceRole::Member,
     };
@@ -223,28 +228,36 @@ impl World {
     fn page(&self, title: &str, body: &str, revision: u32) -> Page {
         Page {
             id: PageId::generate(),
-            conversation_id: self.general,
+            space_id: self.general_space,
+            space_name: "General".into(),
             creator_id: self.me.id,
             title: title.into(),
             body: body.into(),
             revision,
             created_at: at(1_000),
             updated_at: at(2_000 + i64::from(revision)),
+            updated_by: self.me.id,
             trashed_at: None,
+            can_edit: true,
+            can_purge: true,
         }
     }
 
     fn summary(page: &Page) -> PageSummary {
         PageSummary {
             id: page.id,
-            conversation_id: page.conversation_id,
+            space_id: page.space_id,
+            space_name: page.space_name.clone(),
             creator_id: page.creator_id,
             title: page.title.clone(),
             excerpt: page.body.clone(),
             revision: page.revision,
             created_at: page.created_at,
             updated_at: page.updated_at,
+            updated_by: page.updated_by,
             trashed_at: None,
+            can_edit: true,
+            can_purge: true,
         }
     }
 
@@ -298,13 +311,45 @@ impl World {
         view.read_with(cx, |view, cx| view.input_texts(cx))
     }
 
+    /// The two spaces, as the server lists them: both writable.
+    fn spaces_loaded(&self, cx: &mut VisualTestContext) {
+        let space = |id, name: &str| lazy_protocol::Space {
+            id,
+            workspace_id: self.workspace,
+            name: name.into(),
+            visibility: lazy_domain::SpaceVisibility::Open,
+            owner_id: None,
+            role: None,
+            can_edit: true,
+            can_manage: false,
+            member_count: 0,
+            page_count: 1,
+            has_trashed_pages: false,
+            created_at: at(1),
+            updated_at: at(1),
+        };
+        self.dispatch(
+            cx,
+            Input::SpacesLoaded {
+                workspace: self.workspace,
+                result: Ok(lazy_protocol::SpaceList {
+                    spaces: vec![
+                        space(self.general_space, "General"),
+                        space(self.design_space, "Design"),
+                    ],
+                }),
+            },
+        );
+    }
+
     fn open_page(&self, cx: &mut VisualTestContext) -> Page {
         let page = self.page("Plan", "# Plan\n\nShip it.", 1);
         self.click(cx, "sidebar-pages");
+        self.spaces_loaded(cx);
         self.dispatch(
             cx,
             Input::PagesLoaded {
-                conversation: self.general,
+                space: None,
                 result: Ok(PageList {
                     pages: vec![Self::summary(&page)],
                 }),
@@ -348,7 +393,8 @@ fn the_sidebar_entry_opens_the_list_and_escape_closes_it(cx: &mut TestAppContext
     assert!(world.on_screen(cx, "pages-view"));
     assert!(
         world.take_effects().contains(&Effect::LoadPages {
-            conversation: world.general
+            workspace: world.workspace,
+            space: None
         }),
         "opening asks for the channel's pages"
     );
@@ -361,7 +407,7 @@ fn the_sidebar_entry_opens_the_list_and_escape_closes_it(cx: &mut TestAppContext
     world.dispatch(
         cx,
         Input::PagesLoaded {
-            conversation: world.general,
+            space: None,
             result: Ok(PageList {
                 pages: vec![World::summary(&a), World::summary(&b)],
             }),
@@ -384,20 +430,21 @@ fn an_empty_channel_says_so_and_a_failure_offers_another_try(cx: &mut TestAppCon
     world.dispatch(
         cx,
         Input::PagesLoaded {
-            conversation: world.general,
+            space: None,
             result: Err(RequestError::Unknown("timed out".into())),
         },
     );
     assert!(world.on_screen(cx, "pages-failed"));
     world.click(cx, "pages-retry");
     assert!(world.take_effects().contains(&Effect::LoadPages {
-        conversation: world.general
+        workspace: world.workspace,
+        space: None
     }));
 
     world.dispatch(
         cx,
         Input::PagesLoaded {
-            conversation: world.general,
+            space: None,
             result: Ok(PageList { pages: vec![] }),
         },
     );
@@ -414,7 +461,7 @@ fn new_page_asks_the_core_to_create_one_here(cx: &mut TestAppContext) {
     world.dispatch(
         cx,
         Input::PagesLoaded {
-            conversation: world.general,
+            space: None,
             result: Ok(PageList { pages: vec![] }),
         },
     );
@@ -423,15 +470,12 @@ fn new_page_asks_the_core_to_create_one_here(cx: &mut TestAppContext) {
         .take_effects()
         .into_iter()
         .filter_map(|effect| match effect {
-            Effect::CreatePage {
-                conversation,
-                request,
-            } => Some((conversation, request)),
+            Effect::CreatePage { workspace, request } => Some((workspace, request)),
             _ => None,
         })
         .collect();
     assert_eq!(creates.len(), 1);
-    assert_eq!(creates[0].0, world.general);
+    assert_eq!(creates[0].0, world.workspace);
 }
 
 #[gpui::test]
@@ -737,7 +781,7 @@ fn the_formatting_keys_wrap_the_selection_in_page_markers(cx: &mut TestAppContex
     world.dispatch(
         cx,
         Input::PagesLoaded {
-            conversation: world.general,
+            space: None,
             result: Ok(PageList {
                 pages: vec![World::summary(&page)],
             }),
@@ -1372,7 +1416,8 @@ fn the_notes_inbox_lists_what_is_assigned_and_goes_to_the_page(cx: &mut TestAppC
     let item = InboxNote {
         note: note.clone(),
         page_title: "Launch".into(),
-        conversation_id: world.general,
+        space_id: world.general_space,
+        space_name: "General".into(),
     };
     // The count the bootstrap asked for shows as a badge on the sidebar entry.
     world.dispatch(
@@ -1451,7 +1496,8 @@ fn the_notes_inbox_lists_what_is_assigned_and_goes_to_the_page(cx: &mut TestAppC
                 notes: vec![InboxNote {
                     note,
                     page_title: "Launch".into(),
-                    conversation_id: world.general,
+                    space_id: world.general_space,
+                    space_name: "General".into(),
                 }],
                 open_count: 1,
             }),
@@ -1507,7 +1553,7 @@ fn the_trash_lists_days_left_and_restores_or_removes_after_confirming(cx: &mut T
     world.dispatch(
         cx,
         Input::PagesLoaded {
-            conversation: world.general,
+            space: None,
             result: Ok(PageList { pages: vec![] }),
         },
     );
@@ -1515,7 +1561,8 @@ fn the_trash_lists_days_left_and_restores_or_removes_after_confirming(cx: &mut T
 
     world.tab(cx, "trash");
     assert!(world.take_effects().contains(&Effect::LoadTrash {
-        conversation: world.general
+        workspace: world.workspace,
+        space: None
     }));
     assert!(world.on_screen(cx, "pages-trash-loading"));
     let (old, recent) = (
@@ -1525,7 +1572,7 @@ fn the_trash_lists_days_left_and_restores_or_removes_after_confirming(cx: &mut T
     world.dispatch(
         cx,
         Input::TrashLoaded {
-            conversation: world.general,
+            space: None,
             result: Ok(PageList {
                 pages: vec![World::summary(&recent), World::summary(&old)],
             }),
@@ -1589,7 +1636,7 @@ fn the_search_asks_after_a_pause_shows_hits_and_opens_one(cx: &mut TestAppContex
     world.dispatch(
         cx,
         Input::PagesLoaded {
-            conversation: world.general,
+            space: None,
             result: Ok(PageList { pages: vec![] }),
         },
     );
@@ -1620,7 +1667,7 @@ fn the_search_asks_after_a_pause_shows_hits_and_opens_one(cx: &mut TestAppContex
 
     let here = world.page("Launch plan", "Steps for the rollout", 2);
     let mut elsewhere = world.page("Launch notes", "Notes", 1);
-    elsewhere.conversation_id = world.design;
+    elsewhere.space_id = world.design_space;
     world.dispatch(
         cx,
         Input::PagesSearched {
@@ -1648,7 +1695,7 @@ fn the_search_asks_after_a_pause_shows_hits_and_opens_one(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-fn a_hit_in_another_channel_goes_there_and_nothing_found_says_so(cx: &mut TestAppContext) {
+fn a_hit_in_another_space_opens_here_and_nothing_found_says_so(cx: &mut TestAppContext) {
     use std::time::Duration;
 
     let (world, cx) = start(cx, false);
@@ -1681,12 +1728,12 @@ fn a_hit_in_another_channel_goes_there_and_nothing_found_says_so(cx: &mut TestAp
     cx.run_until_parked();
     assert!(!world.on_screen(cx, "pages-search-empty"));
 
-    // A hit in another channel selects that channel and opens the page there.
+    // A hit in another space opens the page here: pages live in spaces, not channels (D56).
     cx.simulate_input("launch");
     cx.executor().advance_clock(Duration::from_millis(400));
     cx.run_until_parked();
     let mut elsewhere = world.page("Launch notes", "Notes", 1);
-    elsewhere.conversation_id = world.design;
+    elsewhere.space_id = world.design_space;
     world.dispatch(
         cx,
         Input::PagesSearched {
@@ -1703,7 +1750,8 @@ fn a_hit_in_another_channel_goes_there_and_nothing_found_says_so(cx: &mut TestAp
         world
             .model
             .read_with(cx, |m, _| m.core().selected_conversation()),
-        Some(world.design)
+        Some(world.general),
+        "the channel stays"
     );
     assert!(
         world
@@ -1714,7 +1762,7 @@ fn a_hit_in_another_channel_goes_there_and_nothing_found_says_so(cx: &mut TestAp
 }
 
 #[gpui::test]
-fn a_page_is_moved_to_another_channel_from_the_menu(cx: &mut TestAppContext) {
+fn a_page_is_moved_to_another_space_from_the_menu(cx: &mut TestAppContext) {
     let (world, cx) = start(cx, false);
     world.reach(cx);
     let page = world.open_page(cx);
@@ -1722,7 +1770,7 @@ fn a_page_is_moved_to_another_channel_from_the_menu(cx: &mut TestAppContext) {
     world.more(cx);
     world.click(cx, "pages-move");
     assert!(world.on_screen(cx, "pages-move-menu"));
-    // Only the other channel is offered.
+    // Only the other space is offered.
     assert!(world.on_screen(cx, "pages-move-to-0") && !world.on_screen(cx, "pages-move-to-1"));
     world.take_effects();
     world.click(cx, "pages-move-to-0");
@@ -1736,7 +1784,7 @@ fn a_page_is_moved_to_another_channel_from_the_menu(cx: &mut TestAppContext) {
         .collect();
     assert_eq!(moves.len(), 1);
     assert_eq!(moves[0].0, page.id);
-    assert_eq!(moves[0].1.conversation_id, world.design);
+    assert_eq!(moves[0].1.space_id, world.design_space);
     assert_eq!(moves[0].1.base_revision, 1);
     assert!(!world.on_screen(cx, "pages-move-menu"), "the menu closes");
 
@@ -1746,7 +1794,7 @@ fn a_page_is_moved_to_another_channel_from_the_menu(cx: &mut TestAppContext) {
             page: page.id,
             operation: moves[0].1.operation_id,
             result: Ok(Page {
-                conversation_id: world.design,
+                space_id: world.design_space,
                 revision: 2,
                 ..page
             }),
@@ -1802,7 +1850,7 @@ impl World {
         self.dispatch(
             cx,
             Input::PagesLoaded {
-                conversation: self.general,
+                space: None,
                 result: Ok(PageList {
                     pages: vec![World::summary(&page)],
                 }),
@@ -1928,7 +1976,7 @@ fn the_link_key_wraps_the_selected_words_in_a_link(cx: &mut TestAppContext) {
     world.dispatch(
         cx,
         Input::PagesLoaded {
-            conversation: world.general,
+            space: None,
             result: Ok(PageList {
                 pages: vec![World::summary(&page)],
             }),
@@ -1992,7 +2040,7 @@ fn an_at_offers_the_channels_pages_and_writes_a_link_to_the_one_chosen(cx: &mut 
     world.dispatch(
         cx,
         Input::PagesLoaded {
-            conversation: world.general,
+            space: None,
             result: Ok(PageList {
                 pages: vec![
                     World::summary(&current),
@@ -2095,39 +2143,6 @@ fn text_after_the_at_searches_the_workspace_and_escape_closes_it(cx: &mut TestAp
 }
 
 #[gpui::test]
-fn a_page_opened_in_another_channel_takes_the_view_there(cx: &mut TestAppContext) {
-    let (world, cx) = start(cx, false);
-    world.reach(cx);
-    world.click(cx, "sidebar-pages");
-    world.take_effects();
-    let mut elsewhere = world.page("Elsewhere", "words", 1);
-    elsewhere.conversation_id = world.design;
-    // What following a link to a page does: ask for the page by its id.
-    world.dispatch(cx, Input::OpenPage { page: elsewhere.id });
-    world.dispatch(
-        cx,
-        Input::PageLoaded {
-            page: elsewhere.id,
-            result: Ok(elsewhere.clone()),
-        },
-    );
-    draw(cx);
-    assert_eq!(
-        world
-            .model
-            .read_with(cx, |m, _| m.core().selected_conversation()),
-        Some(world.design)
-    );
-    assert!(world.on_screen(cx, "pages-view"));
-    assert!(
-        world.on_screen(cx, "pages-body-input"),
-        "the page is open there"
-    );
-}
-
-// --- Code blocks -------------------------------------------------------------------------------
-
-#[gpui::test]
 fn a_code_blocks_copy_button_puts_its_code_on_the_clipboard(cx: &mut TestAppContext) {
     let (world, cx) = start(cx, false);
     world.reach(cx);
@@ -2140,7 +2155,7 @@ fn a_code_blocks_copy_button_puts_its_code_on_the_clipboard(cx: &mut TestAppCont
     world.dispatch(
         cx,
         Input::PagesLoaded {
-            conversation: world.general,
+            space: None,
             result: Ok(PageList {
                 pages: vec![World::summary(&page)],
             }),
@@ -2180,7 +2195,7 @@ fn a_reader_can_copy_code_too(cx: &mut TestAppContext) {
     world.dispatch(
         cx,
         Input::PagesLoaded {
-            conversation: world.general,
+            space: None,
             result: Ok(PageList {
                 pages: vec![World::summary(&page)],
             }),
@@ -2214,7 +2229,7 @@ fn the_format_bar_does_what_the_keys_do(cx: &mut TestAppContext) {
     world.dispatch(
         cx,
         Input::PagesLoaded {
-            conversation: world.general,
+            space: None,
             result: Ok(PageList {
                 pages: vec![World::summary(&page)],
             }),
@@ -2556,7 +2571,7 @@ fn a_pictures_of_the_page_are_fetched_and_drawn_when_they_arrive(cx: &mut TestAp
     world.dispatch(
         cx,
         Input::PagesLoaded {
-            conversation: world.general,
+            space: None,
             result: Ok(PageList {
                 pages: vec![World::summary(&page)],
             }),
@@ -2609,7 +2624,7 @@ fn a_picture_that_could_not_be_fetched_is_said_not_hidden(cx: &mut TestAppContex
     world.dispatch(
         cx,
         Input::PagesLoaded {
-            conversation: world.general,
+            space: None,
             result: Ok(PageList {
                 pages: vec![World::summary(&page)],
             }),
@@ -2645,7 +2660,8 @@ fn page_file(world: &World, name: &str, media_type: &str) -> lazy_protocol::Page
         attachment: stored(lazy_domain::AttachmentId::generate(), name, media_type),
         page_id: lazy_domain::PageId::generate(),
         page_title: "Plans".into(),
-        conversation_id: world.general,
+        space_id: world.general_space,
+        space_name: "General".into(),
         uploader_id: world.me.id,
         created_at: at(1_000),
     }
@@ -2789,8 +2805,10 @@ fn the_activity_lists_what_happened_with_older_ones_on_request(cx: &mut TestAppC
 
     let entry = |id: i64, action| lazy_protocol::PageAuditEntry {
         id,
-        page_id: lazy_domain::PageId::generate(),
-        page_title: format!("Plan {id}"),
+        space_id: world.general_space,
+        space_name: "General".into(),
+        page_id: Some(lazy_domain::PageId::generate()),
+        page_title: Some(format!("Plan {id}")),
         actor_id: world.me.id,
         action,
         at: at(1_000),

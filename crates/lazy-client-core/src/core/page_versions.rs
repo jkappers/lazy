@@ -213,7 +213,6 @@ impl ClientCore {
         match result {
             Ok(restored) => {
                 self.put_summary(&restored);
-                let conversation = restored.conversation_id;
                 if self.pages.open.as_ref().is_some_and(|open| open.id == page) {
                     self.show_page(restored, out);
                 }
@@ -225,7 +224,7 @@ impl ClientCore {
                     view.load = VersionsLoad::Loading;
                 }
                 out.effects.push(Effect::LoadVersions { page });
-                out.changes.push(Change::PagesChanged { conversation });
+                out.changes.push(Change::PagesChanged);
                 out.changes.push(Change::VersionsChanged);
             }
             Err(RequestError::Unknown(_)) if in_flight.resends < MAX_RESENDS => {

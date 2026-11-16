@@ -4,7 +4,7 @@ mod common;
 
 use common::{Driver, World};
 use lazy_client_core::{Effect, Input, MoveState, NotesLoad, RequestError};
-use lazy_domain::{ConversationId, PageId, Timestamp, UserId};
+use lazy_domain::{PageId, SpaceId, Timestamp, UserId};
 use lazy_protocol::{ApiError, ErrorCode, Page, PageList, PageSearchResponse, PageSummary};
 
 fn at(seconds: i64) -> Timestamp {
@@ -20,31 +20,39 @@ fn rejected(code: ErrorCode) -> RequestError {
     })
 }
 
-fn page(conversation: ConversationId, creator: UserId, revision: u32, title: &str) -> Page {
+fn page(conversation: SpaceId, creator: UserId, revision: u32, title: &str) -> Page {
     Page {
         id: PageId::generate(),
-        conversation_id: conversation,
+        space_id: conversation,
+        space_name: "General".into(),
         creator_id: creator,
         title: title.into(),
         body: "body".into(),
         revision,
         created_at: at(1_000),
         updated_at: at(1_000 + i64::from(revision)),
+        updated_by: creator,
         trashed_at: None,
+        can_edit: true,
+        can_purge: true,
     }
 }
 
 fn summary(page: &Page) -> PageSummary {
     PageSummary {
         id: page.id,
-        conversation_id: page.conversation_id,
+        space_id: page.space_id,
+        space_name: page.space_name.clone(),
         creator_id: page.creator_id,
         title: page.title.clone(),
         excerpt: page.body.clone(),
         revision: page.revision,
         created_at: page.created_at,
         updated_at: page.updated_at,
+        updated_by: page.updated_by,
         trashed_at: page.trashed_at,
+        can_edit: true,
+        can_purge: true,
     }
 }
 
@@ -57,9 +65,9 @@ fn trashed(mut page: Page) -> Page {
 fn with_open_page() -> (Driver, World, Page) {
     let world = World::new();
     let mut driver = Driver::ready(&world);
-    let page = page(world.channel.id, world.me.id, 3, "Plan");
+    let page = page(world.space, world.me.id, 3, "Plan");
     driver.send(Input::PagesLoaded {
-        conversation: world.channel.id,
+        space: Some(world.space),
         result: Ok(PageList {
             pages: vec![summary(&page)],
         }),
@@ -86,21 +94,29 @@ fn moves(effects: &[Effect]) -> Vec<(PageId, lazy_protocol::MovePageRequest)> {
 fn the_trash_is_asked_for_and_pages_leave_it_by_restore_or_removal() {
     let world = World::new();
     let mut driver = Driver::ready(&world);
-    let conversation = world.channel.id;
-    let out = driver.send(Input::LoadTrash { conversation });
-    assert_eq!(out.effects, [Effect::LoadTrash { conversation }]);
+    let conversation = world.space;
+    let out = driver.send(Input::LoadTrash {
+        space: Some(conversation),
+    });
+    assert_eq!(
+        out.effects,
+        [Effect::LoadTrash {
+            workspace: world.workspace.id,
+            space: Some(conversation)
+        }]
+    );
 
     let (a, b) = (
         trashed(page(conversation, world.me.id, 1, "A")),
         trashed(page(conversation, world.me.id, 1, "B")),
     );
     driver.send(Input::TrashLoaded {
-        conversation,
+        space: Some(conversation),
         result: Ok(PageList {
             pages: vec![summary(&a), summary(&b)],
         }),
     });
-    let view = driver.core.page_list(conversation).unwrap();
+    let view = driver.core.page_list(Some(conversation)).unwrap();
     assert!(view.trash_loaded);
     assert_eq!(view.trash.len(), 2);
     assert!(view.pages.is_empty(), "the trash is not the list");
@@ -116,7 +132,7 @@ fn the_trash_is_asked_for_and_pages_leave_it_by_restore_or_removal() {
         page: a.id,
         result: Ok(back.clone()),
     });
-    let view = driver.core.page_list(conversation).unwrap();
+    let view = driver.core.page_list(Some(conversation)).unwrap();
     assert_eq!(view.trash.iter().map(|p| p.id).collect::<Vec<_>>(), [b.id]);
     assert_eq!(
         view.pages.iter().map(|p| p.id).collect::<Vec<_>>(),
@@ -133,7 +149,7 @@ fn the_trash_is_asked_for_and_pages_leave_it_by_restore_or_removal() {
     assert!(
         driver
             .core
-            .page_list(conversation)
+            .page_list(Some(conversation))
             .unwrap()
             .trash
             .is_empty()
@@ -144,10 +160,10 @@ fn the_trash_is_asked_for_and_pages_leave_it_by_restore_or_removal() {
 fn a_failed_change_in_the_trash_is_said_on_the_list() {
     let world = World::new();
     let mut driver = Driver::ready(&world);
-    let conversation = world.channel.id;
+    let conversation = world.space;
     let a = trashed(page(conversation, world.me.id, 1, "A"));
     driver.send(Input::TrashLoaded {
-        conversation,
+        space: Some(conversation),
         result: Ok(PageList {
             pages: vec![summary(&a)],
         }),
@@ -156,32 +172,40 @@ fn a_failed_change_in_the_trash_is_said_on_the_list() {
         page: a.id,
         result: Err(rejected(ErrorCode::Forbidden)),
     });
-    let view = driver.core.page_list(conversation).unwrap();
+    let view = driver.core.page_list(Some(conversation)).unwrap();
     assert!(view.error.is_some());
     assert_eq!(view.trash.len(), 1, "it is still there");
     driver.send(Input::PageRestored {
         page: a.id,
         result: Err(RequestError::Unknown("timed out".into())),
     });
-    assert_eq!(driver.core.page_list(conversation).unwrap().trash.len(), 1);
+    assert_eq!(
+        driver
+            .core
+            .page_list(Some(conversation))
+            .unwrap()
+            .trash
+            .len(),
+        1
+    );
 }
 
 #[test]
 fn moving_sends_the_page_at_its_revision_and_it_changes_channel_when_answered() {
     let (mut driver, world, page) = with_open_page();
-    let to = world.second_channel.id;
+    let to = world.second_space;
     let out = driver.send(Input::MovePage { to });
     let [(id, request)] = &moves(&out.effects)[..] else {
         panic!("expected one move, got {:?}", out.effects);
     };
     assert_eq!(*id, page.id);
-    assert_eq!((request.base_revision, request.conversation_id), (3, to));
+    assert_eq!((request.base_revision, request.space_id), (3, to));
     assert_eq!(*driver.core.page_move(), MoveState::Moving);
     // One at a time.
     assert!(moves(&driver.send(Input::MovePage { to }).effects).is_empty());
 
     let moved = Page {
-        conversation_id: to,
+        space_id: to,
         revision: 4,
         ..page.clone()
     };
@@ -194,18 +218,18 @@ fn moving_sends_the_page_at_its_revision_and_it_changes_channel_when_answered() 
     assert!(
         driver
             .core
-            .page_list(world.channel.id)
+            .page_list(Some(world.space))
             .unwrap()
             .pages
             .is_empty()
     );
-    let there = driver.core.page_list(to).unwrap();
+    let there = driver.core.page_list(Some(to)).unwrap();
     assert_eq!(
         there.pages.iter().map(|p| p.id).collect::<Vec<_>>(),
         [page.id]
     );
     let open = driver.core.open_page().unwrap();
-    assert_eq!(open.page.as_ref().unwrap().conversation_id, to);
+    assert_eq!(open.page.as_ref().unwrap().space_id, to);
     assert_eq!(open.page.as_ref().unwrap().revision, 4);
 }
 
@@ -213,16 +237,7 @@ fn moving_sends_the_page_at_its_revision_and_it_changes_channel_when_answered() 
 fn a_move_is_refused_for_the_same_channel_and_for_unsaved_edits() {
     let (mut driver, world, _) = with_open_page();
     // The channel it is in.
-    assert!(
-        moves(
-            &driver
-                .send(Input::MovePage {
-                    to: world.channel.id
-                })
-                .effects
-        )
-        .is_empty()
-    );
+    assert!(moves(&driver.send(Input::MovePage { to: world.space }).effects).is_empty());
     assert_eq!(*driver.core.page_move(), MoveState::Idle);
     // Unsaved edits: they would be lost, so it says so and sends nothing.
     driver.send(Input::EditPage {
@@ -230,7 +245,7 @@ fn a_move_is_refused_for_the_same_channel_and_for_unsaved_edits() {
         body: Some("changed".into()),
     });
     let out = driver.send(Input::MovePage {
-        to: world.second_channel.id,
+        to: world.second_space,
     });
     assert!(moves(&out.effects).is_empty());
     assert!(matches!(*driver.core.page_move(), MoveState::Failed(_)));
@@ -240,7 +255,7 @@ fn a_move_is_refused_for_the_same_channel_and_for_unsaved_edits() {
 #[test]
 fn a_move_of_unknown_outcome_is_sent_again_with_the_same_operation() {
     let (mut driver, world, page) = with_open_page();
-    let to = world.second_channel.id;
+    let to = world.second_space;
     let first = moves(&driver.send(Input::MovePage { to }).effects)[0].clone();
     for _ in 0..3 {
         let out = driver.send(Input::PageMoved {
@@ -265,7 +280,7 @@ fn a_move_of_unknown_outcome_is_sent_again_with_the_same_operation() {
 #[test]
 fn a_stale_move_says_so_and_a_late_answer_for_a_closed_page_is_ignored() {
     let (mut driver, world, page) = with_open_page();
-    let to = world.second_channel.id;
+    let to = world.second_space;
     let request = moves(&driver.send(Input::MovePage { to }).effects)[0]
         .1
         .clone();
@@ -289,11 +304,16 @@ fn a_stale_move_says_so_and_a_late_answer_for_a_closed_page_is_ignored() {
         page: page.id,
         operation: request.operation_id,
         result: Ok(Page {
-            conversation_id: to,
+            space_id: to,
             ..page.clone()
         }),
     });
-    assert!(driver.core.page_list(to).is_none_or(|v| v.pages.is_empty()));
+    assert!(
+        driver
+            .core
+            .page_list(Some(to))
+            .is_none_or(|v| v.pages.is_empty())
+    );
 }
 
 #[test]
@@ -318,7 +338,7 @@ fn a_search_is_asked_for_each_new_text_and_a_late_answer_is_dropped() {
             .is_empty()
     );
 
-    let hit = page(world.channel.id, world.me.id, 1, "Launch plan");
+    let hit = page(world.space, world.me.id, 1, "Launch plan");
     driver.send(Input::PagesSearched {
         workspace,
         text: "lau".into(),
@@ -370,13 +390,13 @@ fn a_search_is_asked_for_each_new_text_and_a_late_answer_is_dropped() {
 fn signing_out_forgets_the_search_and_the_trash() {
     let world = World::new();
     let mut driver = Driver::ready(&world);
-    let conversation = world.channel.id;
+    let conversation = world.space;
     driver.send(Input::SearchPages("x".into()));
     driver.send(Input::TrashLoaded {
-        conversation,
+        space: Some(conversation),
         result: Ok(PageList { pages: vec![] }),
     });
     driver.send(Input::SignOut);
     assert!(driver.core.page_search().is_none());
-    assert!(driver.core.page_list(conversation).is_none());
+    assert!(driver.core.page_list(Some(conversation)).is_none());
 }

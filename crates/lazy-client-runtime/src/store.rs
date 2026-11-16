@@ -1614,7 +1614,6 @@ mod tests {
         }
         let page = PageDraft {
             page: lazy_domain::PageId::generate(),
-            conversation,
             base_revision: 4,
             title: "Plan".into(),
             body: "unsaved words".into(),
@@ -1638,10 +1637,8 @@ mod tests {
     #[test]
     fn unsaved_page_edits_are_bounded_and_a_page_that_does_not_fit_is_left_out_whole() {
         let dir = tempfile::tempdir().unwrap();
-        let conversation = ConversationId::generate();
         let draft = |body: String| PageDraft {
             page: lazy_domain::PageId::generate(),
-            conversation,
             base_revision: 1,
             title: "T".into(),
             body,

@@ -234,7 +234,7 @@ impl PagesView {
                 if changes.iter().any(|change| {
                     matches!(
                         change,
-                        Change::OpenPageChanged | Change::PagesChanged { .. }
+                        Change::OpenPageChanged | Change::PagesChanged
                     )
                 }) {
                     this.sync_inputs(cx);
@@ -246,7 +246,6 @@ impl PagesView {
                 {
                     this.autosave_if_wanted(cx);
                 }
-                this.follow_open_page_channel(cx);
                 if changes
                     .iter()
                     .any(|change| matches!(change, Change::PageUploadsChanged))
@@ -459,7 +458,10 @@ impl PagesView {
         cx: &mut Context<Self>,
     ) {
         self.conversation = Some(conversation);
-        self.dispatch(Input::LoadPages { conversation }, cx);
+        // Pages live in spaces (D56); this view lists every space's (the web client is where
+        // spaces are worked with).
+        self.dispatch(Input::LoadPages { space: None }, cx);
+        self.dispatch(Input::LoadSpaces, cx);
         window.focus(&self.new_focus, cx);
         cx.notify();
     }
@@ -583,11 +585,11 @@ impl PagesView {
     // ----- Acting -----
 
     fn new_page(&mut self, cx: &mut Context<Self>) {
-        if let Some(conversation) = self.conversation {
+        if self.conversation.is_some() {
             self.focus_title_next = true;
             self.dispatch(
                 Input::CreatePage {
-                    conversation,
+                    space: None,
                     title: String::new(),
                 },
                 cx,
@@ -753,8 +755,7 @@ impl PagesView {
             .map(|menu| menu.trigger.query.trim().to_owned())
             .unwrap_or_default();
         let summaries: Vec<&PageSummary> = if query.is_empty() {
-            self.conversation
-                .and_then(|id| core.page_list(id))
+            core.page_list(None)
                 .map(|view| view.pages.iter().collect())
                 .unwrap_or_default()
         } else {
@@ -957,19 +958,6 @@ impl PagesView {
 
     /// A page that arrived in another channel than the one showing (opened by a link) takes the
     /// view there.
-    fn follow_open_page_channel(&mut self, cx: &mut Context<Self>) {
-        let found = self.model.read(cx).core().open_page().and_then(|open| {
-            open.page
-                .as_ref()
-                .map(|page| (page.conversation_id, page.id))
-        });
-        if let Some((conversation, page)) = found
-            && Some(conversation) != self.conversation
-        {
-            cx.emit(PagesEvent::OpenElsewhere { conversation, page });
-        }
-    }
-
     /// Wraps the selected words in a mark, as the formatting keys do.
     fn format_selection(
         &mut self,
@@ -1535,23 +1523,17 @@ impl PagesView {
         }
         self.showing_trash = !self.showing_trash;
         self.confirming_purge = None;
-        if self.showing_trash
-            && let Some(conversation) = self.conversation
-        {
-            self.dispatch(Input::LoadTrash { conversation }, cx);
+        if self.showing_trash {
+            self.dispatch(Input::LoadTrash { space: None }, cx);
         }
         cx.notify();
     }
 
-    /// Opens a search result: here if it is in this channel, else in its own.
-    fn open_result(&mut self, conversation: ConversationId, page: PageId, cx: &mut Context<Self>) {
+    /// Opens a search result or a file's page.
+    fn open_result(&mut self, page: PageId, cx: &mut Context<Self>) {
         self.search_input.update(cx, |input, cx| input.clear(cx));
         self.dispatch(Input::ClearPageSearch, cx);
-        if Some(conversation) == self.conversation {
-            self.open(page, cx);
-        } else {
-            cx.emit(PagesEvent::OpenElsewhere { conversation, page });
-        }
+        self.open(page, cx);
     }
 
     fn row_handle(&mut self, n: usize, cx: &mut Context<Self>) -> FocusHandle {
@@ -1566,7 +1548,7 @@ impl PagesView {
         cx.notify();
     }
 
-    fn move_to(&mut self, to: ConversationId, cx: &mut Context<Self>) {
+    fn move_to(&mut self, to: lazy_domain::SpaceId, cx: &mut Context<Self>) {
         self.move_menu_open = false;
         self.dispatch(Input::MovePage { to }, cx);
     }
@@ -1648,9 +1630,7 @@ impl PagesView {
     }
 
     fn retry(&mut self, cx: &mut Context<Self>) {
-        if let Some(conversation) = self.conversation {
-            self.dispatch(Input::LoadPages { conversation }, cx);
-        }
+        self.dispatch(Input::LoadPages { space: None }, cx);
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1763,8 +1743,10 @@ impl PagesView {
         let this = cx.entity().downgrade();
         let writable = self.can_write(cx);
         let (pages, loaded, error): (Vec<PageSummary>, bool, Option<String>) = self
-            .conversation
-            .and_then(|id| self.model.read(cx).core().page_list(id))
+            .model
+            .read(cx)
+            .core()
+            .page_list(None)
             .map(|view| (view.pages.clone(), view.loaded, view.error.clone()))
             .unwrap_or_default();
 
@@ -2223,15 +2205,9 @@ impl PagesView {
             }
             _ => {
                 for (index, hit) in view.results.iter().enumerate() {
-                    let (conversation, id) = (hit.conversation_id, hit.id);
+                    let id = hit.id;
                     let to = this.clone();
-                    let place = {
-                        let core = self.model.read(cx).core();
-                        core.conversation(conversation).map_or_else(
-                            || "another channel".to_owned(),
-                            |c| crate::saved_view::place_label(core, c),
-                        )
-                    };
+                    let place = hit.space_name.clone();
                     let updated = ago_label(&to_zoned(hit.updated_at, &self.zone), &now);
                     list = list.child(
                         div()
@@ -2249,8 +2225,7 @@ impl PagesView {
                             .cursor_pointer()
                             .hover(move |s| s.bg(colors.surface_hover))
                             .on_click(move |_, _, cx| {
-                                to.update(cx, |view, cx| view.open_result(conversation, id, cx))
-                                    .ok();
+                                to.update(cx, |view, cx| view.open_result(id, cx)).ok();
                             })
                             .child(
                                 div()
@@ -2391,7 +2366,7 @@ impl PagesView {
                 let (go_to, save_to, delete_to) = (this.clone(), this.clone(), this.clone());
                 let attachment = file.attachment.clone();
                 let id = attachment.id;
-                let (conversation, page) = (file.conversation_id, file.page_id);
+                let page = file.page_id;
                 let confirming = self.confirming_file == Some(id);
                 let (a, b, c) = (
                     self.row_handle(slot, cx),
@@ -2452,9 +2427,7 @@ impl PagesView {
                             true,
                             &a,
                             move |_, cx| {
-                                go_to
-                                    .update(cx, |view, cx| view.open_result(conversation, page, cx))
-                                    .ok();
+                                go_to.update(cx, |view, cx| view.open_result(page, cx)).ok();
                             },
                         ))
                         .child(form::button(
@@ -2603,7 +2576,16 @@ impl PagesView {
                 A::VersionRestored => "restored an earlier version of",
                 A::FileAdded => "added a file to",
                 A::FileRemoved => "removed a file from",
+                A::SpaceCreated => "made the space",
+                A::SpaceUpdated => "changed the space",
+                A::SpaceMemberSet => "changed the members of",
+                A::SpaceDeleted => "deleted the space",
+                A::Unknown => "changed",
             };
+            let entry_title = entry
+                .page_title
+                .clone()
+                .unwrap_or_else(|| entry.space_name.clone());
             let who = self
                 .model
                 .read(cx)
@@ -2616,7 +2598,7 @@ impl PagesView {
                     .id(("pages-audit", index))
                     .debug_selector(move || format!("pages-audit-{index}"))
                     .role(Role::ListItem)
-                    .aria_label(format!("{who} {verb} {}, {when}", entry.page_title))
+                    .aria_label(format!("{who} {verb} {}, {when}", entry_title))
                     .px_3()
                     .py_2()
                     .flex()
@@ -2628,7 +2610,7 @@ impl PagesView {
                             .min_w_0()
                             .truncate()
                             .text_color(colors.text)
-                            .child(format!("{who} {verb} “{}”", entry.page_title)),
+                            .child(format!("{who} {verb} “{entry_title}”")),
                     )
                     .child(
                         div()
@@ -2667,8 +2649,10 @@ impl PagesView {
         let colors = theme.colors;
         let this = cx.entity().downgrade();
         let (pages, loaded, error): (Vec<PageSummary>, bool, Option<String>) = self
-            .conversation
-            .and_then(|id| self.model.read(cx).core().page_list(id))
+            .model
+            .read(cx)
+            .core()
+            .page_list(None)
             .map(|view| (view.trash.clone(), view.trash_loaded, view.error.clone()))
             .unwrap_or_default();
         if !loaded {
@@ -3241,19 +3225,17 @@ impl PagesView {
             content
         };
         let content = if self.move_menu_open && writable {
-            let current = open.page.as_ref().map(|page| page.conversation_id);
-            let channels: Vec<(ConversationId, String)> = {
-                let core = self.model.read(cx).core();
-                core.conversations()
-                    .iter()
-                    .filter(|c| {
-                        c.kind == lazy_domain::ConversationKind::Channel
-                            && !c.archived
-                            && Some(c.id) != current
-                    })
-                    .map(|c| (c.id, crate::saved_view::place_label(core, c)))
-                    .collect()
-            };
+            let current = open.page.as_ref().map(|page| page.space_id);
+            let channels: Vec<(lazy_domain::SpaceId, String)> = self
+                .model
+                .read(cx)
+                .core()
+                .spaces()
+                .spaces
+                .iter()
+                .filter(|space| space.can_edit && Some(space.id) != current)
+                .map(|space| (space.id, space.name.clone()))
+                .collect();
             let this = cx.entity().downgrade();
             let mut bar = div()
                 .debug_selector(|| "pages-move-menu".into())
@@ -3272,7 +3254,7 @@ impl PagesView {
                     div()
                         .debug_selector(|| "pages-move-none".into())
                         .text_color(colors.text_muted)
-                        .child("There is no other channel to move it to."),
+                        .child("There is no other space to move it to."),
                 );
             }
             for (index, (id, name)) in channels.into_iter().enumerate() {

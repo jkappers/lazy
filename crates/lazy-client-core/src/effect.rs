@@ -338,14 +338,46 @@ pub enum Effect {
         message: lazy_domain::MessageId,
         request: lazy_protocol::PressButtonRequest,
     },
-    /// List a channel's pages. Answered with `Input::PagesLoaded`.
+    /// List a workspace's spaces. Answered with `Input::SpacesLoaded`.
+    LoadSpaces {
+        workspace: lazy_domain::WorkspaceId,
+    },
+    /// Fetch a space with its members. Answered with `Input::SpaceLoaded`.
+    LoadSpace {
+        space: lazy_domain::SpaceId,
+    },
+    /// Create a shared space. Answered with `Input::SpaceCreated`. The id is the client's, so the
+    /// core repeats the same request after an unknown outcome.
+    CreateSpace {
+        workspace: lazy_domain::WorkspaceId,
+        request: lazy_protocol::CreateSpaceRequest,
+    },
+    /// `PATCH` a space. Answered with `Input::SpaceLoaded`.
+    UpdateSpace {
+        space: lazy_domain::SpaceId,
+        request: lazy_protocol::UpdateSpaceRequest,
+    },
+    /// `PUT` (a role) or `DELETE` (`None`) a member. Answered with `Input::SpaceLoaded`; a
+    /// `not_found` answer means the change left the person outside the space.
+    SetSpaceMember {
+        space: lazy_domain::SpaceId,
+        user: lazy_domain::UserId,
+        role: Option<lazy_domain::SpaceRole>,
+    },
+    /// Delete a space. Answered with `Input::SpaceLoaded` and `Ok(None)`.
+    DeleteSpace {
+        space: lazy_domain::SpaceId,
+    },
+    /// List the pages of one space, or (`None`) of every space the person can see. Answered with
+    /// `Input::PagesLoaded`.
     LoadPages {
-        conversation: ConversationId,
+        workspace: lazy_domain::WorkspaceId,
+        space: Option<lazy_domain::SpaceId>,
     },
     /// Create a page. Answered with `Input::PageCreated`. The id is the client's, so the core
     /// repeats the same request after an unknown outcome.
     CreatePage {
-        conversation: ConversationId,
+        workspace: lazy_domain::WorkspaceId,
         request: lazy_protocol::CreatePageRequest,
     },
     /// Fetch a page. Answered with `Input::PageLoaded`.
@@ -386,9 +418,11 @@ pub enum Effect {
     DeletePageFile {
         attachment: lazy_domain::AttachmentId,
     },
-    /// List a channel's trash. Answered with `Input::TrashLoaded`.
+    /// List the trash of one space, or (`None`) of every space the person can see. Answered with
+    /// `Input::TrashLoaded`.
     LoadTrash {
-        conversation: lazy_domain::ConversationId,
+        workspace: lazy_domain::WorkspaceId,
+        space: Option<lazy_domain::SpaceId>,
     },
     /// Bring a page back from the trash. Answered with `Input::PageRestored`.
     RestorePage {

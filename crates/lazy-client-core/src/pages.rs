@@ -1,4 +1,5 @@
-//! What the client shows of pages (D55): a channel's list and the one page that is open.
+//! What the client shows of pages (D55) and spaces (D56): the spaces, lists of pages, and the one
+//! page that is open.
 
 use lazy_domain::{
     AttachmentId, OperationId, PageId, PageNoteId, PageNoteReplyId, PageVersionId, WorkspaceId,
@@ -8,12 +9,62 @@ use lazy_protocol::{
     PageFileKind, PageNote, PageSummary, PageVersion, PageVersionSummary, UpdatePageNoteRequest,
 };
 
-/// A channel's pages, as last asked for.
+/// Which list of pages: one space's, or (`None`) every space the person can see.
+pub type PageListKey = Option<lazy_domain::SpaceId>;
+
+/// Whether something asked for has arrived.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum SpaceLoad {
+    #[default]
+    Loading,
+    Ready,
+    Failed(String),
+}
+
+/// The spaces of the active workspace the person can see: their personal space first, then shared
+/// spaces by name.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SpacesView {
+    pub workspace: Option<WorkspaceId>,
+    pub load: SpaceLoad,
+    pub spaces: Vec<lazy_protocol::Space>,
+    /// A space being made, by its id, while its create is on its way.
+    pub creating: Option<lazy_domain::SpaceId>,
+    /// Why the last create failed, in words for a person.
+    pub error: Option<String>,
+}
+
+impl SpacesView {
+    pub fn get(&self, id: lazy_domain::SpaceId) -> Option<&lazy_protocol::Space> {
+        self.spaces.iter().find(|space| space.id == id)
+    }
+
+    /// The person's own space, once it has arrived.
+    pub fn personal(&self) -> Option<&lazy_protocol::Space> {
+        self.spaces.iter().find(|space| space.owner_id.is_some())
+    }
+}
+
+/// A space that is showing with its members (its settings).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenSpace {
+    pub id: lazy_domain::SpaceId,
+    pub load: SpaceLoad,
+    pub detail: Option<lazy_protocol::SpaceResponse>,
+    /// A change is on its way.
+    pub busy: bool,
+    /// Why the last change was refused or failed.
+    pub error: Option<String>,
+    /// The space was deleted, or the person can no longer see it.
+    pub gone: bool,
+}
+
+/// Pages, as last asked for.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PageListView {
     /// Most recently changed first. Empty until `loaded`.
     pub pages: Vec<PageSummary>,
-    /// The channel's trash, most recently trashed first. Empty until `trash_loaded`.
+    /// The trash, most recently trashed first. Empty until `trash_loaded`.
     pub trash: Vec<PageSummary>,
     pub trash_loaded: bool,
     /// Whether the server has answered at least once.
@@ -230,7 +281,7 @@ pub struct NoteInboxView {
     pub error: Option<String>,
 }
 
-/// Where moving the open page to another channel has got to.
+/// Where moving the open page to another space has got to.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum MoveState {
     #[default]
@@ -244,7 +295,7 @@ pub enum MoveState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct MoveInFlight {
     pub operation: OperationId,
-    pub to: lazy_domain::ConversationId,
+    pub to: lazy_domain::SpaceId,
     pub base_revision: u32,
     pub resends: u32,
 }

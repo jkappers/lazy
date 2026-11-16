@@ -950,3 +950,22 @@ Built and checked on the Coolify host with a user-local Rust 1.99.0 toolchain an
 - *Measured:* `cargo test -p lazy-ui --test pages` (57) and `lazy-desktop` (36) pass after the rename (sidebar "Wiki" and "Inbox", Inbox header, toast "Inbox") and the editor rewrite: one centered column with a large title, a 44 px bar (back, channel, status, Notes, History, Preview, "…" with Move and Move to trash), no Save button (autosave and Cmd+S stay), a Preview toggle (Cmd+Shift+P) instead of the split pane, a body that grows with its text, a format bar that offers Language only inside a code block, list tabs (Pages, Files, Activity, Trash). A new page opens with the caret in its title; leaving it empty sends it to the trash.
 - *Observed:* scenes `8a-01` to `8a-08` rendered offscreen and read (list, editing, conflict). The narrow, dark and code-language scenes were rendered, not read.
 - *Unverified:* IME, selection and scaling in the title and body; screen reader order of the new bar and tabs; the discard-empty-page path and title focus (no test yet); a toast on discard (none shown).
+
+## Spaces (D56, 2026-11-16)
+
+- *Measured:*
+  - On the `pages` Postgres instance (:54340), after merging `main` and `web-onboarding-paths`:
+    - `lazy-server` `--test pages` (46) and `--test spaces` (7), covering every cell of the visibility and role table, personal spaces, the last manager, deleting, audit, and departed members;
+    - `--test mcp` (4), now with `list_spaces`;
+    - `lazy-domain` (227);
+    - `lazy-client-core` page tests and `--test spaces` (3);
+    - `lazy-e2e --test pages` (11), including a private space with an editor, a viewer, and an outsider;
+    - `lazy-ui --test pages` (56).
+  - All pass.
+  - The whole workspace (`cargo test --workspace --no-fail-fast`, without nextest): 3,059 passed, 159 failed in 28 binaries.
+  - The failures are the same, binary by binary and count by count, on a clean checkout of the commit before this work (`f46bff4`). `lazy-ui --test commands` fails the same 22 on a clean `web-onboarding-paths`. They are not from spaces. Most of them look for the sidebar's Menu button, which macOS does not draw (it has the native menu bar).
+  - The others:
+    - `lazy-server --test log_audit` (`main.rs` `println!`, `admin.rs` `%error`, both from `web-onboarding-paths`);
+    - `lazy-client-core` `admin` and `behavior` (one each);
+    - `lazy-e2e` `emoji` (1) and `gui` (2).
+- *Unverified:* whether these failures also happen on Linux, where CI runs.

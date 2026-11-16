@@ -41,7 +41,7 @@ use futures_util::StreamExt;
 use lazy_domain::attachment::{
     MAX_ATTACHMENTS_PER_MESSAGE, is_previewable, resolve_media_type, sanitize_file_name,
 };
-use lazy_domain::{AttachmentId, ConversationId, PageId, UserId};
+use lazy_domain::{AttachmentId, ConversationId, PageId, SpaceId, UserId, WorkspaceId};
 use lazy_protocol::{Attachment, ErrorCode};
 use sqlx::{PgConnection, PgPool};
 use time::OffsetDateTime;
@@ -115,7 +115,8 @@ pub(crate) fn body_stream(
 #[derive(sqlx::FromRow)]
 struct AttachmentRow {
     id: Uuid,
-    conversation_id: Uuid,
+    /// `None` for a page's file (D56): a page lives in a space, not a conversation.
+    conversation_id: Option<Uuid>,
     uploader_id: Uuid,
     name: String,
     media_type: String,
@@ -250,12 +251,12 @@ fn too_much_pending() -> AppError {
 fn repeat_of(
     existing: &AttachmentRow,
     actor: UserId,
-    conversation: ConversationId,
+    conversation: Option<ConversationId>,
     page: Option<PageId>,
     sha256: Option<&[u8; 32]>,
 ) -> Result<Attachment, AppError> {
     let same = existing.uploader_id == actor.as_uuid()
-        && existing.conversation_id == conversation.as_uuid()
+        && existing.conversation_id == conversation.map(|conversation| conversation.as_uuid())
         && existing.page_id == page.map(|page| page.as_uuid())
         && existing.deleted_at.is_none()
         && sha256.is_none_or(|hash| existing.sha256 == hash[..]);
@@ -287,17 +288,36 @@ pub async fn upload(
     headers: &HeaderMap,
     body: Body,
 ) -> Result<Attachment, AppError> {
-    upload_for(state, actor, conversation, None, id, headers, body).await
+    upload_for(
+        state,
+        actor,
+        Home::Conversation(conversation),
+        id,
+        headers,
+        body,
+    )
+    .await
 }
 
-/// [`upload`] for a file that is on a page (D55, task 8.6) when `page` is given. The caller has
-/// already checked that the person may add files to the page. A page's file is not waiting to be
-/// sent, so the limits on what one person has pending do not count it.
+/// Where an uploaded file goes.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Home {
+    /// A message's file, pending until sent.
+    Conversation(ConversationId),
+    /// A page's file (D55, task 8.6). The caller has already checked that the person may add files
+    /// to the page.
+    Page {
+        page: PageId,
+        workspace: WorkspaceId,
+    },
+}
+
+/// [`upload`] for a file that goes to `home`. A page's file is not waiting to be sent, so the
+/// limits on what one person has pending do not count it.
 pub(crate) async fn upload_for(
     state: &AppState,
     actor: UserId,
-    conversation: ConversationId,
-    page: Option<PageId>,
+    home: Home,
     id: AttachmentId,
     headers: &HeaderMap,
     body: Body,
@@ -307,14 +327,19 @@ pub(crate) async fn upload_for(
     let pool = &state.pool;
 
     let mut conn = pool.acquire().await?;
-    let loaded = conversations::load(&mut conn, actor, conversation)
-        .await?
-        .filter(conversations::Loaded::can_read)
-        .ok_or_else(|| AppError::not_found("conversation not found"))?;
-    if !loaded.access().can_post() {
-        return Err(AppError::forbidden("you cannot post in this conversation"));
-    }
-    let workspace = loaded.workspace_id;
+    let (conversation, page, workspace) = match home {
+        Home::Conversation(conversation) => {
+            let loaded = conversations::load(&mut conn, actor, conversation)
+                .await?
+                .filter(conversations::Loaded::can_read)
+                .ok_or_else(|| AppError::not_found("conversation not found"))?;
+            if !loaded.access().can_post() {
+                return Err(AppError::forbidden("you cannot post in this conversation"));
+            }
+            (Some(conversation), None, loaded.workspace_id)
+        }
+        Home::Page { page, workspace } => (None, Some(page), workspace),
+    };
     let declared = declared_length(headers, options.max_bytes)?;
     let name = name_from(headers)?;
     let declared_type = headers
@@ -375,7 +400,7 @@ pub(crate) async fn upload_for(
 /// What an upload knows before its body has been read.
 struct Upload {
     actor: UserId,
-    conversation: ConversationId,
+    conversation: Option<ConversationId>,
     page: Option<PageId>,
     workspace: lazy_domain::WorkspaceId,
     id: AttachmentId,
@@ -486,7 +511,7 @@ async fn finish_upload(
         )
         .bind(id.as_uuid())
         .bind(workspace.as_uuid())
-        .bind(conversation.as_uuid())
+        .bind(conversation.map(|conversation| conversation.as_uuid()))
         .bind(actor.as_uuid())
         .bind(name)
         .bind(&media_type)
@@ -573,7 +598,7 @@ pub(crate) async fn claim_for_send(
             .remove(id)
             .filter(|row| {
                 row.uploader_id == sender.as_uuid()
-                    && row.conversation_id == conversation.as_uuid()
+                    && row.conversation_id == Some(conversation.as_uuid())
                     && row.page_id.is_none()
                     && row.deleted_at.is_none()
             })
@@ -721,41 +746,40 @@ pub async fn download(
     if row.deleted_at.is_some() {
         return Err(not_found());
     }
+    let conversation = || {
+        row.conversation_id
+            .map(ConversationId::from_uuid)
+            .ok_or_else(|| AppError::internal("a message's file has no conversation"))
+    };
     match (row.page_id, row.message_id) {
-        (Some(_), _) => {
-            // On a page: anyone who can read the page's channel (kept in step when it moves).
-            conversations::load(
-                &mut conn,
-                actor,
-                ConversationId::from_uuid(row.conversation_id),
-            )
-            .await?
-            .filter(conversations::Loaded::can_read)
-            .ok_or_else(not_found)?;
+        (Some(page), _) => {
+            // On a page: anyone who can read the page's space (it follows the page when it moves).
+            let space: Option<Uuid> =
+                sqlx::query_scalar("SELECT space_id FROM pages WHERE id = $1")
+                    .bind(page)
+                    .fetch_optional(&mut *conn)
+                    .await?;
+            let space = space.ok_or_else(not_found)?;
+            crate::spaces::load(&mut conn, actor, space, crate::spaces::Lock::None)
+                .await?
+                .filter(|loaded| loaded.facts.can_view())
+                .ok_or_else(not_found)?;
         }
         (None, None) => {
             if row.uploader_id != actor.as_uuid() {
                 return Err(not_found());
             }
             // Their own pending upload, but only while they are still in the workspace.
-            conversations::load(
-                &mut conn,
-                actor,
-                ConversationId::from_uuid(row.conversation_id),
-            )
-            .await?
-            .filter(|loaded| loaded.facts.workspace_role.is_some())
-            .ok_or_else(not_found)?;
+            conversations::load(&mut conn, actor, conversation()?)
+                .await?
+                .filter(|loaded| loaded.facts.workspace_role.is_some())
+                .ok_or_else(not_found)?;
         }
         (None, Some(_)) => {
-            conversations::load(
-                &mut conn,
-                actor,
-                ConversationId::from_uuid(row.conversation_id),
-            )
-            .await?
-            .filter(conversations::Loaded::can_read)
-            .ok_or_else(not_found)?;
+            conversations::load(&mut conn, actor, conversation()?)
+                .await?
+                .filter(conversations::Loaded::can_read)
+                .ok_or_else(not_found)?;
         }
     }
     drop(conn);
@@ -1108,7 +1132,7 @@ pub(crate) struct PageFileRow {
     pub attachment: Attachment,
     pub page_id: PageId,
     pub page_title: String,
-    pub conversation_id: ConversationId,
+    pub space_id: SpaceId,
     pub uploader_id: UserId,
     pub created_at: OffsetDateTime,
 }
@@ -1117,13 +1141,14 @@ fn page_file_of(
     row: AttachmentRow,
     page_id: Uuid,
     page_title: String,
+    space_id: Uuid,
     created_at: OffsetDateTime,
 ) -> Result<PageFileRow, AppError> {
     Ok(PageFileRow {
         attachment: row.to_attachment()?,
         page_id: PageId::from_uuid(page_id),
         page_title,
-        conversation_id: ConversationId::from_uuid(row.conversation_id),
+        space_id: SpaceId::from_uuid(space_id),
         uploader_id: UserId::from_uuid(row.uploader_id),
         created_at,
     })
@@ -1134,14 +1159,17 @@ struct PageFileJoined {
     #[sqlx(flatten)]
     row: AttachmentRow,
     page_title: String,
+    space_id: Uuid,
     created_at: OffsetDateTime,
 }
 
-/// The newest files on the pages of a workspace (outside the trash, not deleted) whose name has
-/// `like` in it (an already escaped `LIKE` pattern), of the kind asked for, at most `limit`.
+/// The newest files on the pages of a workspace (outside the trash, not deleted) in the spaces
+/// `spaces`, whose name has `like` in it (an already escaped `LIKE` pattern), of the kind asked
+/// for, at most `limit`.
 pub(crate) async fn page_files(
     conn: &mut PgConnection,
     workspace: lazy_domain::WorkspaceId,
+    spaces: &[Uuid],
     like: &str,
     kind: lazy_protocol::PageFileKind,
     limit: i64,
@@ -1149,9 +1177,10 @@ pub(crate) async fn page_files(
     let rows: Vec<PageFileJoined> = sqlx::query_as(
         "SELECT a.id, a.conversation_id, a.uploader_id, a.name, a.media_type, a.size, a.sha256, \
                 a.width, a.height, a.has_thumbnail, a.thumbnail_type, a.message_id, a.page_id, \
-                a.deleted_at, p.title AS page_title, a.created_at \
+                a.deleted_at, p.title AS page_title, p.space_id, a.created_at \
          FROM attachments a JOIN pages p ON p.id = a.page_id \
-         WHERE p.workspace_id = $1 AND p.trashed_at IS NULL AND a.deleted_at IS NULL \
+         WHERE p.workspace_id = $1 AND p.space_id = ANY($5) AND p.trashed_at IS NULL \
+           AND a.deleted_at IS NULL \
            AND a.name ILIKE $2 ESCAPE '\\' \
            AND CASE $3 WHEN 'image' THEN a.media_type LIKE 'image/%' \
                        WHEN 'document' THEN a.media_type NOT LIKE 'image/%' ELSE true END \
@@ -1165,6 +1194,7 @@ pub(crate) async fn page_files(
         lazy_protocol::PageFileKind::Document => "document",
     })
     .bind(limit)
+    .bind(spaces)
     .fetch_all(conn)
     .await?;
     rows.into_iter()
@@ -1173,7 +1203,13 @@ pub(crate) async fn page_files(
                 .row
                 .page_id
                 .ok_or_else(|| AppError::internal("a page file has no page"))?;
-            page_file_of(joined.row, page_id, joined.page_title, joined.created_at)
+            page_file_of(
+                joined.row,
+                page_id,
+                joined.page_title,
+                joined.space_id,
+                joined.created_at,
+            )
         })
         .collect()
 }
@@ -1187,7 +1223,7 @@ pub(crate) async fn page_file(
     let joined: Option<PageFileJoined> = sqlx::query_as(
         "SELECT a.id, a.conversation_id, a.uploader_id, a.name, a.media_type, a.size, a.sha256, \
                 a.width, a.height, a.has_thumbnail, a.thumbnail_type, a.message_id, a.page_id, \
-                a.deleted_at, p.title AS page_title, a.created_at \
+                a.deleted_at, p.title AS page_title, p.space_id, a.created_at \
          FROM attachments a JOIN pages p ON p.id = a.page_id \
          WHERE a.id = $1 AND a.deleted_at IS NULL",
     )
@@ -1200,7 +1236,13 @@ pub(crate) async fn page_file(
                 .row
                 .page_id
                 .ok_or_else(|| AppError::internal("a page file has no page"))?;
-            page_file_of(joined.row, page_id, joined.page_title, joined.created_at)
+            page_file_of(
+                joined.row,
+                page_id,
+                joined.page_title,
+                joined.space_id,
+                joined.created_at,
+            )
         })
         .transpose()
 }

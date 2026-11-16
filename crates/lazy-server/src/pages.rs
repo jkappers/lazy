@@ -1,30 +1,34 @@
-//! Pages (D55): markdown documents in a channel.
+//! Pages (D55): markdown documents in a space (D56).
 //!
-//! Who may do what follows the channel (`lazy_domain::PageFacts`). Pages are fetched, not pushed:
-//! a client asks for a channel's pages when it shows them, and learns of someone else's change
-//! when its own save is answered `stale_revision`. Because no event is appended, a page change
-//! takes no position in the workspace log (D3); two changes to one page exclude each other on the
-//! page's row.
+//! Who may do what follows the page's space (`lazy_domain::PageFacts` over `SpaceFacts`). Pages
+//! are fetched, not pushed: a client asks for the pages when it shows them, and learns of someone
+//! else's change when its own save is answered `stale_revision`. Because no event is appended, a
+//! page change takes no position in the workspace log (D3); two changes to one page exclude each
+//! other on the page's row, and a change holds its space's row shared so the space cannot be
+//! deleted, or the person's role changed, under it.
+
+use std::collections::HashMap;
 
 use lazy_domain::page::{self, PageFacts};
-use lazy_domain::{ConversationId, PageId, PageVersionId, Timestamp, UserId, WorkspaceId};
+use lazy_domain::page_markdown::plain_excerpt;
+use lazy_domain::{PageId, PageVersionId, SpaceId, Timestamp, UserId, WorkspaceId};
 use lazy_protocol::{
-    CreatePageRequest, ErrorCode, MovePageRequest, Page, PageBodyMode, PageList, PageSearchQuery,
-    PageSearchResponse, PageSummary, PageVersion, PageVersionList, PageVersionReason,
-    PageVersionSummary, RestorePageVersionRequest, UpdatePageRequest,
+    CreatePageRequest, ErrorCode, MAX_PAGES_LISTED, MovePageRequest, Page, PageBodyMode, PageList,
+    PageListQuery, PageSearchQuery, PageSearchResponse, PageSummary, PageVersion, PageVersionList,
+    PageVersionReason, PageVersionSummary, RestorePageVersionRequest, UpdatePageRequest,
 };
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use crate::conversations::{self, Loaded, Lock};
 use crate::error::AppError;
+use crate::spaces::{self, Loaded, Lock};
 
 #[derive(sqlx::FromRow)]
 pub(crate) struct PageRow {
     pub(crate) id: Uuid,
-    pub(crate) conversation_id: Uuid,
-    creator_id: Uuid,
+    pub(crate) space_id: Uuid,
+    pub(crate) creator_id: Uuid,
     pub(crate) title: String,
     body: String,
     revision: i32,
@@ -32,22 +36,25 @@ pub(crate) struct PageRow {
     create_hash: Vec<u8>,
     created_at: OffsetDateTime,
     updated_at: OffsetDateTime,
+    updated_by: Uuid,
     pub(crate) trashed_at: Option<OffsetDateTime>,
 }
 
 /// The columns of [`PageRow`], as a literal so queries can be built with `concat!`.
 macro_rules! columns {
     () => {
-        "id, conversation_id, creator_id, title, body, revision, last_operation_id, create_hash, \
-         created_at, updated_at, trashed_at"
+        "id, space_id, creator_id, title, body, revision, last_operation_id, create_hash, \
+         created_at, updated_at, updated_by, trashed_at"
     };
 }
 
 impl PageRow {
-    fn into_page(self) -> Result<Page, AppError> {
+    pub(crate) fn into_page(self, space: &Loaded, actor: UserId) -> Result<Page, AppError> {
+        let facts = self.facts(space, actor);
         Ok(Page {
             id: PageId::from_uuid(self.id),
-            conversation_id: ConversationId::from_uuid(self.conversation_id),
+            space_id: SpaceId::from_uuid(self.space_id),
+            space_name: space.name().to_owned(),
             creator_id: UserId::from_uuid(self.creator_id),
             title: self.title,
             body: self.body,
@@ -55,13 +62,21 @@ impl PageRow {
                 .map_err(|_| AppError::internal("stored page revision is negative"))?,
             created_at: Timestamp::from(self.created_at),
             updated_at: Timestamp::from(self.updated_at),
+            updated_by: UserId::from_uuid(self.updated_by),
             trashed_at: self.trashed_at.map(Timestamp::from),
+            can_edit: facts.space.can_edit(),
+            can_purge: PageFacts {
+                trashed: true,
+                ..facts
+            }
+            .can_purge(),
         })
     }
 
-    pub(crate) fn facts(&self, loaded: &Loaded) -> PageFacts {
+    pub(crate) fn facts(&self, space: &Loaded, actor: UserId) -> PageFacts {
         PageFacts {
-            access: loaded.access(),
+            space: space.facts,
+            is_creator: self.creator_id == actor.as_uuid(),
             trashed: self.trashed_at.is_some(),
         }
     }
@@ -76,60 +91,70 @@ fn invalid(error: page::PageError) -> AppError {
 }
 
 fn create_fingerprint(
-    conversation: ConversationId,
+    space: Option<SpaceId>,
     request: &CreatePageRequest,
     title: &str,
 ) -> [u8; 32] {
+    let space = space
+        .map(|space| *space.as_uuid().as_bytes())
+        .unwrap_or_default();
     crate::crypto::command_fingerprint(
         "create_page",
         &[
             request.page_id.as_uuid().as_bytes(),
-            conversation.as_uuid().as_bytes(),
+            &space,
             title.as_bytes(),
             request.body.as_bytes(),
         ],
     )
 }
 
-/// Creates a page in a conversation. See [`CreatePageRequest`].
+/// Creates a page in a space of the workspace, or in the person's personal space. See
+/// [`CreatePageRequest`].
 pub async fn create_page(
     pool: &PgPool,
     actor: UserId,
-    conversation: ConversationId,
+    workspace: WorkspaceId,
     request: CreatePageRequest,
 ) -> Result<Page, AppError> {
     let title = page::normalize_title(&request.title).map_err(invalid)?;
     page::check_body(&request.body).map_err(invalid)?;
-    let fingerprint = create_fingerprint(conversation, &request, &title);
+    let fingerprint = create_fingerprint(request.space_id, &request, &title);
 
-    let (mut tx, loaded) =
-        conversations::begin_visible(pool, actor, conversation, Lock::Shared).await?;
-    // A retried create finds its page, whoever can still see it.
+    let mut tx = pool.begin().await?;
+    // A retried create finds its page, if the person can still see it.
     if let Some(existing) = fetch_row(&mut tx, request.page_id, false).await? {
         if existing.creator_id != actor.as_uuid() || existing.create_hash != fingerprint[..] {
             return Err(AppError::conflict(
                 "this page id was already used for something different",
             ));
         }
-        return existing.into_page();
+        let space = spaces::load_visible(&mut tx, actor, existing.space_id, Lock::None)
+            .await
+            .map_err(|_| not_found())?;
+        tx.commit().await?;
+        return existing.into_page(&space, actor);
     }
-    let facts = PageFacts {
-        access: loaded.access(),
-        trashed: false,
+    let space = match request.space_id {
+        Some(space) => spaces::load_visible(&mut tx, actor, space.as_uuid(), Lock::Share).await?,
+        None => spaces::ensure_personal(&mut tx, actor, workspace).await?,
     };
-    if !facts.can_edit() {
-        return Err(AppError::forbidden("you cannot create pages here"));
+    if space.workspace() != workspace {
+        return Err(spaces_not_found());
+    }
+    if !space.facts.can_edit() {
+        return Err(AppError::forbidden("you cannot add pages to this space"));
     }
     let row: PageRow = sqlx::query_as(concat!(
-        "INSERT INTO pages (id, workspace_id, conversation_id, creator_id, updated_by, title, body, \
+        "INSERT INTO pages (id, workspace_id, space_id, creator_id, updated_by, title, body, \
                             create_hash, created_at, updated_at) \
          VALUES ($1, $2, $3, $4, $4, $5, $6, $7, clock_timestamp(), clock_timestamp()) \
          RETURNING ",
         columns!()
     ))
     .bind(request.page_id.as_uuid())
-    .bind(loaded.workspace_id.as_uuid())
-    .bind(conversation.as_uuid())
+    .bind(workspace.as_uuid())
+    .bind(space.id().as_uuid())
     .bind(actor.as_uuid())
     .bind(&title)
     .bind(&request.body)
@@ -138,7 +163,7 @@ pub async fn create_page(
     .await?;
     crate::page_audit::record(
         &mut tx,
-        loaded.workspace_id,
+        &space,
         request.page_id,
         &title,
         actor,
@@ -146,67 +171,93 @@ pub async fn create_page(
     )
     .await?;
     tx.commit().await?;
-    row.into_page()
+    row.into_page(&space, actor)
 }
 
-/// Lists a conversation's pages, or its trash.
+fn spaces_not_found() -> AppError {
+    AppError::not_found("space not found")
+}
+
+/// Lists the pages of the spaces the person can see (or of one of them), or the trash.
 pub async fn list_pages(
     pool: &PgPool,
     actor: UserId,
-    conversation: ConversationId,
-    trashed: bool,
+    workspace: WorkspaceId,
+    query: &PageListQuery,
 ) -> Result<PageList, AppError> {
-    let (mut tx, _) = conversations::begin_visible(pool, actor, conversation, Lock::Shared).await?;
-    let sql = if trashed {
+    let mut tx = pool.begin().await?;
+    let mut visible = spaces::visible_by_id(&mut tx, actor, workspace).await?;
+    if let Some(space) = query.space {
+        let one = visible
+            .remove(&space.as_uuid())
+            .ok_or_else(spaces_not_found)?;
+        visible = HashMap::from([(space.as_uuid(), one)]);
+    }
+    let ids: Vec<Uuid> = visible.keys().copied().collect();
+    let sql = if query.trashed {
         concat!(
             "SELECT ",
             columns!(),
-            " FROM pages WHERE conversation_id = $1 AND trashed_at IS NOT NULL \
-             ORDER BY trashed_at DESC, id DESC"
+            " FROM pages WHERE workspace_id = $1 AND space_id = ANY($2) \
+               AND trashed_at IS NOT NULL \
+             ORDER BY trashed_at DESC, id DESC LIMIT $3"
         )
     } else {
         concat!(
             "SELECT ",
             columns!(),
-            " FROM pages WHERE conversation_id = $1 AND trashed_at IS NULL \
-             ORDER BY updated_at DESC, id DESC"
+            " FROM pages WHERE workspace_id = $1 AND space_id = ANY($2) AND trashed_at IS NULL \
+             ORDER BY updated_at DESC, id DESC LIMIT $3"
         )
     };
     let rows: Vec<PageRow> = sqlx::query_as(sql)
-        .bind(conversation.as_uuid())
+        .bind(workspace.as_uuid())
+        .bind(&ids)
+        .bind(i64::from(MAX_PAGES_LISTED))
         .fetch_all(&mut *tx)
         .await?;
     tx.commit().await?;
     let pages = rows
         .into_iter()
-        .map(summarize)
+        .filter_map(|row| {
+            let space = visible.get(&row.space_id)?;
+            Some(summarize(row, space, actor))
+        })
         .collect::<Result<_, AppError>>()?;
     Ok(PageList { pages })
 }
 
-/// A page as listed: no body, only the start of it.
-fn summarize(row: PageRow) -> Result<PageSummary, AppError> {
-    let excerpt = page::excerpt(&row.body);
-    let page = row.into_page()?;
+/// A page as listed: no body, only the start of it as plain text.
+pub(crate) fn summarize(
+    row: PageRow,
+    space: &Loaded,
+    actor: UserId,
+) -> Result<PageSummary, AppError> {
+    let excerpt = plain_excerpt(&row.title, &row.body, page::EXCERPT_CHARS);
+    let page = row.into_page(space, actor)?;
     Ok(PageSummary {
         id: page.id,
-        conversation_id: page.conversation_id,
+        space_id: page.space_id,
+        space_name: page.space_name,
         creator_id: page.creator_id,
         title: page.title,
         excerpt,
         revision: page.revision,
         created_at: page.created_at,
         updated_at: page.updated_at,
+        updated_by: page.updated_by,
         trashed_at: page.trashed_at,
+        can_edit: page.can_edit,
+        can_purge: page.can_purge,
     })
 }
 
-/// Returns one page, trashed or not, to anyone who can read its channel.
+/// Returns one page, trashed or not, to anyone who can read its space.
 pub async fn get_page(pool: &PgPool, actor: UserId, id: PageId) -> Result<Page, AppError> {
-    let (mut tx, _, _) = begin_page(pool, actor, id).await?;
+    let (mut tx, space) = begin_page(pool, actor, id, Lock::None).await?;
     let row = fetch_row(&mut tx, id, false).await?.ok_or_else(not_found)?;
     tx.commit().await?;
-    row.into_page()
+    row.into_page(&space, actor)
 }
 
 /// Changes a page's title and/or body. See [`UpdatePageRequest`].
@@ -226,9 +277,9 @@ pub async fn update_page(
         page::check_body(body).map_err(invalid)?;
     }
 
-    let (mut tx, loaded, _) = begin_page(pool, actor, id).await?;
+    let (mut tx, space) = begin_page(pool, actor, id, Lock::Share).await?;
     let row = fetch_row(&mut tx, id, true).await?.ok_or_else(not_found)?;
-    let facts = row.facts(&loaded);
+    let facts = row.facts(&space, actor);
     if row.trashed_at.is_some() {
         return Err(AppError::forbidden("this page is in the trash"));
     }
@@ -238,7 +289,7 @@ pub async fn update_page(
     if row.last_operation_id == Some(request.operation_id.as_uuid()) {
         // A save whose answer was lost, sent again: it already happened.
         tx.commit().await?;
-        return row.into_page();
+        return row.into_page(&space, actor);
     }
     let current = u32::try_from(row.revision)
         .map_err(|_| AppError::internal("stored page revision is negative"))?;
@@ -282,7 +333,7 @@ pub async fn update_page(
     if changed {
         crate::page_audit::record(
             &mut tx,
-            loaded.workspace_id,
+            &space,
             id,
             &new_title,
             actor,
@@ -291,21 +342,21 @@ pub async fn update_page(
         .await?;
     }
     tx.commit().await?;
-    updated.into_page()
+    updated.into_page(&space, actor)
 }
 
 /// Puts a page in the trash. Idempotent: a trashed page stays as it is.
 pub async fn trash_page(pool: &PgPool, actor: UserId, id: PageId) -> Result<Page, AppError> {
-    let (mut tx, loaded, _) = begin_page(pool, actor, id).await?;
+    let (mut tx, space) = begin_page(pool, actor, id, Lock::Share).await?;
     let row = fetch_row(&mut tx, id, true).await?.ok_or_else(not_found)?;
-    let facts = row.facts(&loaded);
+    let facts = row.facts(&space, actor);
     if row.trashed_at.is_some() {
         // Anyone who could take it out of the trash may be told it is there.
         if !facts.can_restore() {
             return Err(AppError::forbidden("you cannot trash this page"));
         }
         tx.commit().await?;
-        return row.into_page();
+        return row.into_page(&space, actor);
     }
     if !facts.can_trash() {
         return Err(AppError::forbidden("you cannot trash this page"));
@@ -319,7 +370,7 @@ pub async fn trash_page(pool: &PgPool, actor: UserId, id: PageId) -> Result<Page
     .await?;
     crate::page_audit::record(
         &mut tx,
-        loaded.workspace_id,
+        &space,
         id,
         &row.title,
         actor,
@@ -327,24 +378,24 @@ pub async fn trash_page(pool: &PgPool, actor: UserId, id: PageId) -> Result<Page
     )
     .await?;
     tx.commit().await?;
-    updated.into_page()
+    updated.into_page(&space, actor)
 }
 
 /// Brings a page back from the trash. Idempotent: a live page stays as it is.
 pub async fn restore_page(pool: &PgPool, actor: UserId, id: PageId) -> Result<Page, AppError> {
-    let (mut tx, loaded, _) = begin_page(pool, actor, id).await?;
+    let (mut tx, space) = begin_page(pool, actor, id, Lock::Share).await?;
     let row = fetch_row(&mut tx, id, true).await?.ok_or_else(not_found)?;
     // Whoever could trash a page may bring it back (the same rule, as if it were in the trash).
     let facts = PageFacts {
         trashed: true,
-        ..row.facts(&loaded)
+        ..row.facts(&space, actor)
     };
     if !facts.can_restore() {
         return Err(AppError::forbidden("you cannot restore this page"));
     }
     if row.trashed_at.is_none() {
         tx.commit().await?;
-        return row.into_page();
+        return row.into_page(&space, actor);
     }
     let updated: PageRow = sqlx::query_as(concat!(
         "UPDATE pages SET trashed_at = NULL WHERE id = $1 RETURNING ",
@@ -355,7 +406,7 @@ pub async fn restore_page(pool: &PgPool, actor: UserId, id: PageId) -> Result<Pa
     .await?;
     crate::page_audit::record(
         &mut tx,
-        loaded.workspace_id,
+        &space,
         id,
         &row.title,
         actor,
@@ -363,19 +414,19 @@ pub async fn restore_page(pool: &PgPool, actor: UserId, id: PageId) -> Result<Pa
     )
     .await?;
     tx.commit().await?;
-    updated.into_page()
+    updated.into_page(&space, actor)
 }
 
 /// Removes a trashed page for good. A page that is not in the trash is `invalid_request`.
 pub async fn purge_page(pool: &PgPool, actor: UserId, id: PageId) -> Result<(), AppError> {
-    let (mut tx, loaded, _) = begin_page(pool, actor, id).await?;
+    let (mut tx, space) = begin_page(pool, actor, id, Lock::Share).await?;
     let row = fetch_row(&mut tx, id, true).await?.ok_or_else(not_found)?;
     if row.trashed_at.is_none() {
         return Err(AppError::invalid(
             "only a page in the trash can be removed for good",
         ));
     }
-    if !row.facts(&loaded).can_purge() {
+    if !row.facts(&space, actor).can_purge() {
         return Err(AppError::forbidden("you cannot remove this page"));
     }
     // Its files are no longer wanted: marked deleted, the cleanup removes their bytes.
@@ -391,7 +442,7 @@ pub async fn purge_page(pool: &PgPool, actor: UserId, id: PageId) -> Result<(), 
         .await?;
     crate::page_audit::record(
         &mut tx,
-        loaded.workspace_id,
+        &space,
         id,
         &row.title,
         actor,
@@ -444,28 +495,33 @@ pub(crate) async fn fetch_row(
     Ok(row)
 }
 
-/// Starts a transaction holding the page's channel and returns it with the person's relationship
-/// to it. A page that does not exist, or whose channel the person cannot read, is `not_found`.
+/// Starts a transaction holding the page's space as `lock` says and returns it with the person's
+/// relationship to it. A page that does not exist, or whose space the person cannot read, is
+/// `not_found`.
 pub(crate) async fn begin_page(
     pool: &PgPool,
     actor: UserId,
     id: PageId,
-) -> Result<(Transaction<'static, Postgres>, Loaded, ConversationId), AppError> {
-    let conversation: Option<Uuid> =
-        sqlx::query_scalar("SELECT conversation_id FROM pages WHERE id = $1")
-            .bind(id.as_uuid())
-            .fetch_optional(pool)
-            .await?;
-    let conversation = conversation
-        .map(ConversationId::from_uuid)
-        .ok_or_else(not_found)?;
-    let (tx, loaded) = conversations::begin_visible(pool, actor, conversation, Lock::Shared)
+    lock: Lock,
+) -> Result<(Transaction<'static, Postgres>, Loaded), AppError> {
+    let mut tx = pool.begin().await?;
+    let space: Option<Uuid> = sqlx::query_scalar("SELECT space_id FROM pages WHERE id = $1")
+        .bind(id.as_uuid())
+        .fetch_optional(&mut *tx)
+        .await?;
+    let space = space.ok_or_else(not_found)?;
+    let loaded = spaces::load_visible(&mut tx, actor, space, lock)
         .await
-        .map_err(|error| match error {
-            AppError::Api(api) if api.code == ErrorCode::NotFound => not_found(),
-            other => other,
-        })?;
-    Ok((tx, loaded, conversation))
+        .map_err(|_| not_found())?;
+    // The page may have moved between reading its space and holding it: read again under the hold.
+    let now: Option<Uuid> = sqlx::query_scalar("SELECT space_id FROM pages WHERE id = $1")
+        .bind(id.as_uuid())
+        .fetch_optional(&mut *tx)
+        .await?;
+    if now != Some(space) {
+        return Err(AppError::conflict("the page moved; try again"));
+    }
+    Ok((tx, loaded))
 }
 
 // --- Versions ----------------------------------------------------------------------------------
@@ -563,13 +619,13 @@ async fn keep_version(
     Ok(())
 }
 
-/// Lists a page's kept versions, newest first, to anyone who can read its channel.
+/// Lists a page's kept versions, newest first, to anyone who can read its space.
 pub async fn list_versions(
     pool: &PgPool,
     actor: UserId,
     id: PageId,
 ) -> Result<PageVersionList, AppError> {
-    let (mut tx, _, _) = begin_page(pool, actor, id).await?;
+    let (mut tx, _) = begin_page(pool, actor, id, Lock::None).await?;
     let rows: Vec<VersionRow> = sqlx::query_as(concat!(
         "SELECT ",
         version_columns!(),
@@ -593,7 +649,7 @@ pub async fn get_version(
     id: PageId,
     version: PageVersionId,
 ) -> Result<PageVersion, AppError> {
-    let (mut tx, _, _) = begin_page(pool, actor, id).await?;
+    let (mut tx, _) = begin_page(pool, actor, id, Lock::None).await?;
     let row = fetch_version(&mut tx, id, version).await?;
     tx.commit().await?;
     row.into_version()
@@ -624,9 +680,9 @@ pub async fn restore_version(
     version: PageVersionId,
     request: RestorePageVersionRequest,
 ) -> Result<Page, AppError> {
-    let (mut tx, loaded, _) = begin_page(pool, actor, id).await?;
+    let (mut tx, space) = begin_page(pool, actor, id, Lock::Share).await?;
     let row = fetch_row(&mut tx, id, true).await?.ok_or_else(not_found)?;
-    let facts = row.facts(&loaded);
+    let facts = row.facts(&space, actor);
     if row.trashed_at.is_some() {
         return Err(AppError::forbidden("this page is in the trash"));
     }
@@ -635,7 +691,7 @@ pub async fn restore_version(
     }
     if row.last_operation_id == Some(request.operation_id.as_uuid()) {
         tx.commit().await?;
-        return row.into_page();
+        return row.into_page(&space, actor);
     }
     let kept = fetch_version(&mut tx, id, version).await?;
     let current = u32::try_from(row.revision)
@@ -668,7 +724,7 @@ pub async fn restore_version(
     .await?;
     crate::page_audit::record(
         &mut tx,
-        loaded.workspace_id,
+        &space,
         id,
         &kept.title,
         actor,
@@ -676,7 +732,7 @@ pub async fn restore_version(
     )
     .await?;
     tx.commit().await?;
-    updated.into_page()
+    updated.into_page(&space, actor)
 }
 
 // --- Moving and searching ------------------------------------------------------------------------
@@ -684,27 +740,25 @@ pub async fn restore_version(
 /// Most pages a search returns when it is not told, and the most it ever returns.
 const SEARCH_DEFAULT: u32 = 25;
 const SEARCH_MAX: u32 = 50;
-/// Most candidates a search reads before leaving out the channels the person cannot read.
-const SEARCH_CANDIDATES: i64 = 200;
 
-/// Puts a page in another channel of its workspace. See [`MovePageRequest`].
+/// Puts a page in another space of its workspace. See [`MovePageRequest`].
 pub async fn move_page(
     pool: &PgPool,
     actor: UserId,
     id: PageId,
     request: MovePageRequest,
 ) -> Result<Page, AppError> {
-    let (mut tx, loaded, source) = begin_page(pool, actor, id).await?;
+    let (mut tx, space) = begin_page(pool, actor, id, Lock::Share).await?;
     let row = fetch_row(&mut tx, id, true).await?.ok_or_else(not_found)?;
     if row.trashed_at.is_some() {
         return Err(AppError::forbidden("this page is in the trash"));
     }
-    if !row.facts(&loaded).can_edit() {
+    if !row.facts(&space, actor).can_edit() {
         return Err(AppError::forbidden("you cannot move this page"));
     }
     if row.last_operation_id == Some(request.operation_id.as_uuid()) {
         tx.commit().await?;
-        return row.into_page();
+        return row.into_page(&space, actor);
     }
     let current = u32::try_from(row.revision)
         .map_err(|_| AppError::internal("stored page revision is negative"))?;
@@ -714,42 +768,25 @@ pub async fn move_page(
             "the page has been changed since; fetch the current version",
         ));
     }
-    let target = request.conversation_id;
-    let moved = target != source;
-    if moved {
-        // Hold the new channel for the rest of this transaction, so it cannot be archived or
-        // left under the move.
-        let found: Option<bool> =
-            sqlx::query_scalar("SELECT true FROM conversations WHERE id = $1 FOR SHARE")
-                .bind(target.as_uuid())
-                .fetch_optional(&mut *tx)
-                .await?;
-        if found.is_none() {
-            return Err(AppError::not_found("channel not found"));
-        }
-        let target_loaded = conversations::load(&mut tx, actor, target)
-            .await?
-            .filter(Loaded::can_read)
-            .ok_or_else(|| AppError::not_found("channel not found"))?;
-        if target_loaded.workspace_id != loaded.workspace_id {
+    let moved = request.space_id != space.id();
+    let target = if moved {
+        // Held for the rest of this transaction, so it cannot be deleted under the move.
+        let target =
+            spaces::load_visible(&mut tx, actor, request.space_id.as_uuid(), Lock::Share).await?;
+        if target.workspace() != space.workspace() {
             return Err(AppError::invalid(
                 "a page can only move within its workspace",
             ));
         }
-        if !target_loaded.access().can_post() {
-            return Err(AppError::forbidden("you cannot add pages to that channel"));
+        if !target.facts.can_edit() {
+            return Err(AppError::forbidden("you cannot add pages to that space"));
         }
-    }
-    if moved {
-        // Its files follow it, so they are readable by the people who can read the new channel.
-        sqlx::query("UPDATE attachments SET conversation_id = $2 WHERE page_id = $1")
-            .bind(id.as_uuid())
-            .bind(target.as_uuid())
-            .execute(&mut *tx)
-            .await?;
-    }
+        target
+    } else {
+        space.clone()
+    };
     let updated: PageRow = sqlx::query_as(concat!(
-        "UPDATE pages SET conversation_id = $2, last_operation_id = $3, \
+        "UPDATE pages SET space_id = $2, last_operation_id = $3, \
                 revision = revision + $4, \
                 updated_at = CASE WHEN $4 = 1 THEN clock_timestamp() ELSE updated_at END, \
                 updated_by = CASE WHEN $4 = 1 THEN $5 ELSE updated_by END \
@@ -757,7 +794,7 @@ pub async fn move_page(
         columns!()
     ))
     .bind(id.as_uuid())
-    .bind(target.as_uuid())
+    .bind(target.id().as_uuid())
     .bind(request.operation_id.as_uuid())
     .bind(i32::from(moved))
     .bind(actor.as_uuid())
@@ -766,7 +803,7 @@ pub async fn move_page(
     if moved {
         crate::page_audit::record(
             &mut tx,
-            loaded.workspace_id,
+            &target,
             id,
             &row.title,
             actor,
@@ -775,7 +812,7 @@ pub async fn move_page(
         .await?;
     }
     tx.commit().await?;
-    updated.into_page()
+    updated.into_page(&target, actor)
 }
 
 /// Searches the pages of a workspace. See [`PageSearchQuery`].
@@ -785,17 +822,13 @@ pub async fn search_pages(
     workspace: WorkspaceId,
     query: &PageSearchQuery,
 ) -> Result<PageSearchResponse, AppError> {
-    if crate::accounts::workspace_role(pool, workspace, actor)
-        .await?
-        .is_none()
-    {
-        return Err(AppError::not_found("workspace not found"));
-    }
+    let mut conn = pool.acquire().await?;
+    let visible = spaces::visible_by_id(&mut conn, actor, workspace).await?;
     let text = query.q.trim();
     if text.is_empty() {
         return Ok(PageSearchResponse { pages: Vec::new() });
     }
-    let limit = query.limit.unwrap_or(SEARCH_DEFAULT).clamp(1, SEARCH_MAX) as usize;
+    let limit = query.limit.unwrap_or(SEARCH_DEFAULT).clamp(1, SEARCH_MAX);
     // The words of the text as a part-of-a-title pattern, with the characters LIKE reads as its
     // own escaped.
     let pattern = format!(
@@ -804,11 +837,12 @@ pub async fn search_pages(
             .replace('%', "\\%")
             .replace('_', "\\_")
     );
+    let ids: Vec<Uuid> = visible.keys().copied().collect();
     let rows: Vec<PageRow> = sqlx::query_as(concat!(
         "SELECT ",
         columns!(),
         " FROM pages \
-         WHERE workspace_id = $1 AND trashed_at IS NULL \
+         WHERE workspace_id = $1 AND space_id = ANY($5) AND trashed_at IS NULL \
            AND (search @@ websearch_to_tsquery('simple', $2) OR title ILIKE $3 ESCAPE '\\') \
          ORDER BY (title ILIKE $3 ESCAPE '\\') DESC, \
                   ts_rank(search, websearch_to_tsquery('simple', $2)) DESC, \
@@ -818,34 +852,16 @@ pub async fn search_pages(
     .bind(workspace.as_uuid())
     .bind(text)
     .bind(&pattern)
-    .bind(SEARCH_CANDIDATES)
-    .fetch_all(pool)
+    .bind(i64::from(limit))
+    .bind(&ids)
+    .fetch_all(&mut *conn)
     .await?;
-    let mut tx = pool.begin().await?;
-    let mut readable: std::collections::HashMap<Uuid, bool> = std::collections::HashMap::new();
-    let mut pages = Vec::new();
-    for row in rows {
-        let ok = match readable.get(&row.conversation_id) {
-            Some(ok) => *ok,
-            None => {
-                let ok = conversations::load(
-                    &mut tx,
-                    actor,
-                    ConversationId::from_uuid(row.conversation_id),
-                )
-                .await?
-                .is_some_and(|loaded| loaded.can_read());
-                readable.insert(row.conversation_id, ok);
-                ok
-            }
-        };
-        if ok {
-            pages.push(summarize(row)?);
-            if pages.len() == limit {
-                break;
-            }
-        }
-    }
-    tx.commit().await?;
+    let pages = rows
+        .into_iter()
+        .filter_map(|row| {
+            let space = visible.get(&row.space_id)?;
+            Some(summarize(row, space, actor))
+        })
+        .collect::<Result<_, AppError>>()?;
     Ok(PageSearchResponse { pages })
 }
