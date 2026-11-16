@@ -6,6 +6,7 @@
 pub mod app;
 pub mod attachment;
 pub mod authz;
+pub mod branding;
 pub mod connector;
 pub mod conversation;
 pub mod document;

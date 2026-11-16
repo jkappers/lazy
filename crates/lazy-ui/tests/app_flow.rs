@@ -136,6 +136,7 @@ impl Fixture {
                     id: self.workspace,
                     name: "Lazy".into(),
                     settings: Default::default(),
+                    branding: Default::default(),
                 },
                 role: WorkspaceRole::Member,
                 conversations: vec![channel(

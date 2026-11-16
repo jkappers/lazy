@@ -35,9 +35,22 @@ enum Command {
     /// Re-seal every integration credential under the current credentials key, so that previous
     /// keys can be removed. Safe to run while the server runs, and to run again.
     RewrapCredentials(RewrapArgs),
+    /// Fill a running server with a demo account (`demo`) and a demo organization (Acme Robotics):
+    /// people, channels, threads, reactions, and direct messages. Safe to run again.
+    SeedDemo(SeedDemoArgs),
     /// Exit 0 only if a running server answers `GET /healthz` with 200 within 3 seconds. For a
     /// container's HEALTHCHECK; needs no curl and no database.
     Healthcheck(HealthcheckArgs),
+}
+
+#[derive(Args)]
+struct SeedDemoArgs {
+    /// The running server's address.
+    #[arg(long, env = "LAZY_SERVER_URL", default_value = "http://127.0.0.1:8080")]
+    server_url: String,
+    /// The server's `LAZY_SETUP_CODE`, needed only if the demo account would be its first account.
+    #[arg(long, env = "LAZY_SETUP_CODE", hide_env_values = true)]
+    setup_code: Option<String>,
 }
 
 #[derive(Args)]
@@ -146,6 +159,10 @@ struct ServeArgs {
     /// serves none.
     #[arg(long, env = "LAZY_WEB_DIR")]
     web_dir: Option<std::path::PathBuf>,
+    /// A directory with `branding.json` and optional `mark.*` and `wordmark.*` images that brands
+    /// the default workspace the first time the server starts (D54). Later edits in the app win.
+    #[arg(long, env = "LAZY_BRAND_DIR")]
+    brand_dir: Option<std::path::PathBuf>,
     /// The largest attachment, in bytes.
     #[arg(long, env = "LAZY_MAX_ATTACHMENT_BYTES", default_value_t = lazy_domain::attachment::MAX_ATTACHMENT_BYTES)]
     max_attachment_bytes: u64,
@@ -160,6 +177,21 @@ struct ServeArgs {
     /// to other users of the machine.
     #[arg(long, env = "LAZY_SETUP_CODE", hide_env_values = true)]
     setup_code: Option<String>,
+    /// The server sits behind a reverse proxy it trusts (Traefik, Caddy, nginx): a request's
+    /// address, for the limits on signing in, is the last one in `X-Forwarded-For`. Leave it off
+    /// when clients connect directly, where that header is whatever the client sends. Behind a
+    /// proxy without it, everyone counts as one address and shares one allowance.
+    #[arg(long, env = "LAZY_TRUSTED_PROXY", default_value_t = false, action = clap::ArgAction::Set)]
+    trusted_proxy: bool,
+    /// Where invitation email is sent through (`smtps://user:pass@host:465`, or
+    /// `smtp://localhost:1025` for a local catcher). Unset: invitations are not emailed, and the
+    /// person inviting is shown the link to send themself. Needs `LAZY_MAIL_FROM`. Prefer the
+    /// environment variable: it holds a password.
+    #[arg(long, env = "LAZY_SMTP_URL", hide_env_values = true)]
+    smtp_url: Option<String>,
+    /// The sender of invitation email, such as `Lazy <invites@example.com>`.
+    #[arg(long, env = "LAZY_MAIL_FROM")]
+    mail_from: Option<String>,
     #[command(flatten)]
     keys: KeyArgs,
     /// The call server's signaling address as clients reach it (`wss://rtc.example.com`), for
@@ -197,6 +229,7 @@ async fn main() -> ExitCode {
         Command::Migrate(args) => migrate(args).await,
         Command::Worker(args) => worker(args).await,
         Command::RewrapCredentials(args) => rewrap(args).await,
+        Command::SeedDemo(args) => seed_demo(args).await,
         Command::Healthcheck(_) => unreachable!("handled above"),
     };
     match result {
@@ -206,6 +239,21 @@ async fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+async fn seed_demo(args: SeedDemoArgs) -> Result<(), lazy_server::AppError> {
+    let summary = lazy_server::seed_demo::run(&args.server_url, args.setup_code.as_deref())
+        .await
+        .map_err(lazy_server::AppError::internal)?;
+    println!(
+        "Seeded {} people, {} channels, {} messages.\nSign in as `{}` with password `{}`.",
+        summary.people,
+        summary.channels,
+        summary.messages,
+        lazy_server::seed_demo::DEMO_USERNAME,
+        lazy_server::seed_demo::DEMO_PASSWORD
+    );
+    Ok(())
 }
 
 /// Prints `healthy` or `unhealthy: <kind of failure>` and exits 0 or 1.
@@ -253,9 +301,27 @@ async fn serve(args: ServeArgs) -> Result<(), lazy_server::AppError> {
     config.public_url = public_url(args.public_url, args.default_public_url);
     config.attachments_dir = args.attachments_dir;
     config.web_dir = args.web_dir.filter(|dir| !dir.as_os_str().is_empty());
+    config.brand_dir = args.brand_dir.filter(|dir| !dir.as_os_str().is_empty());
     config.max_attachment_bytes = args.max_attachment_bytes;
     config.credential_keys = args.keys.keys()?;
     config.run_jobs = args.run_jobs;
+    config.trusted_proxy = args.trusted_proxy;
+    config.mailer = match (
+        args.smtp_url.as_deref().filter(|u| !u.trim().is_empty()),
+        args.mail_from.as_deref().filter(|f| !f.trim().is_empty()),
+    ) {
+        (Some(url), Some(from)) => {
+            lazy_server::mail::Mailer::smtp(url, from).map_err(|reason| {
+                lazy_server::AppError::internal(format!("{reason}; the server did not start"))
+            })?
+        }
+        (None, None) => lazy_server::mail::Mailer::Disabled,
+        _ => {
+            return Err(lazy_server::AppError::internal(
+                "LAZY_SMTP_URL and LAZY_MAIL_FROM must be set together; the server did not start",
+            ));
+        }
+    };
     config.drop_ins = match (
         args.rtc_url.as_deref().filter(|u| !u.trim().is_empty()),
         args.rtc_secret.as_deref().filter(|s| !s.is_empty()),
@@ -385,7 +451,8 @@ mod tests {
             Command::Migrate(_)
             | Command::Healthcheck(_)
             | Command::Worker(_)
-            | Command::RewrapCredentials(_) => panic!("expected the serve command"),
+            | Command::RewrapCredentials(_)
+            | Command::SeedDemo(_) => panic!("expected the serve command"),
         }
     }
 

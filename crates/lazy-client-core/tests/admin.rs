@@ -84,6 +84,7 @@ fn invitation(workspace: &Workspace, by: &User, state: InvitationState) -> Invit
         max_uses: None,
         uses: 0,
         state,
+        invitee_email: None,
     }
 }
 
@@ -93,6 +94,7 @@ fn created(workspace: &Workspace, by: &User) -> CreatedInvitation {
     CreatedInvitation {
         invitation: invitation(workspace, by, InvitationState::Active),
         code: InviteCode::new(CODE),
+        emailed: false,
     }
 }
 
@@ -229,6 +231,7 @@ fn a_name_is_checked_here_and_one_request_carries_the_change() {
     let out = fx.driver.send(Input::UpdateWorkspace {
         name: Some("  Acme Inc  ".into()),
         settings: Some(settings),
+        branding: None,
     });
     assert_eq!(fx.state(ActionKind::UpdateWorkspace), ActionState::InFlight);
     let [Effect::UpdateWorkspace { workspace, request }] = out
@@ -247,6 +250,7 @@ fn a_name_is_checked_here_and_one_request_carries_the_change() {
     let out = fx.driver.send(Input::UpdateWorkspace {
         name: Some("Other".into()),
         settings: None,
+        branding: None,
     });
     assert!(no_requests(&out));
 }
@@ -258,6 +262,7 @@ fn a_blank_or_long_name_and_an_empty_change_send_nothing() {
         let out = fx.driver.send(Input::UpdateWorkspace {
             name: Some(name.into()),
             settings: None,
+            branding: None,
         });
         assert!(no_requests(&out), "{name:?}");
         assert!(matches!(
@@ -271,6 +276,7 @@ fn a_blank_or_long_name_and_an_empty_change_send_nothing() {
     let out = fx.driver.send(Input::UpdateWorkspace {
         name: None,
         settings: None,
+        branding: None,
     });
     assert!(no_requests(&out));
     assert_eq!(fx.state(ActionKind::UpdateWorkspace), ActionState::Idle);
@@ -282,6 +288,7 @@ fn a_member_cannot_change_the_workspace() {
     let out = fx.driver.send(Input::UpdateWorkspace {
         name: Some("Mine now".into()),
         settings: None,
+        branding: None,
     });
     assert!(no_requests(&out));
     assert!(matches!(
@@ -296,6 +303,7 @@ fn the_answer_replaces_the_name_and_settings_and_is_cached() {
     fx.driver.send(Input::UpdateWorkspace {
         name: Some("Acme".into()),
         settings: None,
+        branding: None,
     });
     let mut workspace = fx.world.workspace.clone();
     workspace.name = "Acme".into();
@@ -323,6 +331,7 @@ fn a_refusal_keeps_what_was_shown_and_says_why() {
     fx.driver.send(Input::UpdateWorkspace {
         name: Some("Acme".into()),
         settings: None,
+        branding: None,
     });
     let out = fx.answer(
         ActionKind::UpdateWorkspace,
@@ -344,6 +353,7 @@ fn a_refusal_keeps_what_was_shown_and_says_why() {
     let out = fx.driver.send(Input::UpdateWorkspace {
         name: Some("Acme".into()),
         settings: None,
+        branding: None,
     });
     assert_eq!(
         requests_of(&out, |e| matches!(e, Effect::UpdateWorkspace { .. })),
@@ -1065,6 +1075,45 @@ fn an_invitation_is_checked_here_before_it_is_asked_for() {
         max_uses: None,
     });
     assert!(no_requests(&out));
+}
+
+#[test]
+fn an_emailed_invitation_carries_the_address_and_remembers_whether_it_was_sent() {
+    let mut fx = setup_as(WorkspaceRole::Admin);
+    let admin = fx.world.me.clone();
+    let workspace = fx.world.workspace.clone();
+    open_invitations(&mut fx, vec![]);
+    for bad in ["", "   ", "no at sign"] {
+        let out = fx.driver.send(Input::EmailInvitation { email: bad.into() });
+        assert!(no_requests(&out), "{bad:?}");
+        assert!(matches!(
+            fx.state(ActionKind::CreateInvitation),
+            ActionState::Failed(_)
+        ));
+    }
+    let out = fx.driver.send(Input::EmailInvitation {
+        email: "  dee@example.com ".into(),
+    });
+    assert!(out.effects.iter().any(|e| matches!(
+        e,
+        Effect::CreateInvitation { request, .. }
+            if request.email.as_deref() == Some("dee@example.com")
+                && request.max_uses.is_none()
+                && request.expires_in_secs == Some(lazy_domain::workspace::DEFAULT_INVITE_TTL_SECS)
+    )));
+    let mut made = created(&workspace, &admin);
+    made.invitation.invitee_email = Some("dee@example.com".into());
+    made.emailed = true;
+    fx.answer(
+        ActionKind::CreateInvitation,
+        Ok(ActionOutcome::InvitationCreated(made)),
+    );
+    let shown = fx.driver.core.invitations().created.as_ref().unwrap();
+    assert!(shown.emailed);
+    assert_eq!(
+        shown.invitation.invitee_email.as_deref(),
+        Some("dee@example.com")
+    );
 }
 
 #[test]

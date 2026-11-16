@@ -1067,10 +1067,24 @@ impl fmt::Debug for Input {
                 .debug_tuple("ChooseQuickSwitcher")
                 .field(&Named("QuickSwitcherTarget"))
                 .finish(),
-            Input::UpdateWorkspace { name, settings } => f
+            Input::UpdateWorkspace {
+                name,
+                settings,
+                branding,
+            } => f
                 .debug_struct("UpdateWorkspace")
                 .field("name", &OptText(name))
                 .field("settings", settings)
+                .field("branding", branding)
+                .finish(),
+            Input::SetWorkspaceLogo { kind, source } => f
+                .debug_struct("SetWorkspaceLogo")
+                .field("kind", kind)
+                .field("source", source)
+                .finish(),
+            Input::RemoveWorkspaceLogo { kind } => f
+                .debug_struct("RemoveWorkspaceLogo")
+                .field("kind", kind)
                 .finish(),
             Input::SetMemberRole { user_id, role } => f
                 .debug_struct("SetMemberRole")
@@ -1098,6 +1112,10 @@ impl fmt::Debug for Input {
                 .debug_struct("CreateInvitation")
                 .field("expires_in_secs", expires_in_secs)
                 .field("max_uses", max_uses)
+                .finish(),
+            Input::EmailInvitation { email } => f
+                .debug_struct("EmailInvitation")
+                .field("email", &Text(email))
                 .finish(),
             Input::RevokeInvitation(v0) => f.debug_tuple("RevokeInvitation").field(v0).finish(),
             Input::DismissCreatedInvitation => f.write_str("DismissCreatedInvitation"),

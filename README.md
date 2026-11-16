@@ -142,7 +142,7 @@ Set these in `.env` (Docker Compose) or in the environment, or pass them as opti
 | Setting | Meaning |
 | --- | --- |
 | `POSTGRES_PASSWORD` | The database password (Compose). Without Compose, set `DATABASE_URL` to `postgres://user:password@host:5432/db`. |
-| `LAZY_SETUP_CODE` | Needed to create the first account: 20 to 64 letters, digits, `-` and `_`. The server refuses to start with anything else, and says why. Set it on any server people can reach, or the first stranger to register becomes the owner. |
+| `LAZY_SETUP_CODE` | Needed to create the first account: 20 to 64 letters, digits, `-` and `_`. The server refuses to start with anything else, or with a code that repeats a few characters, and says why. Set it on any server people can reach, or the first stranger to register becomes the owner. |
 | `LAZY_PUBLIC_URL` | The address people reach the server at. Default `http://localhost:8080`. |
 
 **Optional**
@@ -153,6 +153,9 @@ Set these in `.env` (Docker Compose) or in the environment, or pass them as opti
 | `LAZY_PORT` | `8080` | The port published on the machine (Compose). |
 | `LAZY_EVENT_RETENTION_DAYS` | `30` | Days of history kept. `0` keeps everything. |
 | `LAZY_MAX_ATTACHMENT_BYTES` | 25 MiB | The largest upload. |
+| `LAZY_TRUSTED_PROXY` | `false` (`true` in the Coolify file) | Set it when a reverse proxy (Traefik, Caddy, nginx) sits in front of the server. Signing in, registering, and checking a code are limited per address, and behind a proxy the address is the last one in `X-Forwarded-For`. Without it everyone behind the proxy shares one allowance; with it and no proxy, a client can claim any address. |
+| `LAZY_BRAND_DIR` | unset | A folder with `branding.json` (download it from Workspace settings, Branding) and optional `mark.png` and `wordmark.png` (JPEG and WebP too). The first start gives the workspace that look, including the sign-in screen when the file says `"show_on_sign_in": true`. Later changes in the app win; a file that is not valid stops the server (D54). |
+| `LAZY_SMTP_URL`, `LAZY_MAIL_FROM` | unset | Send invitation email (D52). Set both or neither: `smtps://user:pass@host:465` (or `smtp://localhost:1025` for a local catcher) and a sender such as `Lazy <invites@example.com>`. Unset, an admin who types an address is shown the invite link to send themself. |
 | `LAZY_LOG`, `LAZY_LOG_FORMAT` | `info,sqlx=warn`, `text` | Logging. Passwords, codes, and message text are never logged. |
 
 Back up the database and the attachments volume together: the database says which files exist, and the volume holds their bytes. The full list of settings is in [llm-docs/DEPLOY.md](llm-docs/DEPLOY.md) and [llm-docs/SERVER.md](llm-docs/SERVER.md).
@@ -196,6 +199,8 @@ scripts/run-client.sh bob        # terminal 3: a second one
 ```
 
 In each window choose **Create account**. The first account becomes the workspace owner, and messages sent in one window appear in the other.
+
+For a populated demo, run `scripts/seed-demo.sh` against the running server (add `--setup-code` if it has one and no one has registered). It creates the account `demo` (password `demo-account-pass`) and the organization "Acme Robotics" with five teammates, channels, threads, reactions, and direct messages. It can be run again without adding anything. Messages carry the time they were seeded.
 
 To go through the first-run screens as a new person would, use a server that needs codes and a client that is not told where the server is:
 

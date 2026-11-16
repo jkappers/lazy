@@ -564,6 +564,8 @@ Goal: Lazy in a browser for people who cannot install the app, served by the ser
 - [X] Everyday messaging in a real browser: sign in, conversations, sending with Markdown, mentions, and emoji, editing, deleting, reactions, threads, files and pictures, direct and group conversations, channels (browse, join, create, leave, topic, rename), search, Jump to, unread counts, presence, notifications offer, sign-out
 - [X] Build: `scripts/build-web.sh`, and the Docker image builds and serves it
 - [X] The account menu (D48): the username shown, Settings a page at a time, and changing a password (server, core, app, and web)
+- [ ] Addresses (D51): every place has a path under `/web/` (conversation, thread, message), the server serves the page for them, reload and Back/Forward keep the place, and a message can be shared as a link. Built and unit-tested; the browser steps have not run
+- [ ] Invite by email (D52): the server sends the link over SMTP, the web client's invite step has the email field, and a failed send shows the link. Built and tested on the server and core; the browser steps and a real SMTP server have not run
 - [ ] Deployed behind HTTPS (Coolify) and used by a person
 - [ ] Firefox and Safari, a phone, and a screen reader
 
@@ -649,3 +651,5 @@ Resolve each by the task that needs it and record the answer in `llm-docs/`.
 | Video codecs | 5.7 |
 | Hosting and deployment target | 6.6 |
 | Update mechanism | 6.5 |
+- [ ] Workspace settings and branding on the web (D53): Settings dialog (General, Branding) for admins and owners, colors, scheme, corners, presets with a live preview, mark and wordmark logos, optional look on the sign-in screen. Built, and exercised in Chrome by hand-run scripts; `scripts/test-web.sh` and a screen reader have not run
+- [ ] Branding for self-hosted and cloud (D54): `LAZY_BRAND_DIR` seed, download and load `branding.json` in the Branding tab, no-store/noindex and a revalidating, limited public logo, a sign-in look kept apart from the member's. Server tests pass and it was exercised in Chrome by a hand-run script; `scripts/test-web.sh` has not run

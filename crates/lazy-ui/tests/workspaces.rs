@@ -163,6 +163,7 @@ impl World {
                 id,
                 name: name.into(),
                 settings: Default::default(),
+                branding: Default::default(),
             },
             role: WorkspaceRole::Member,
             conversations: vec![self.channel(id, general, "general")],
@@ -1302,6 +1303,52 @@ fn the_name_opens_an_account_menu_whose_entries_open_settings_on_their_page(
         lazy_ui::dialogs::SettingsPage::Security,
         "Up from the first wraps to the last"
     );
+}
+
+#[gpui::test]
+fn the_eye_shows_a_password_only_while_held(cx: &mut TestAppContext) {
+    let (world, cx) = start(cx);
+    world.reach(cx);
+    world.take_effects();
+    world.click(cx, "sidebar-preferences");
+    world.click(cx, "account-menu-security");
+    world.click_field(cx, "prefs-new-password");
+    cx.simulate_input("hunter22");
+    let shell = world.shell(cx);
+    let dialog = shell
+        .read_with(cx, |shell, _| shell.preferences_dialog())
+        .expect("settings");
+    let shown = |cx: &mut VisualTestContext| dialog.read_with(cx, |d, cx| d.password_shown(cx));
+    assert!(
+        world.on_screen(cx, "reveal-new-password"),
+        "the eye is there"
+    );
+    assert!(!shown(cx));
+    let bounds = cx
+        .debug_bounds("reveal-new-password")
+        .expect("the eye is on screen");
+    let down = |position| gpui::MouseDownEvent {
+        position,
+        button: gpui::MouseButton::Left,
+        modifiers: Modifiers::default(),
+        click_count: 1,
+        first_mouse: false,
+    };
+    let up = |position| gpui::MouseUpEvent {
+        position,
+        button: gpui::MouseButton::Left,
+        modifiers: Modifiers::default(),
+        click_count: 1,
+    };
+    cx.simulate_event(down(bounds.center()));
+    assert!(shown(cx), "held: shown");
+    cx.simulate_event(up(bounds.center()));
+    assert!(!shown(cx), "released: hidden");
+    // Letting go away from the button hides it too.
+    cx.simulate_event(down(bounds.center()));
+    assert!(shown(cx));
+    cx.simulate_event(up(gpui::point(gpui::px(2.), gpui::px(2.))));
+    assert!(!shown(cx), "released elsewhere: hidden");
 }
 
 #[gpui::test]

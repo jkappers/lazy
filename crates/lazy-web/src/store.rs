@@ -32,6 +32,7 @@ const EMOJI: &str = "emoji";
 const SEARCHES: &str = "searches";
 const RECENT: &str = "recent_conversations";
 const ACTIVE: &str = "active_workspace";
+const SIGNIN_BRAND: &str = "signin-brand";
 const PROMPTS: &str = "notification_prompts";
 
 #[derive(Serialize)]
@@ -265,13 +266,39 @@ pub(crate) fn save_prompt_history(history: &PromptHistory) {
     write(PROMPTS, history);
 }
 
-/// Deletes everything this client saved.
+/// The workspace look last shown, so the next page load starts in it instead of flashing the
+/// built-in one (D53). Anything unreadable is the built-in look.
+pub(crate) fn branding() -> lazy_domain::branding::WorkspaceBranding {
+    read_or_default("branding")
+}
+
+pub(crate) fn save_branding(branding: &lazy_domain::branding::WorkspaceBranding) {
+    write("branding", branding);
+}
+
+/// The look the server showed on the sign-in screen (D54). Unlike [`branding`] it is public data
+/// the owners chose to show, so signing out keeps it and the next visit starts in it; a server
+/// that stops showing one clears it ([`save_signin_brand`] with `None`).
+pub(crate) fn signin_brand() -> Option<lazy_domain::branding::WorkspaceBranding> {
+    read_or_default(SIGNIN_BRAND)
+}
+
+pub(crate) fn save_signin_brand(branding: Option<&lazy_domain::branding::WorkspaceBranding>) {
+    match branding {
+        Some(branding) => {
+            write(SIGNIN_BRAND, &Some(*branding));
+        }
+        None => remove(SIGNIN_BRAND),
+    }
+}
+
+/// Deletes everything this client saved, except what the server shows to strangers anyway.
 pub(crate) fn wipe() {
     let Some(storage) = storage() else { return };
     let length = storage.length().unwrap_or(0);
     let keys: Vec<String> = (0..length)
         .filter_map(|index| storage.key(index).ok().flatten())
-        .filter(|key| key.starts_with(PREFIX))
+        .filter(|key| key.starts_with(PREFIX) && *key != format!("{PREFIX}{SIGNIN_BRAND}"))
         .collect();
     for key in keys {
         let _ = storage.remove_item(&key);

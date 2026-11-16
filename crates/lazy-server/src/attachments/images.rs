@@ -124,6 +124,28 @@ pub fn emoji_image(
     })
 }
 
+/// Scales an uploaded image down to fit within `max_width` by `max_height`, keeping its shape (a
+/// smaller image is kept as it is), upright, as an RGBA PNG: a wide logo.
+pub fn fit_image(
+    media_type: &str,
+    max_pixels: u64,
+    max_width: u32,
+    max_height: u32,
+    open: impl Fn() -> io::Result<Box<dyn BlockingSource>>,
+) -> Result<Vec<u8>, Refused> {
+    let upright = decode_upright(media_type, max_pixels, open)?;
+    let scaled = if upright.width() > max_width || upright.height() > max_height {
+        upright.resize(max_width, max_height, FilterType::Lanczos3)
+    } else {
+        upright
+    };
+    let mut out = Cursor::new(Vec::new());
+    DynamicImage::ImageRgba8(scaled.to_rgba8())
+        .write_with_encoder(PngEncoder::new(&mut out))
+        .map_err(|_| Refused("the image cannot be re-encoded".into()))?;
+    Ok(out.into_inner())
+}
+
 /// Turns an uploaded image into an avatar: upright, the largest centred square cut from it, scaled
 /// to exactly `size` pixels on a side (a smaller picture is enlarged), as an RGBA PNG.
 pub fn avatar_image(

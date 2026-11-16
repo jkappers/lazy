@@ -45,3 +45,62 @@ pub mod actions {
         ShowCharacterPalette, SubmitModified, Tab, TabBackwards, Undo,
     };
 }
+
+/// An eye button for a password field: hold it to see the text, let go to hide it again.
+/// Releasing anywhere, including outside the button, hides the text.
+pub fn reveal_button(
+    theme: &crate::theme::Theme,
+    id: impl Into<gpui::SharedString>,
+    label: &'static str,
+    input: &gpui::Entity<TextInput>,
+) -> gpui::AnyElement {
+    use gpui::prelude::*;
+    use gpui::{MouseButton, div, px};
+    let id: gpui::SharedString = id.into();
+    let selector = id.to_string();
+    let colors = theme.colors;
+    let (show, hide, hide_out) = (input.clone(), input.clone(), input.clone());
+    // The eye: an almond outline with a pupil, drawn so it needs no icon font.
+    let eye = div()
+        .size(px(18.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            div()
+                .w(px(18.))
+                .h(px(11.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(colors.text_muted)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(div().size(px(5.)).rounded_full().bg(colors.text_muted)),
+        );
+    div()
+        .id(gpui::ElementId::Name(id))
+        .debug_selector(move || selector)
+        .role(gpui::Role::Button)
+        .aria_label(label)
+        .size(px(20.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .rounded(theme.radii.small)
+        .hover(|style| style.bg(colors.surface_hover))
+        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+            show.update(cx, |input, cx| input.set_reveal(true, cx));
+            cx.stop_propagation();
+        })
+        .on_mouse_up(MouseButton::Left, move |_, _, cx| {
+            hide.update(cx, |input, cx| input.set_reveal(false, cx));
+        })
+        .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
+            hide_out.update(cx, |input, cx| input.set_reveal(false, cx));
+        })
+        .child(eye)
+        .into_any_element()
+}

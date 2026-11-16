@@ -23,6 +23,17 @@ async function person(name, password = "correct horse battery", signsIn = true) 
   await page.goto(base + "/");
   await page.fill("input[name=username]", name);
   await page.fill("input[name=password]", password);
+  // Hold the eye to see the password; letting go hides it. Not a toggle.
+  if (name === "ada") {
+    const eye = page.locator(".pw-eye").first();
+    const box = await eye.boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    if ((await page.locator("input[name=password]").getAttribute("type")) !== "text") throw new Error("not shown while held");
+    if ((await page.inputValue("input[name=password]")) !== password) throw new Error("value changed");
+    await page.mouse.up();
+    if ((await page.locator("input[name=password]").getAttribute("type")) !== "password") throw new Error("still shown after release");
+  }
   await page.click("#signin-submit");
   if (signsIn) {
     await page.waitForSelector("#sidebar .conv.active", { timeout: 15000 });
@@ -242,24 +253,152 @@ await step("A wrong password says so", async () => {
   await stranger.screenshot({ path: `${shots}/19-wrong-password.png` });
   await stranger.context().close();
 });
-await step("Cy creates an account in the browser", async () => {
+let inviteLink = "";
+await step("Cy starts a team: account, name, invite link", async () => {
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   const cy = await context.newPage();
   cy.on("pageerror", (e) => logs.push(`cy pageerror: ${e.message}`));
   await cy.goto(base + "/");
-  await cy.click("[data-action=show-register]");
-  await cy.fill("#register-form input[name=display_name]", "Cyrus Newcomer");
-  await cy.fill("#register-form input[name=username]", "cy");
-  await cy.fill("#register-form input[name=password]", "correct horse battery");
+  await cy.screenshot({ path: `${shots}/20a-sign-in-paths.png` });
+  await cy.click("[data-action=path-create]");
+  await cy.fill("#create-form input[name=display_name]", "Cyrus Newcomer");
+  await cy.fill("#create-form input[name=username]", "cy");
+  await cy.fill("#create-form input[name=password]", "correct horse battery");
   await cy.click("#signin-submit");
-  await cy.locator("#signin-status .error").waitFor({ timeout: 8000 });
+  await cy.locator("#signin-status .error", { hasText: "taken" }).waitFor({ timeout: 8000 });
   await cy.screenshot({ path: `${shots}/20-register-refused.png` });
-  await cy.fill("#register-form input[name=username]", "cyrus");
+  await cy.fill("#create-form input[name=username]", "cyrus");
   await cy.click("#signin-submit");
+  await cy.locator("#setup-name-form").waitFor({ timeout: 15000 });
+  await cy.screenshot({ path: `${shots}/20b-name-team.png` });
+  await cy.fill("#setup-name-form input[name=workspace_name]", "Newcomer Co");
+  await cy.click("#setup-submit");
+  await cy.locator("#invite-link").waitFor({ timeout: 15000 });
+  inviteLink = await cy.inputValue("#invite-link");
+  if (!inviteLink.includes("?invite=")) throw new Error("no invite link: " + inviteLink);
+  await cy.screenshot({ path: `${shots}/20c-invite-link.png` });
+  // This server has no mail set up, so the invitation is made and Cy is handed its link to send.
+  await cy.fill("#setup-email-form input[name=email]", "not an address");
+  await cy.click("#setup-email-submit");
+  await cy.locator("#setup-email-form input:invalid").waitFor({ timeout: 4000 });
+  await cy.fill("#setup-email-form input[name=email]", "friend@example.com");
+  await cy.click("#setup-email-submit");
+  await cy.locator(".emailed li", { hasText: "Couldn't email friend@example.com" }).waitFor({ timeout: 8000 });
+  const oneLink = await cy.locator(".emailed input[readonly]").inputValue();
+  if (!oneLink.includes("?invite=") || oneLink === inviteLink) throw new Error("no link for the one person: " + oneLink);
+  if ((await cy.inputValue("#invite-link")) !== inviteLink) throw new Error("the shared link changed");
+  await cy.screenshot({ path: `${shots}/20c2-emailed.png` });
+  await cy.click("[data-action=setup-skip]");
   await cy.waitForSelector("#sidebar .conv.active", { timeout: 15000 });
   await context.close();
 });
+await step("Dee opens the invite link: sees the team, joins", async () => {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const dee = await context.newPage();
+  dee.on("pageerror", (e) => logs.push(`dee pageerror: ${e.message}`));
+  await dee.goto(inviteLink);
+  await dee.locator(".invite-card", { hasText: "Newcomer Co" }).waitFor({ timeout: 8000 });
+  await dee.screenshot({ path: `${shots}/20d-invite-preview.png` });
+  await dee.fill("#register-form input[name=display_name]", "Dee Joiner");
+  await dee.fill("#register-form input[name=username]", "dee");
+  await dee.fill("#register-form input[name=password]", "correct horse battery");
+  await dee.click("#signin-submit");
+  await dee.waitForSelector("#sidebar .conv.active", { timeout: 15000 });
+  await context.close();
+});
+await step("A bad code says so before the form is sent", async () => {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const lost = await context.newPage();
+  await lost.goto(base + "/?invite=ABCDEFGHIJKLMNOPQRST");
+  await lost.locator("#invite-preview .error").waitFor({ timeout: 8000 });
+  await context.close();
+});
 await bob.screenshot({ path: `${shots}/15-bob.png` });
+// Addresses (D51).
+const route = /^\/web\/w\/[0-9a-f-]{36}\/c\/[0-9a-f-]{36}$/;
+const placeOf = (page) => new URL(page.url()).pathname;
+await step("Choosing a channel puts it in the address; a reload keeps the place", async () => {
+  await bob.locator("#sidebar .conv", { hasText: "plans" }).click();
+  await bob.waitForFunction(() => /\/c\/[0-9a-f-]{36}$/.test(location.pathname));
+  if (!route.test(placeOf(bob))) throw new Error("address: " + placeOf(bob));
+  const before = placeOf(bob);
+  await bob.reload();
+  await bob.locator("#sidebar .conv.active", { hasText: "plans" }).waitFor({ timeout: 15000 });
+  if (placeOf(bob) !== before) throw new Error("after reload: " + placeOf(bob));
+});
+await step("Back and forward move between channels", async () => {
+  const plans = placeOf(bob);
+  await bob.locator("#sidebar .conv:not(.active)").first().click();
+  await bob.waitForFunction((was) => location.pathname !== was, plans);
+  const other = placeOf(bob);
+  await bob.goBack();
+  await bob.locator("#sidebar .conv.active", { hasText: "plans" }).waitFor({ timeout: 8000 });
+  if (placeOf(bob) !== plans) throw new Error("back: " + placeOf(bob));
+  await bob.goForward();
+  await bob.waitForFunction((want) => location.pathname === want, other);
+});
+await step("A copied message link opens that message after signing in", async () => {
+  await bob.locator("#sidebar .conv", { hasText: "plans" }).click();
+  await bob.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: base });
+  const row = bob.locator(".msg", { hasText: "ship the web client" });
+  await row.hover();
+  await row.locator(".msg-actions [data-action=copy-message-link]").click();
+  const link = await bob.evaluate(() => navigator.clipboard.readText());
+  if (!/\/web\/w\/[0-9a-f-]{36}\/c\/[0-9a-f-]{36}\/m\/[0-9a-f-]{36}$/.test(link)) throw new Error("link: " + link);
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const guest = await context.newPage();
+  await guest.goto(link);
+  await guest.fill("input[name=username]", "ada");
+  await guest.fill("input[name=password]", "a brand new password");
+  await guest.click("#signin-submit");
+  await guest.locator(".msg", { hasText: "ship the web client" }).waitFor({ timeout: 15000 });
+  if (!placeOf(guest).includes("/m/")) throw new Error("link lost: " + placeOf(guest));
+  await context.close();
+});
+await step("An address that is nothing shows the default and fixes the address", async () => {
+  const nil = "00000000-0000-0000-0000-000000000000";
+  await bob.goto(`${base}/web/w/${nil}/c/${nil}`);
+  await bob.locator("#sidebar .conv.active").waitFor({ timeout: 15000 });
+  await bob.waitForFunction(() => /\/c\/[0-9a-f-]{36}$/.test(location.pathname) && !location.pathname.includes("00000000-0000"));
+});
+await step("Workspace settings: Ada sets the look and a logo; Bob sees it live and has no settings", async () => {
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
+  const scheme = (page) => page.evaluate(() => document.documentElement.getAttribute("data-scheme"));
+  await ada.click(".sb-head .ws");
+  await ada.click("#popover [data-action=settings]");
+  await ada.locator("#settings-form").waitFor({ timeout: 5000 });
+  await ada.screenshot({ path: `${shots}/30-settings-general.png` });
+  await ada.click(".dialog [data-action=settings][data-page=branding]");
+  await ada.locator("#branding-form").waitFor({ timeout: 5000 });
+  // A preset shows on the whole page at once, before anything is saved.
+  await ada.click(".preset >> text=Midnight");
+  if ((await scheme(ada)) !== "dark") throw new Error("preview did not apply");
+  await ada.screenshot({ path: `${shots}/31-settings-branding-preview.png` });
+  // An unreadable choice says why and is not saved.
+  await ada.fill("[data-for='light.text']", "#fdfdfd");
+  await ada.locator("#dlg-status .error", { hasText: "contrast" }).waitFor({ timeout: 5000 });
+  await ada.fill("[data-for='light.text']", "#0b1218");
+  await ada.click("#branding-form button[type=submit]");
+  await bob.waitForFunction(() => document.documentElement.getAttribute("data-scheme") === "dark", null, { timeout: 8000 });
+  // A wordmark replaces the name in the side rail, for Bob as well.
+  const [chooser] = await Promise.all([ada.waitForEvent("filechooser"), ada.click("[data-action=logo-pick][data-kind=wordmark]")]);
+  await chooser.setFiles({ name: "logo.png", mimeType: "image/png", buffer: png });
+  await bob.locator("#sidebar .ws-wordmark").waitFor({ timeout: 8000 });
+  await ada.locator("#brand-logos [data-action=logo-remove][data-kind=wordmark]").waitFor({ timeout: 8000 });
+  await bob.screenshot({ path: `${shots}/32-branded-bob.png` });
+  // Bob is a member: no settings in his workspace menu.
+  await bob.click(".sb-head .ws");
+  await bob.locator("#popover .menu").waitFor();
+  if (await bob.locator("#popover [data-action=settings]").count()) throw new Error("a member was offered settings");
+  await bob.click(".sb-head .ws");
+  // Put it back.
+  await ada.click("[data-action=logo-remove][data-kind=wordmark]");
+  await bob.locator("#sidebar .ws-wordmark").waitFor({ state: "detached", timeout: 8000 });
+  await ada.click("[data-action=brand-reset]");
+  await ada.click("#branding-form button[type=submit]");
+  await bob.waitForFunction(() => !document.documentElement.hasAttribute("data-scheme"), null, { timeout: 8000 });
+  await ada.click(".dialog [data-action=close-dialog]");
+});
 await step("A phone-sized window: the sidebar slides over", async () => {
   await bob.setViewportSize({ width: 390, height: 760 });
   await bob.waitForTimeout(400);

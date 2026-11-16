@@ -9,6 +9,7 @@ pub(crate) mod dialogs;
 pub(crate) mod document;
 pub(crate) mod html;
 pub(crate) mod icons;
+pub(crate) mod settings;
 pub(crate) mod sidebar;
 pub(crate) mod signin;
 pub(crate) mod suggest;
@@ -21,6 +22,48 @@ use lazy_domain::{ConversationId, ConversationKind, MessageId, UserId};
 use lazy_protocol::api::paths;
 
 use html::{esc, initials, push, tint};
+
+/// True on Apple platforms, where the command key is Cmd, not Ctrl. Native builds (the unit
+/// tests) report `false`.
+fn is_apple_platform() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let Some(navigator) = web_sys::window().map(|w| w.navigator()) else {
+            return false;
+        };
+        let platform = navigator.platform().unwrap_or_default();
+        let platform = if platform.is_empty() {
+            navigator.user_agent().unwrap_or_default()
+        } else {
+            platform
+        };
+        ["Mac", "iPhone", "iPad"]
+            .iter()
+            .any(|n| platform.contains(n))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        false
+    }
+}
+
+/// The Jump to shortcut for running text and tooltips: `⌘K` or `Ctrl+K`.
+pub(crate) fn jump_key_plain() -> &'static str {
+    if is_apple_platform() {
+        "⌘K"
+    } else {
+        "Ctrl+K"
+    }
+}
+
+/// The Jump to shortcut for the keycap in the sidebar: `⌘K` or `Ctrl K`.
+pub(crate) fn jump_key_kbd() -> &'static str {
+    if is_apple_platform() {
+        "⌘K"
+    } else {
+        "Ctrl K"
+    }
+}
 
 /// A dialog over the page.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,6 +83,32 @@ pub(crate) enum Dialog {
     },
     /// The person's own account: their profile, or their password.
     Account(AccountPage),
+    /// The workspace's name, rules, and look (admins and owners).
+    Settings(SettingsPage),
+}
+
+/// A page of the workspace settings dialog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SettingsPage {
+    General,
+    Branding,
+}
+
+impl SettingsPage {
+    pub(crate) fn id(self) -> &'static str {
+        match self {
+            SettingsPage::General => "general",
+            SettingsPage::Branding => "branding",
+        }
+    }
+
+    pub(crate) fn parse(id: &str) -> Option<SettingsPage> {
+        match id {
+            "general" => Some(SettingsPage::General),
+            "branding" => Some(SettingsPage::Branding),
+            _ => None,
+        }
+    }
 }
 
 /// A page of the account dialog.
@@ -77,6 +146,8 @@ impl Dialog {
             Dialog::Switcher { .. } => "switcher",
             Dialog::Account(AccountPage::Profile) => "account-profile",
             Dialog::Account(AccountPage::Security) => "account-security",
+            Dialog::Settings(SettingsPage::General) => "settings-general",
+            Dialog::Settings(SettingsPage::Branding) => "settings-branding",
         }
     }
 }
@@ -114,6 +185,34 @@ pub(crate) struct Suggesting {
     pub highlighted: usize,
 }
 
+/// The three things a person can do on the sign-in screen.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum AuthPath {
+    #[default]
+    SignIn,
+    /// Join a workspace with an invitation code.
+    Join,
+    /// Make an account to set up a workspace of their own.
+    Create,
+}
+
+/// The steps after a workspace owner makes an account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Setup {
+    Name,
+    Invite,
+}
+
+/// An invitation emailed from the setup step, for the list under the form.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Emailed {
+    pub id: lazy_domain::InvitationId,
+    pub email: String,
+    /// The server sent it. When not, `link` is what to send by hand.
+    pub sent: bool,
+    pub link: String,
+}
+
 /// The page's own state.
 #[derive(Debug, Default)]
 pub(crate) struct Ui {
@@ -124,8 +223,27 @@ pub(crate) struct Ui {
     pub menu: Option<Menu>,
     /// The message the composer is editing instead of writing a new one.
     pub editing: Option<(ConversationId, MessageId)>,
-    /// The sign-in screen shows the registration form.
-    pub registering: bool,
+    /// Which of the sign-in screen's three paths is showing.
+    pub path: AuthPath,
+    /// What was typed into the sign-in fields before a path change redrew the card.
+    pub draft: std::collections::HashMap<&'static str, String>,
+    /// The path button to put focus back on after a path change redraws the card.
+    pub focus_path: Option<String>,
+    /// An invitation code from the page's address, asked about once the form is up.
+    pub invite: String,
+    pub invite_to_preview: bool,
+    /// The look the server shows before sign-in, when the workspace's owners chose to (D53).
+    pub sign_in_brand: Option<lazy_domain::branding::WorkspaceBranding>,
+    /// The server has been asked how it takes accounts.
+    pub server_asked: bool,
+    /// The person just made an account to set up a workspace: the guided steps, if any.
+    pub setup: Option<Setup>,
+    /// A setup step was sent and its answer has not been seen.
+    pub setup_sent: bool,
+    /// The link anyone can use (7 days), kept apart from the one-person links that are emailed.
+    pub setup_link: Option<String>,
+    /// Invitations emailed in the invite step, oldest first.
+    pub setup_emailed: Vec<Emailed>,
     /// The sidebar is open over the conversation (narrow screens).
     pub sidebar_open: bool,
     /// A password change was sent and its answer has not been seen.
@@ -206,21 +324,19 @@ pub(crate) fn header(core: &ClientCore, id: ConversationId) -> String {
     if let Some(partner) = direct_partner(core, id) {
         out.push_str(&presence_dot(core, partner));
     }
-    push!(out, "{}</h1>", esc(&conversation_name(core, id)));
+    if conversation.kind == ConversationKind::Channel
+        && conversation.visibility == lazy_domain::ChannelVisibility::Private
+    {
+        push!(
+            out,
+            "<span class=\"hd-lock\" title=\"Private channel\">{}<span class=\"sr-only\">Private channel: </span></span>",
+            icons::icon("lock")
+        );
+    }
     push!(
         out,
-        "<button type=\"button\" class=\"icon star{}\" data-action=\"favorite\" data-conv=\"{id}\" aria-pressed=\"{favorite}\" title=\"{}\">{}</button>",
-        if favorite { " on" } else { "" },
-        if favorite {
-            "Remove from favorites"
-        } else {
-            "Add to favorites"
-        },
-        if favorite {
-            icons::icon("star-filled")
-        } else {
-            icons::icon("star")
-        }
+        "<span class=\"hd-name\">{}</span></h1>",
+        esc(&conversation_name(core, id))
     );
     if let Some(topic) = conversation.topic.as_deref().filter(|t| !t.is_empty()) {
         push!(
@@ -250,6 +366,17 @@ pub(crate) fn header(core: &ClientCore, id: ConversationId) -> String {
             conversation.member_count
         );
     }
+    push!(
+        out,
+        "<button type=\"button\" class=\"icon star{}\" data-action=\"favorite\" data-conv=\"{id}\" aria-pressed=\"{favorite}\" title=\"{}\" aria-label=\"Star\">{}</button>",
+        if favorite { " on" } else { "" },
+        if favorite { "Unstar" } else { "Star" },
+        if favorite {
+            icons::icon("star-filled")
+        } else {
+            icons::icon("star")
+        }
+    );
     push!(
         out,
         "<button type=\"button\" class=\"icon\" data-action=\"conversation-menu\" data-conv=\"{id}\" aria-label=\"More\">{}</button>",
@@ -504,6 +631,7 @@ pub(crate) mod testing {
                     id: workspace,
                     name: "Lazy".to_owned(),
                     settings: Default::default(),
+                    branding: Default::default(),
                 },
                 role: WorkspaceRole::Member,
                 conversations: vec![channel, dm],
@@ -555,11 +683,11 @@ mod tests {
     fn the_header_names_the_conversation_and_escapes_its_topic() {
         let world = testing::world();
         let html = header(&world.core, world.general);
-        assert!(html.contains("#general</h1>"), "{html}");
+        assert!(html.contains("#general</span></h1>"), "{html}");
         assert!(html.contains("Say &lt;hi&gt;"), "{html}");
         assert!(!html.contains("<hi>"));
         let html = header(&world.core, world.direct);
-        assert!(html.contains("Bo</h1>"), "{html}");
+        assert!(html.contains("Bo</span></h1>"), "{html}");
     }
 
     #[test]

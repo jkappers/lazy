@@ -255,6 +255,7 @@ impl Cast {
                 id,
                 name: name.into(),
                 settings: Default::default(),
+                branding: Default::default(),
             },
             role: WorkspaceRole::Member,
             conversations: vec![Conversation {
@@ -479,6 +480,7 @@ impl Cast {
                     id: self.workspace,
                     name: "Lazy".into(),
                     settings: self.workspace_settings.get(),
+                    branding: Default::default(),
                 },
                 role: match self.emoji_mode.get() {
                     EmojiMode::Populated => WorkspaceRole::Owner,
@@ -2104,6 +2106,7 @@ fn invite(
         max_uses: max,
         uses,
         state,
+        invitee_email: None,
     }
 }
 
@@ -5033,6 +5036,7 @@ fn first_run_as(
                     id: cast.workspace,
                     name: "Acme Design".into(),
                     settings: Default::default(),
+                    branding: Default::default(),
                 },
             )),
         },
@@ -5059,8 +5063,10 @@ fn first_run_as(
                         max_uses: Some(25),
                         uses: 0,
                         state: lazy_protocol::InvitationState::Active,
+                        invitee_email: None,
                     },
                     code: lazy_protocol::InviteCode::new("K7QM4TXD9BWPH2VAZX3C"),
+                    emailed: false,
                 },
             )),
         },
@@ -9901,6 +9907,7 @@ fn main() {
                             lazy_protocol::CreatedInvitation {
                                 invitation,
                                 code: lazy_protocol::InviteCode::new("Qx7mR2vB9tLw3KpZ8cYd5N"),
+                                emailed: false,
                             },
                         )),
                     },

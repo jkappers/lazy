@@ -12,6 +12,9 @@ use crate::notify::LoadStatus;
 pub struct CreatedInvite {
     pub invitation: Invitation,
     pub code: InviteCode,
+    /// The server emailed the link to `invitation.invitee_email`. False when it was made as a
+    /// link, or the email could not be sent (share the link by hand).
+    pub emailed: bool,
 }
 
 /// The workspace's invitations, newest first (what the server lists: created in the last 30 days,

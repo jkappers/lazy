@@ -32,7 +32,7 @@ use lazy_protocol::api::paths;
 use lazy_protocol::{
     LoginRequest, RegisterRequest, SessionResponse, SessionToken, WebSessionResponse,
 };
-use tower_http::services::ServeDir;
+use tower_http::services::{ServeDir, ServeFile};
 use tower_http::set_header::SetResponseHeaderLayer;
 
 use crate::accounts;
@@ -46,7 +46,7 @@ const COOKIE_MAX_AGE_SECS: u64 = 30 * 24 * 60 * 60;
 /// `wasm-unsafe-eval` to be compiled; nothing else is evaluated.
 const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; \
      style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; \
-     manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+     manifest-src 'self'; base-uri 'self'; form-action 'none'; frame-ancestors 'none'";
 
 /// The session token in the request's cookie, if it has one.
 pub(crate) fn session_cookie(headers: &HeaderMap) -> Option<&str> {
@@ -169,20 +169,23 @@ fn require_web_client(headers: &HeaderMap) -> Result<(), AppError> {
 
 pub(crate) async fn login(
     State(state): State<AppState>,
+    crate::throttle::ClientAddr(address): crate::throttle::ClientAddr,
     headers: HeaderMap,
     crate::http::ApiJson(request): crate::http::ApiJson<LoginRequest>,
-) -> Result<Response, AppError> {
+) -> Result<Response, crate::throttle::Gated> {
     require_web_client(&headers)?;
-    let session = accounts::login(&state, request).await?;
+    let session = crate::throttle::limited_login(&state, address, request).await?;
     Ok(signed_in(&headers, session))
 }
 
 pub(crate) async fn register(
     State(state): State<AppState>,
+    crate::throttle::ClientAddr(address): crate::throttle::ClientAddr,
     headers: HeaderMap,
     crate::http::ApiJson(request): crate::http::ApiJson<RegisterRequest>,
-) -> Result<Response, AppError> {
+) -> Result<Response, crate::throttle::Gated> {
     require_web_client(&headers)?;
+    state.integrations.throttle.register_attempt(address)?;
     let session = accounts::register(&state, request).await?;
     Ok(signed_in(&headers, session))
 }
@@ -237,7 +240,11 @@ pub(crate) fn files(web_dir: Option<PathBuf>) -> Router<AppState> {
                 HeaderValue::from_static("no-cache"),
             ))
     };
-    let served = headers(Router::new().nest_service(&app, ServeDir::new(dir).precompressed_gzip()));
+    // A path that is no file is a route of the page (D51): it gets the page, with 200.
+    let page = ServeFile::new(dir.join("index.html"));
+    let served = headers(
+        Router::new().nest_service(&app, ServeDir::new(dir).precompressed_gzip().fallback(page)),
+    );
     Router::new()
         .route(
             paths::WEB_APP,

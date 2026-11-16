@@ -237,6 +237,7 @@ mod tests {
             max_uses: Some(5),
             uses: 2,
             state,
+            invitee_email: None,
         }
     }
 

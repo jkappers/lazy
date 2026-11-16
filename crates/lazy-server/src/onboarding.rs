@@ -15,6 +15,7 @@
 //! 100 bits, which is what keeps it from being guessed.
 
 use lazy_domain::DisplayName;
+use lazy_domain::branding::WorkspaceBranding;
 use lazy_domain::workspace::{
     RegistrationPolicy, WorkspaceSettings, canonical_invite_code, invite_code_is_wellformed,
 };
@@ -35,19 +36,27 @@ struct DefaultWorkspace {
     id: Uuid,
     name: String,
     settings: WorkspaceSettings,
+    branding: WorkspaceBranding,
 }
 
 async fn default_workspace(pool: &PgPool) -> Result<Option<DefaultWorkspace>, AppError> {
-    let row: Option<(Uuid, String, sqlx::types::Json<WorkspaceSettings>)> = sqlx::query_as(
-        "SELECT id, name, settings FROM workspaces WHERE created_by IS NULL \
+    type Row = (
+        Uuid,
+        String,
+        sqlx::types::Json<WorkspaceSettings>,
+        sqlx::types::Json<WorkspaceBranding>,
+    );
+    let row: Option<Row> = sqlx::query_as(
+        "SELECT id, name, settings, branding FROM workspaces WHERE created_by IS NULL \
          ORDER BY created_at, id LIMIT 1",
     )
     .fetch_optional(pool)
     .await?;
-    Ok(row.map(|(id, name, settings)| DefaultWorkspace {
+    Ok(row.map(|(id, name, settings, branding)| DefaultWorkspace {
         id,
         name,
         settings: settings.0,
+        branding: branding.0,
     }))
 }
 
@@ -92,11 +101,40 @@ pub async fn server_info(state: &AppState) -> Result<ServerInfoResponse, AppErro
             }
         },
     };
+    // The owners' choice to show their look before sign-in (D53). The name stays hidden (D29).
+    let branding = default
+        .as_ref()
+        .map(|default| default.branding)
+        .filter(|branding| branding.show_on_sign_in);
     Ok(ServerInfoResponse {
         protocol_version: PROTOCOL_VERSION,
         registration,
         setup_code_required,
+        branding,
     })
+}
+
+/// `GET /v1/server/logo/{kind}`: a logo of the default workspace, only while its branding is
+/// shown on the sign-in screen. Otherwise the same `not_found` as for a logo that is not set.
+pub async fn server_logo(
+    state: &AppState,
+    kind: lazy_domain::branding::LogoKind,
+    requested_version: Option<u32>,
+    headers: &axum::http::HeaderMap,
+) -> Result<axum::response::Response, AppError> {
+    let default = default_workspace(&state.pool)
+        .await?
+        .filter(|default| default.branding.show_on_sign_in)
+        .ok_or_else(|| AppError::not_found("logo not found"))?;
+    crate::branding::serve(
+        &state.pool,
+        lazy_domain::WorkspaceId::from_uuid(default.id),
+        kind,
+        requested_version,
+        headers,
+        "public",
+    )
+    .await
 }
 
 /// `POST /v1/invitations/preview`.

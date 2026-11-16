@@ -95,6 +95,7 @@ async fn nothing_typed_and_no_secret_reaches_a_log_line(pool: PgPool) {
             registration: RegistrationPolicy::InviteOnly,
             channel_creation: ChannelCreationPolicy::Everyone,
         }),
+        branding: None,
     });
     alice
         .wait_until("invitation-only", |core| {
@@ -252,6 +253,7 @@ async fn nothing_typed_and_no_secret_reaches_a_log_line(pool: PgPool) {
     carol.act(Input::UpdateWorkspace {
         name: Some("name-needle-1123".to_owned()),
         settings: None,
+        branding: None,
     });
     carol
         .wait_until("a refusal", |core| {

@@ -1,5 +1,6 @@
 //! Request and response bodies for the HTTP API, and the route table.
 
+use lazy_domain::branding::WorkspaceBranding;
 use lazy_domain::connector::ConnectorProvider;
 use lazy_domain::notification::{
     ConversationNotificationPrefs, NotificationSettings, NotifyLevel, UserStatus,
@@ -17,6 +18,7 @@ use crate::{InviteCode, Password, SessionToken};
 
 /// Route paths. `*_ROUTE` constants are Axum route patterns; the functions build concrete paths.
 pub mod paths {
+    use lazy_domain::branding::LogoKind;
     use lazy_domain::connector::ConnectorProvider;
     use lazy_domain::{
         AttachmentId, ConversationId, EmojiId, GroupId, InvitationId, MessageId, OperationId,
@@ -122,6 +124,13 @@ pub mod paths {
     /// `PUT` creates a workspace with the id in the path (idempotent), `PATCH` changes its name or
     /// settings (admins and owners).
     pub const WORKSPACE_ROUTE: &str = "/v1/workspaces/{workspace_id}";
+    /// `PUT` sets a logo (`mark` or `wordmark`) from the image in the request body, `DELETE`
+    /// removes it (admins and owners); `GET` serves it to members, with `?v=` the version in the
+    /// workspace's branding.
+    pub const WORKSPACE_LOGO_ROUTE: &str = "/v1/workspaces/{workspace_id}/logo/{kind}";
+    /// `GET` a logo of the default workspace without signing in, only when its branding is shown
+    /// on the sign-in screen (otherwise `404`).
+    pub const SERVER_LOGO_ROUTE: &str = "/v1/server/logo/{kind}";
     /// `PUT` sets a person's role.
     pub const PERSON_ROLE_ROUTE: &str = "/v1/workspaces/{workspace_id}/people/{user_id}/role";
     /// `PUT` deactivates a person's membership of the workspace, or reactivates it.
@@ -314,6 +323,22 @@ pub mod paths {
 
     pub fn workspace(workspace_id: WorkspaceId) -> String {
         format!("/v1/workspaces/{workspace_id}")
+    }
+
+    pub fn workspace_logo(workspace_id: WorkspaceId, kind: LogoKind, version: u32) -> String {
+        format!(
+            "/v1/workspaces/{workspace_id}/logo/{}?v={version}",
+            kind.as_str()
+        )
+    }
+
+    /// Where a logo is set or removed (no version: it is not cached).
+    pub fn workspace_logo_upload(workspace_id: WorkspaceId, kind: LogoKind) -> String {
+        format!("/v1/workspaces/{workspace_id}/logo/{}", kind.as_str())
+    }
+
+    pub fn server_logo(kind: LogoKind, version: u32) -> String {
+        format!("/v1/server/logo/{}?v={version}", kind.as_str())
     }
 
     pub fn person_role(workspace_id: WorkspaceId, user_id: UserId) -> String {
@@ -668,6 +693,11 @@ pub struct ServerInfoResponse {
     /// invitation code goes). False once the workspace has a member.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub setup_code_required: bool,
+    /// The default workspace's branding, present only when its owners chose to show it before
+    /// sign-in ([`WorkspaceBranding::show_on_sign_in`], D53). Its logos are at
+    /// [`paths::SERVER_LOGO_ROUTE`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branding: Option<WorkspaceBranding>,
 }
 
 /// What a code is for.
@@ -738,6 +768,9 @@ pub struct Workspace {
     pub name: String,
     #[serde(default)]
     pub settings: WorkspaceSettings,
+    /// The workspace's colors and logos (D53). The default is the built-in look.
+    #[serde(default)]
+    pub branding: WorkspaceBranding,
 }
 
 /// A channel, a direct conversation, or a group conversation.
@@ -2180,6 +2213,11 @@ pub struct SavedPage {
 pub struct UpdateWorkspaceRequest {
     pub name: Option<WorkspaceName>,
     pub settings: Option<WorkspaceSettings>,
+    /// The new look (D53). Refused as `invalid` when a palette is unreadable
+    /// ([`WorkspaceBranding::validate`]). The logo versions in it are ignored: only an upload or a
+    /// removal changes a logo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branding: Option<WorkspaceBranding>,
 }
 
 /// Response of `PATCH /v1/workspaces/{id}`: the workspace as it now stands.
@@ -2230,6 +2268,9 @@ pub struct Invitation {
     pub max_uses: Option<u32>,
     pub uses: u32,
     pub state: InvitationState,
+    /// The address it was emailed to (D52), if it was. Not a check on who may use it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invitee_email: Option<String>,
 }
 
 /// `POST /v1/workspaces/{id}/invitations`. Admins and owners. `expires_in_secs` is between
@@ -2241,13 +2282,25 @@ pub struct Invitation {
 pub struct CreateInvitationRequest {
     pub expires_in_secs: Option<u64>,
     pub max_uses: Option<u32>,
+    /// Email the link to this address (D52). The invitation is then single-use (`max_uses` must
+    /// be unset or 1) and the response says whether the email went out. At most
+    /// `MAX_EMAIL_LEN` characters, one address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
 }
 
+/// The longest address an invitation is emailed to.
+pub const MAX_EMAIL_LEN: usize = 254;
+
 /// Response of `POST .../invitations`: the invitation and its code, which is shown only now.
+/// `emailed` is true when a request with `email` was sent (the invitation exists either way, and
+/// the code can be shared by hand when the email could not be sent).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreatedInvitation {
     pub invitation: Invitation,
     pub code: InviteCode,
+    #[serde(default)]
+    pub emailed: bool,
 }
 
 /// Response of `GET .../invitations`: every invitation of the workspace that was created in the
@@ -3527,6 +3580,7 @@ mod tests {
                 registration: lazy_domain::workspace::RegistrationPolicy::InviteOnly,
                 channel_creation: lazy_domain::workspace::ChannelCreationPolicy::AdminsOnly,
             }),
+            branding: None,
         };
         let json = serde_json::to_string(&request).unwrap();
         assert_eq!(
@@ -3557,6 +3611,7 @@ mod tests {
             max_uses: Some(5),
             uses: 1,
             state: InvitationState::UsedUp,
+            invitee_email: Some("a@example.com".into()),
         };
         let json = serde_json::to_string(&InvitationList {
             invitations: vec![invitation.clone()],
@@ -3572,8 +3627,14 @@ mod tests {
         let created = CreatedInvitation {
             invitation,
             code: InviteCode::new("abcdefghijklmnopqrstuvwxyz"),
+            emailed: true,
         };
-        assert!(!format!("{created:?}").contains("abcdefghijklmnop"));
+        assert!(!format!("{created:?}").contains("abcdefghijklmnop")); // An older server or client omits the new fields.
+        let old = r#"{"invitation":{"id":"00000000-0000-0000-0000-000000000001","workspace_id":"00000000-0000-0000-0000-000000000002","created_by":"00000000-0000-0000-0000-000000000003","created_at":"2026-01-01T00:00:00Z","expires_at":"2026-01-08T00:00:00Z","max_uses":null,"uses":0,"state":"active"},"code":"abcdefghijklmnopqrstuvwxyz"}"#;
+        let old: CreatedInvitation = serde_json::from_str(old).unwrap();
+        assert!(!old.emailed && old.invitation.invitee_email.is_none());
+        let request = serde_json::to_string(&CreateInvitationRequest::default()).unwrap();
+        assert!(!request.contains("email"));
     }
 
     #[test]
@@ -3582,6 +3643,7 @@ mod tests {
             protocol_version: 14,
             registration: ServerRegistration::InviteOnly,
             setup_code_required: false,
+            branding: None,
         };
         let json = serde_json::to_string(&info).unwrap();
         assert_eq!(

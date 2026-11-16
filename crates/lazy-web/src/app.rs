@@ -33,10 +33,11 @@ use web_sys::{
     Document, Element, Event, HtmlElement, HtmlInputElement, HtmlTextAreaElement, KeyboardEvent,
 };
 
+use crate::route::Route;
 use crate::runtime::Runtime;
 use crate::view::time::BrowserClock;
 use crate::view::timeline::{Place, Row};
-use crate::view::{self, Dialog, Menu, PickerFor, Suggesting, Ui};
+use crate::view::{self, AuthPath, Dialog, Menu, PickerFor, Setup, Suggesting, Ui};
 
 /// How often the core is told the time when nothing else happens.
 const CLOCK_EVERY_MS: i32 = 30_000;
@@ -49,7 +50,14 @@ const EDGE: i32 = 48;
 enum Screen {
     None,
     Splash(String),
-    SignIn { registering: bool },
+    SignIn {
+        path: AuthPath,
+        facts: Option<lazy_client_core::ServerFacts>,
+    },
+    /// Signed in, in no workspace: enter an invitation code.
+    NoWorkspace,
+    /// The guided steps after an owner makes an account.
+    Setup(Setup, Option<String>, Vec<view::Emailed>),
     Shell,
 }
 
@@ -84,8 +92,23 @@ pub(crate) struct App {
     page: RefCell<Page>,
     /// A channel joined from the directory, to open once the core has it.
     open_when_joined: Cell<Option<ConversationId>>,
+    /// A route from the address (opened page, back/forward) still to be shown, once signed in.
+    pending_route: Cell<Option<Route>>,
+    /// The next address change replaces the entry instead of adding one (it follows the address).
+    replace_url: Cell<bool>,
+    /// The open thread added a history entry, so Back (or the phone shell's back) can close it.
+    thread_pushed: Cell<bool>,
+    /// A selector to focus once the next drawing is done (a menu or the drawer closed: focus goes
+    /// back to what opened it, which the redraw replaced).
+    focus_after: Cell<Option<&'static str>>,
+    /// The address has been brought in line with the page at least once.
+    url_synced: Cell<bool>,
     /// Which composer the file chooser is for.
     attach_target: Cell<Option<ComposerTarget>>,
+    /// Which logo the logo chooser is for.
+    attach_logo: Cell<Option<lazy_domain::branding::LogoKind>>,
+    /// The look on the page now: its stylesheet, forced scheme, and logo versions.
+    applied_brand: RefCell<Option<AppliedBrand>>,
     /// Where the emoji picker was opened, to place it.
     picker_anchor: RefCell<Option<Element>>,
 }
@@ -98,6 +121,14 @@ fn app() -> Option<Rc<App>> {
     APP.with(|app| app.borrow().clone())
 }
 
+/// The look the server shows before sign-in, or none (D53). Drawn only while signed out.
+pub(crate) fn server_branding(branding: Option<lazy_domain::branding::WorkspaceBranding>) {
+    if let Some(app) = app() {
+        app.ui.borrow_mut().sign_in_brand = branding;
+        app.request_frame();
+    }
+}
+
 /// Queues an input for the core and handles the queue.
 pub(crate) fn dispatch(input: Input) {
     if let Some(app) = app() {
@@ -105,10 +136,142 @@ pub(crate) fn dispatch(input: Input) {
     }
 }
 
+/// The code in what a person typed or pasted: a whole invite link works as well as the code.
+fn invite_code_from(text: &str) -> String {
+    let text = text.trim();
+    match text.split_once("invite=") {
+        Some((_, rest)) => rest
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+            .collect(),
+        None => text.to_owned(),
+    }
+}
+
 fn document() -> Document {
     web_sys::window()
         .and_then(|window| window.document())
         .expect("a document")
+}
+
+/// What the page shows of the workspace's branding.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AppliedBrand {
+    css: String,
+    scheme: Option<&'static str>,
+    logos: (u32, u32),
+    title: Option<String>,
+}
+
+thread_local! {
+    /// The workspace's stylesheets: `brand` (saved) and `preview` (being edited), in that order.
+    static SHEETS: RefCell<HashMap<&'static str, JsValue>> = RefCell::new(HashMap::new());
+}
+
+/// Sets, or with `None` removes, one of the workspace's stylesheets. They are constructed
+/// stylesheets adopted by the document, because the page's content security policy allows no
+/// inline `<style>` (D47); adopted sheets come after the page's own, so they override it.
+fn set_sheet(name: &'static str, css: Option<&str>) {
+    use js_sys::{Array, Function, Reflect};
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    SHEETS.with(|sheets| {
+        let mut sheets = sheets.borrow_mut();
+        match css {
+            Some(css) => {
+                if !sheets.contains_key(name) {
+                    let made = Reflect::get(&window, &"CSSStyleSheet".into())
+                        .ok()
+                        .and_then(|ctor| ctor.dyn_into::<Function>().ok())
+                        .and_then(|ctor| Reflect::construct(&ctor, &Array::new()).ok());
+                    match made {
+                        Some(sheet) => {
+                            sheets.insert(name, sheet);
+                        }
+                        // A browser without constructable stylesheets keeps the built-in look.
+                        None => return,
+                    }
+                }
+                if let Some(sheet) = sheets.get(name)
+                    && let Some(replace) = Reflect::get(sheet, &"replaceSync".into())
+                        .ok()
+                        .and_then(|f| f.dyn_into::<Function>().ok())
+                {
+                    let _ = replace.call1(sheet, &JsValue::from_str(css));
+                }
+            }
+            None => {
+                sheets.remove(name);
+            }
+        }
+        let adopted = Array::new();
+        for key in ["brand", "preview"] {
+            if let Some(sheet) = sheets.get(key) {
+                adopted.push(sheet);
+            }
+        }
+        let _ = Reflect::set(&document(), &"adoptedStyleSheets".into(), &adopted);
+    });
+}
+
+fn set_scheme(scheme: Option<&str>) {
+    if let Some(root) = document().document_element() {
+        match scheme {
+            Some(scheme) => {
+                let _ = root.set_attribute("data-scheme", scheme);
+            }
+            None => {
+                let _ = root.remove_attribute("data-scheme");
+            }
+        }
+    }
+}
+
+/// Puts a look on the page: its stylesheet, and the forced color scheme (or none, to follow the
+/// system). The built-in stylesheet stays; this one overrides its colors.
+fn set_look(css: &str, scheme: Option<&str>) {
+    set_sheet("brand", Some(css));
+    set_scheme(scheme);
+}
+
+/// Shows a look that is not saved yet, over the saved one; `None` takes it away and goes back to
+/// the saved look's scheme.
+fn set_preview(look: Option<(String, Option<&'static str>)>, saved: Option<&'static str>) {
+    match look {
+        Some((css, scheme)) => {
+            set_sheet("preview", Some(&css));
+            set_scheme(scheme);
+        }
+        None => {
+            set_sheet("preview", None);
+            set_scheme(saved);
+        }
+    }
+}
+
+/// Colors the preset swatches: `data-colors` holds three colors, which the page's content
+/// security policy does not let an inline `style` attribute carry, so they are set through the
+/// element's style object instead.
+fn paint_swatches(root: &Element) {
+    let Ok(swatches) = root.query_selector_all(".swatch[data-colors]") else {
+        return;
+    };
+    for index in 0..swatches.length() {
+        if let Some(swatch) = swatches
+            .item(index)
+            .and_then(|n| n.dyn_into::<HtmlElement>().ok())
+            && let Some(colors) = swatch.get_attribute("data-colors")
+        {
+            let parts: Vec<&str> = colors.split(',').collect();
+            if let [a, b, c] = parts[..] {
+                let _ = swatch.style().set_property(
+                    "background",
+                    &format!("linear-gradient(90deg,{a} 0 33%,{b} 33% 66%,{c} 66%)"),
+                );
+            }
+        }
+    }
 }
 
 fn by_id(id: &str) -> Option<Element> {
@@ -149,7 +312,14 @@ pub(crate) fn start() {
             shown_editing: None,
         }),
         open_when_joined: Cell::new(None),
+        pending_route: Cell::new(None),
+        replace_url: Cell::new(false),
+        thread_pushed: Cell::new(false),
+        focus_after: Cell::new(None),
+        url_synced: Cell::new(false),
         attach_target: Cell::new(None),
+        attach_logo: Cell::new(None),
+        applied_brand: RefCell::new(None),
         picker_anchor: RefCell::new(None),
     });
     let runtime = Runtime::new(Rc::new(dispatch));
@@ -157,12 +327,43 @@ pub(crate) fn start() {
     *app.runtime.borrow_mut() = Some(runtime);
     APP.with(|slot| *slot.borrow_mut() = Some(app.clone()));
     listen();
+    // Start in the look last shown, until the workspace says what it is now.
+    // A page that will ask for a sign-in starts in what strangers are shown, not in a past
+    // member's look (D54).
+    let cached = if startup.session_restored {
+        crate::store::branding()
+    } else {
+        crate::store::signin_brand().unwrap_or_default()
+    };
+    set_look(&cached.css(), cached.scheme.forced());
+    // An invite link opens the join form with its code in and checked.
+    if let Some(search) = web_sys::window().and_then(|window| window.location().search().ok()) {
+        let code = invite_code_from(search.trim_start_matches('?'));
+        if search.contains("invite=") && !code.is_empty() {
+            let mut ui = app.ui.borrow_mut();
+            ui.path = AuthPath::Join;
+            ui.invite = code;
+            ui.invite_to_preview = true;
+        }
+    }
     if let Some(window) = web_sys::window() {
         let shell = window
             .navigator()
             .user_agent()
             .is_ok_and(|agent| agent.contains("LazyShell/"));
         view::html::set_in_shell(shell);
+        // The address may name a place to open once signed in (D51).
+        if let Ok(path) = window.location().pathname() {
+            let route = Route::parse(&path);
+            if route != Route::Home {
+                app.pending_route.set(Some(route));
+            }
+        }
+        let on_pop = app.clone();
+        let popped = Closure::<dyn Fn()>::new(move || on_pop.on_popstate());
+        let _ =
+            window.add_event_listener_with_callback("popstate", popped.as_ref().unchecked_ref());
+        popped.forget();
         let back = Closure::<dyn Fn() -> bool>::new(go_back);
         let _ = js_sys::Reflect::set(&window, &JsValue::from_str("lazyBack"), back.as_ref());
         back.forget();
@@ -208,6 +409,7 @@ impl App {
         }
         self.draining.set(false);
         self.after_inputs();
+        self.follow_address();
         self.request_frame();
     }
 
@@ -236,13 +438,142 @@ impl App {
                 if signed_out {
                     let mut ui = self.ui.borrow_mut();
                     *ui = Ui {
-                        registering: ui.registering,
+                        path: ui.path,
+                        invite: std::mem::take(&mut ui.invite),
+                        invite_to_preview: ui.invite_to_preview,
+                        server_asked: ui.server_asked,
                         ..Ui::default()
                     };
                 }
             }
             _ => {}
         }
+    }
+
+    /// Shows the route the address names, once signed in, then keeps the address in line with
+    /// the page (D51): a new entry for what a person does, the same entry for what the address
+    /// itself caused.
+    fn follow_address(self: &Rc<Self>) {
+        if !matches!(self.core.borrow().phase(), SessionPhase::Ready) {
+            return;
+        }
+        if let Some(route) = self.pending_route.take() {
+            let was = self.replace_url.replace(true);
+            self.apply_route(route);
+            self.replace_url.set(was);
+        }
+        self.sync_address();
+    }
+
+    fn apply_route(self: &Rc<Self>, route: Route) {
+        let inputs = {
+            let core = self.core.borrow();
+            let known = |ws| core.workspaces().iter().any(|info| info.workspace.id == ws);
+            let mut inputs = Vec::new();
+            match route {
+                Route::Home => {}
+                Route::Workspace(ws) if known(ws) => {
+                    inputs.push(Input::SwitchWorkspace(ws));
+                    if core.open_thread().is_some() {
+                        inputs.push(Input::CloseThread);
+                    }
+                }
+                Route::Conversation(ws, conversation)
+                    if known(ws) && core.conversation(conversation).is_some() =>
+                {
+                    inputs.push(Input::SwitchWorkspace(ws));
+                    if core.open_thread().is_some() {
+                        inputs.push(Input::CloseThread);
+                    }
+                    inputs.push(Input::SelectConversation(conversation));
+                }
+                Route::Thread(ws, conversation, root)
+                    if known(ws) && core.conversation(conversation).is_some() =>
+                {
+                    inputs.push(Input::SwitchWorkspace(ws));
+                    inputs.push(Input::OpenThread { conversation, root });
+                }
+                // The core says why when it cannot (not a member, deleted, not joined).
+                Route::Message(workspace_id, conversation_id, message_id) => {
+                    inputs.push(Input::OpenPermalink(lazy_domain::Permalink {
+                        workspace_id,
+                        conversation_id,
+                        message_id,
+                    }));
+                }
+                // Not there for this person: the page keeps its own default.
+                Route::Workspace(_) | Route::Conversation(..) | Route::Thread(..) => {}
+            }
+            inputs
+        };
+        if !inputs.is_empty() {
+            self.ui.borrow_mut().sidebar_open = false;
+        }
+        for input in inputs {
+            self.dispatch(input);
+        }
+    }
+
+    /// The route of what the page shows now.
+    fn route_now(&self) -> Option<Route> {
+        let core = self.core.borrow();
+        if !matches!(core.phase(), SessionPhase::Ready) {
+            return None;
+        }
+        let ws = core.primary_workspace()?.workspace.id;
+        Some(match (core.open_thread(), core.selected_conversation()) {
+            (Some(thread), _) => Route::Thread(ws, thread.conversation, thread.root),
+            (None, Some(conversation)) => Route::Conversation(ws, conversation),
+            (None, None) => Route::Workspace(ws),
+        })
+    }
+
+    fn sync_address(&self) {
+        if self.pending_route.get().is_some() {
+            return;
+        }
+        let Some(target) = self.route_now() else {
+            return;
+        };
+        let Some(window) = web_sys::window() else {
+            return;
+        };
+        let location = window.location();
+        let path = location.pathname().unwrap_or_default();
+        let search = location.search().unwrap_or_default();
+        let current = Route::parse(&path);
+        // A shared message stays in the address while its conversation is what is shown.
+        let keeps = matches!((current, target), (Route::Message(w, c, _), Route::Conversation(tw, tc)) if w == tw && c == tc);
+        self.thread_pushed
+            .set(self.thread_pushed.get() && matches!(target, Route::Thread(..)));
+        if (keeps || path == target.to_path()) && search.is_empty() {
+            self.url_synced.set(true);
+            return;
+        }
+        let replace = self.replace_url.get() || !self.url_synced.get() || !search.is_empty();
+        let Ok(history) = window.history() else {
+            return;
+        };
+        let url = target.to_path();
+        let _ = if replace {
+            history.replace_state_with_url(&JsValue::NULL, "", Some(&url))
+        } else {
+            history.push_state_with_url(&JsValue::NULL, "", Some(&url))
+        };
+        if !replace && matches!(target, Route::Thread(..)) && !matches!(current, Route::Thread(..))
+        {
+            self.thread_pushed.set(true);
+        }
+        self.url_synced.set(true);
+    }
+
+    /// Back or forward: the address is the truth now.
+    fn on_popstate(self: &Rc<Self>) {
+        let path = web_sys::window()
+            .and_then(|window| window.location().pathname().ok())
+            .unwrap_or_default();
+        self.pending_route.set(Some(Route::parse(&path)));
+        self.follow_address();
     }
 
     /// Follow-ups that need the inputs to have settled.
@@ -281,12 +612,73 @@ impl App {
                 }
             }
         }
+        if self.ui.borrow().setup_sent {
+            let core = self.core.borrow();
+            let state = |kind| core.action(kind).clone();
+            let renamed = state(lazy_client_core::ActionKind::UpdateWorkspace);
+            let created = state(lazy_client_core::ActionKind::CreateWorkspace);
+            drop(core);
+            use lazy_client_core::ActionState::{Failed, Idle, InFlight};
+            let busy = matches!(renamed, InFlight) || matches!(created, InFlight);
+            let failed = matches!(renamed, Failed(_)) || matches!(created, Failed(_));
+            if failed {
+                self.ui.borrow_mut().setup_sent = false;
+            } else if !busy {
+                let mut ui = self.ui.borrow_mut();
+                ui.setup_sent = false;
+                ui.setup = Some(Setup::Invite);
+                drop(ui);
+                // An invitation can only be made once the list is open.
+                self.dispatch(Input::OpenInvitations);
+                self.dispatch(Input::CreateInvitation {
+                    expires_in_secs: Some(lazy_domain::workspace::DEFAULT_INVITE_TTL_SECS),
+                    max_uses: None,
+                });
+            }
+            let _ = Idle;
+        }
         if let Some(id) = self.open_when_joined.get() {
             let joined = self.core.borrow().conversation(id).is_some();
             if joined {
                 self.open_when_joined.set(None);
                 self.ui.borrow_mut().dialog = None;
                 self.dispatch(Input::SelectConversation(id));
+            }
+        }
+    }
+
+    /// The link to hand out for an invitation's code: this page's address plus the code.
+    fn link_for(code: &str) -> Option<String> {
+        let location = web_sys::window()?.location();
+        let origin = location.origin().ok()?;
+        let path = location.pathname().ok()?;
+        Some(format!("{origin}{path}?invite={code}"))
+    }
+
+    /// Files the invitation just made: a link for anyone goes in the box, one emailed to a person
+    /// goes on the list (with its link, if the email could not be sent), once each.
+    fn track_invitations(&self) {
+        let created = self.core.borrow().invitations().created.clone();
+        let Some(created) = created else { return };
+        let Some(link) = Self::link_for(created.code.expose()) else {
+            return;
+        };
+        let mut ui = self.ui.borrow_mut();
+        match created.invitation.invitee_email {
+            None => ui.setup_link = Some(link),
+            Some(email) => {
+                if !ui
+                    .setup_emailed
+                    .iter()
+                    .any(|e| e.id == created.invitation.id)
+                {
+                    ui.setup_emailed.push(view::Emailed {
+                        id: created.invitation.id,
+                        email,
+                        sent: created.emailed,
+                        link,
+                    });
+                }
             }
         }
     }
@@ -315,8 +707,27 @@ impl App {
                 self.show_screen(Screen::Splash(message));
             }
             SessionPhase::SignedOut { .. } | SessionPhase::SigningIn => {
-                let registering = self.ui.borrow().registering;
-                self.show_screen(Screen::SignIn { registering });
+                let (path, ask_server, preview) = {
+                    let mut ui = self.ui.borrow_mut();
+                    let ask = !ui.server_asked && matches!(phase, SessionPhase::SignedOut { .. });
+                    ui.server_asked |= ask;
+                    (ui.path, ask, std::mem::take(&mut ui.invite_to_preview))
+                };
+                let facts = self.core.borrow().server_facts();
+                self.show_screen(Screen::SignIn { path, facts });
+                self.draw_sign_in_brand();
+                if ask_server {
+                    // What the server says about taking accounts shapes which paths are offered.
+                    self.dispatch(Input::CheckServer);
+                }
+                if preview {
+                    let code = self.ui.borrow().invite.clone();
+                    self.dispatch(Input::PreviewInvitation { code });
+                }
+                self.patch(
+                    "invite-preview",
+                    view::signin::invite_preview(&self.core.borrow()),
+                );
                 let (status, busy) = view::signin::status(&self.core.borrow());
                 self.patch("signin-status", status);
                 if let Some(button) = by_id("signin-submit") {
@@ -329,10 +740,62 @@ impl App {
             }
             SessionPhase::Ready => {
                 if self.core.borrow().workspaces().is_empty() {
-                    self.show_screen(Screen::Splash(
-                        "You're not in a workspace on this server yet. Ask someone for an invitation, then sign in again."
-                            .to_owned(),
-                    ));
+                    self.show_screen(Screen::NoWorkspace);
+                    let state = self
+                        .core
+                        .borrow()
+                        .action(lazy_client_core::ActionKind::AcceptInvitation)
+                        .clone();
+                    let text = match state {
+                        lazy_client_core::ActionState::Failed(message) => {
+                            format!("<span class=\"error\">{}</span>", view::html::esc(&message))
+                        }
+                        lazy_client_core::ActionState::InFlight => "Joining…".to_owned(),
+                        lazy_client_core::ActionState::Idle => String::new(),
+                    };
+                    self.patch("join-status", text);
+                    return;
+                }
+                let setup = self.ui.borrow().setup;
+                if let Some(step) = setup {
+                    if step == Setup::Invite {
+                        self.track_invitations();
+                    }
+                    let (link, emailed) = {
+                        let ui = self.ui.borrow();
+                        match step {
+                            Setup::Invite => (ui.setup_link.clone(), ui.setup_emailed.clone()),
+                            Setup::Name => (None, Vec::new()),
+                        }
+                    };
+                    self.show_screen(Screen::Setup(step, link, emailed));
+                    let core = self.core.borrow();
+                    let state = match step {
+                        Setup::Invite => core
+                            .action(lazy_client_core::ActionKind::CreateInvitation)
+                            .clone(),
+                        Setup::Name => match core
+                            .action(lazy_client_core::ActionKind::UpdateWorkspace)
+                            .clone()
+                        {
+                            lazy_client_core::ActionState::Idle => core
+                                .action(lazy_client_core::ActionKind::CreateWorkspace)
+                                .clone(),
+                            other => other,
+                        },
+                    };
+                    drop(core);
+                    let text = match state {
+                        lazy_client_core::ActionState::Failed(message) => {
+                            format!("<span class=\"error\">{}</span>", view::html::esc(&message))
+                        }
+                        lazy_client_core::ActionState::InFlight => match step {
+                            Setup::Invite => "Sending…".to_owned(),
+                            Setup::Name => "Saving…".to_owned(),
+                        },
+                        lazy_client_core::ActionState::Idle => String::new(),
+                    };
+                    self.patch("setup-status", text);
                     return;
                 }
                 self.show_screen(Screen::Shell);
@@ -353,13 +816,18 @@ impl App {
                 let retry = matches!(self.core.borrow().phase(), SessionPhase::Unreachable { .. });
                 view::splash(text, retry)
             }
-            Screen::SignIn { registering } => {
+            Screen::SignIn { path, .. } => {
                 let core = self.core.borrow();
-                view::signin::form(&core, *registering)
+                view::signin::form(&core, *path, &self.ui.borrow().invite)
+            }
+            Screen::NoWorkspace => view::signin::no_workspace(),
+            Screen::Setup(step, link, emailed) => {
+                view::signin::setup(*step, link.as_deref(), emailed)
             }
             Screen::Shell => SHELL
                 .replace("{attach}", view::icons::icon("attach"))
-                .replace("{smile}", view::icons::icon("smile")),
+                .replace("{smile}", view::icons::icon("smile"))
+                .replace("{jump}", view::jump_key_plain()),
         };
         root.set_inner_html(&html);
         *page = Page {
@@ -378,17 +846,50 @@ impl App {
             shown_editing: None,
         };
         drop(page);
-        if let Screen::SignIn { .. } = screen
-            && let Some(field) = document()
-                .query_selector(".signin input")
-                .ok()
-                .flatten()
-                .and_then(|e| e.dyn_into::<HtmlElement>().ok())
-        {
-            let _ = field.focus();
+        if matches!(
+            screen,
+            Screen::SignIn { .. } | Screen::NoWorkspace | Screen::Setup(..)
+        ) {
+            self.settle_auth_focus();
         }
         if screen == Screen::Shell {
             listen_scrolling();
+        }
+    }
+
+    /// After a sign-in card is drawn: refill what was typed before a path change, then put focus
+    /// on the path button that was pressed, or else on the first field.
+    fn settle_auth_focus(&self) {
+        let (draft, pressed) = {
+            let mut ui = self.ui.borrow_mut();
+            (std::mem::take(&mut ui.draft), ui.focus_path.take())
+        };
+        for (name, value) in draft {
+            if let Some(field) = document()
+                .query_selector(&format!(".signin input[name={name}]"))
+                .ok()
+                .flatten()
+                .and_then(|e| e.dyn_into::<HtmlInputElement>().ok())
+            {
+                field.set_value(&value);
+            }
+        }
+        let target = pressed
+            .and_then(|action| {
+                document()
+                    .query_selector(&format!(".paths [data-action=\"{action}\"]"))
+                    .ok()
+                    .flatten()
+            })
+            .or_else(|| {
+                document()
+                    .query_selector(".signin input:not([readonly])")
+                    .ok()
+                    .flatten()
+            })
+            .and_then(|e| e.dyn_into::<HtmlElement>().ok());
+        if let Some(target) = target {
+            let _ = target.focus();
         }
     }
 
@@ -404,11 +905,96 @@ impl App {
         }
     }
 
+    /// Puts the workspace's branding on the page when it changed: colors, the browser tab's icon
+    /// and title. Remembers it for the next page load.
+    fn apply_branding(&self) {
+        let core = self.core.borrow();
+        let Some(branding) = core.workspace_branding() else {
+            return;
+        };
+        let name = core
+            .workspace_rail()
+            .into_iter()
+            .find(|item| item.active)
+            .map(|item| item.name);
+        let branded =
+            !branding.is_default_look() || branding.mark_version + branding.wordmark_version > 0;
+        let now = AppliedBrand {
+            css: branding.css(),
+            scheme: branding.scheme.forced(),
+            logos: (branding.mark_version, branding.wordmark_version),
+            title: if branded { name } else { None },
+        };
+        if self.applied_brand.borrow().as_ref() == Some(&now) {
+            return;
+        }
+        set_look(&now.css, now.scheme);
+        crate::store::save_branding(&branding);
+        let document = document();
+        document.set_title(now.title.as_deref().unwrap_or("Lazy"));
+        if let (Some(link), Some(workspace)) = (
+            document.query_selector("link[rel=icon]").ok().flatten(),
+            core.primary_workspace_id(),
+        ) {
+            if branding.mark_version > 0 {
+                let href = lazy_protocol::paths::workspace_logo(
+                    workspace,
+                    lazy_domain::branding::LogoKind::Mark,
+                    branding.mark_version,
+                );
+                let _ = link.set_attribute("href", &href);
+                let _ = link.set_attribute("type", "image/png");
+            } else {
+                let _ = link.set_attribute("href", "favicon.svg");
+                let _ = link.set_attribute("type", "image/svg+xml");
+            }
+        }
+        *self.applied_brand.borrow_mut() = Some(now);
+    }
+
+    /// The sign-in screen in the workspace's look, when the owners show it there: its colors,
+    /// and its wordmark or icon in place of the product name.
+    fn draw_sign_in_brand(&self) {
+        use lazy_domain::branding::LogoKind;
+        // What is on the page before sign-in: what the server says strangers see, or until it has
+        // answered the same as last time. A member's look is never used here (D54).
+        let brand = self
+            .ui
+            .borrow()
+            .sign_in_brand
+            .or_else(crate::store::signin_brand);
+        let look = brand.unwrap_or_default();
+        *self.applied_brand.borrow_mut() = None;
+        set_look(&look.css(), look.scheme.forced());
+        let html = match brand {
+            Some(b) if b.wordmark_version > 0 => format!(
+                "<img class=\"brand-logo\" src=\"{}\" alt=\"Sign in\">",
+                lazy_protocol::paths::server_logo(LogoKind::Wordmark, b.wordmark_version)
+            ),
+            Some(b) if b.mark_version > 0 => format!(
+                "<img class=\"brand-logo mark\" src=\"{}\" alt=\"Sign in\">",
+                lazy_protocol::paths::server_logo(LogoKind::Mark, b.mark_version)
+            ),
+            _ => "Lazy".to_owned(),
+        };
+        self.patch("signin-brand", html);
+    }
+
     fn draw_shell(self: &Rc<Self>) {
+        self.apply_branding();
         let core = self.core.borrow();
         let ui = self.ui.borrow();
         self.patch("sidebar", view::sidebar::sidebar(&core, &ui));
         set_class(&by_id("shell"), "sidebar-open", ui.sidebar_open);
+        if let Some(selector) = self.focus_after.take()
+            && let Some(element) = document()
+                .query_selector(selector)
+                .ok()
+                .flatten()
+                .and_then(|e| e.dyn_into::<HtmlElement>().ok())
+        {
+            let _ = element.focus();
+        }
         let selected = core.selected_conversation();
 
         // The composer follows the conversation.
@@ -438,7 +1024,7 @@ impl App {
             self.patch("header", String::new());
             self.patch(
                 "rows",
-                "<div class=\"empty\">Pick a conversation on the left.</div>".to_owned(),
+                "<div class=\"empty\"><img class=\"moss\" src=\"moss-welcome.webp\" alt=\"\" width=\"104\" height=\"104\"><p>Pick a conversation to start.</p></div>".to_owned(),
             );
             return;
         };
@@ -684,6 +1270,7 @@ impl App {
                 match &ui.dialog {
                     Some(dialog) => {
                         overlay.set_inner_html(&view::dialogs::shell(&core, dialog));
+                        paint_swatches(&overlay);
                         if let Some(field) = overlay
                             .query_selector(".dialog input")
                             .ok()
@@ -704,6 +1291,12 @@ impl App {
                     "dlg-status",
                     view::dialogs::account_status(&core, *page, ui.password_changed),
                 );
+            }
+            if let Dialog::Settings(page) = dialog {
+                self.patch("dlg-status", view::settings::status(&core));
+                if *page == view::SettingsPage::Branding {
+                    self.patch("brand-logos", view::settings::logos(&core));
+                }
             }
             if let Dialog::CreateChannel = dialog {
                 self.patch(
@@ -751,6 +1344,11 @@ impl App {
                         let shown = self.page.borrow().regions.get("popover-menu").cloned();
                         if shown.as_deref() != Some(&format!("{key}{html}")) || was_picker {
                             popover.set_inner_html(&html);
+                            let first = popover
+                                .query_selector(".menu button")
+                                .ok()
+                                .flatten()
+                                .and_then(|e| e.dyn_into::<HtmlElement>().ok());
                             let anchor = match ui.menu {
                                 Some(Menu::Workspace) => {
                                     document().query_selector(".sb-head .ws").ok().flatten()
@@ -769,6 +1367,9 @@ impl App {
                                 200
                             };
                             place_popover(popover, anchor.as_ref(), 260, height);
+                            if let Some(first) = first {
+                                let _ = first.focus();
+                            }
                             self.page
                                 .borrow_mut()
                                 .regions
@@ -935,6 +1536,18 @@ impl App {
             Some(Dialog::CreateChannel) => self.dispatch(Input::DismissAction(
                 lazy_client_core::ActionKind::CreateChannel,
             )),
+            Some(Dialog::Settings(_)) => {
+                // A look tried but not saved goes away with the dialog.
+                let saved = self
+                    .core
+                    .borrow()
+                    .workspace_branding()
+                    .map(|b| b.scheme.forced());
+                set_preview(None, saved.flatten());
+                self.dispatch(Input::DismissAction(
+                    lazy_client_core::ActionKind::UpdateWorkspace,
+                ));
+            }
             Some(Dialog::Account(_)) => {
                 {
                     let mut ui = self.ui.borrow_mut();
@@ -973,11 +1586,18 @@ impl App {
     fn close_popover(self: &Rc<Self>) {
         let mut ui = self.ui.borrow_mut();
         let open = ui.picker.is_some() || ui.menu.is_some();
+        let back = match ui.menu {
+            Some(Menu::Workspace) => Some(".sb-head .ws"),
+            Some(Menu::Account) => Some(".sb-me .me"),
+            Some(Menu::Conversation(_)) => Some("[data-action=\"conversation-menu\"]"),
+            None => None,
+        };
         ui.picker = None;
         ui.picker_query.clear();
         ui.menu = None;
         drop(ui);
         if open {
+            self.focus_after.set(back);
             self.request_frame();
         }
     }
@@ -1194,6 +1814,54 @@ impl App {
         self.request_frame();
     }
 
+    fn set_logo(self: &Rc<Self>, kind: lazy_domain::branding::LogoKind, file: web_sys::File) {
+        let this = self.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let Ok(buffer) = wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await else {
+                return;
+            };
+            let bytes = js_sys::Uint8Array::new(&buffer).to_vec();
+            this.dispatch(Input::SetWorkspaceLogo {
+                kind,
+                source: FileSource::Bytes(FileBytes::new(bytes)),
+            });
+        });
+    }
+
+    /// Fills the branding form from a `branding.json` and shows it, or says why it cannot be used.
+    fn load_branding_file(self: &Rc<Self>, file: web_sys::File) {
+        let this = self.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let Ok(buffer) = wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await else {
+                return;
+            };
+            let bytes = js_sys::Uint8Array::new(&buffer).to_vec();
+            let loaded = String::from_utf8(bytes)
+                .map_err(|_| "That file is not a Lazy branding file.".to_owned())
+                .and_then(|text| view::settings::branding_from_file(&text));
+            match loaded {
+                Ok(branding) => {
+                    this.fill_branding_form(branding);
+                    if let Some(show) = by_id("branding-form")
+                        .and_then(|form| {
+                            form.query_selector("[name=\"show_on_sign_in\"]")
+                                .ok()
+                                .flatten()
+                        })
+                        .and_then(|e| e.dyn_into::<HtmlInputElement>().ok())
+                    {
+                        show.set_checked(branding.show_on_sign_in);
+                    }
+                    this.preview_branding();
+                }
+                Err(message) => this.patch(
+                    "dlg-status",
+                    format!("<span class=\"error\">{}</span>", view::html::esc(&message)),
+                ),
+            }
+        });
+    }
+
     fn attach(self: &Rc<Self>, target: ComposerTarget, files: web_sys::FileList) {
         let files: Vec<web_sys::File> = (0..files.length()).filter_map(|i| files.get(i)).collect();
         if files.is_empty() {
@@ -1244,6 +1912,11 @@ impl App {
             "toggle-sidebar" => {
                 let open = !self.ui.borrow().sidebar_open;
                 self.ui.borrow_mut().sidebar_open = open;
+                self.focus_after.set(Some(if open {
+                    ".sidebar .conv.active, .sidebar .conv"
+                } else {
+                    ".menu-toggle"
+                }));
                 self.request_frame();
             }
             "load-older" => {
@@ -1428,6 +2101,62 @@ impl App {
                     self.open_dialog(Dialog::Account(page));
                 }
             }
+            "settings" => {
+                if let Some(page) = view::SettingsPage::parse(&attr("page")) {
+                    self.ui.borrow_mut().menu = None;
+                    if self.core.borrow().can_manage_workspace() {
+                        self.open_dialog(Dialog::Settings(page));
+                    }
+                }
+            }
+            "brand-preset" => {
+                let index: usize = attr("index").parse().unwrap_or(0);
+                if let Some(preset) = lazy_domain::branding::PRESETS.get(index) {
+                    self.fill_branding_form(preset.branding);
+                    self.preview_branding();
+                }
+            }
+            "brand-reset" => {
+                self.fill_branding_form(lazy_domain::branding::WorkspaceBranding::default());
+                self.preview_branding();
+            }
+            "brand-export" => match self.read_branding_form() {
+                Ok(branding) => {
+                    let text = view::settings::branding_file(branding);
+                    let href = format!(
+                        "data:application/json;charset=utf-8,{}",
+                        js_sys::encode_uri_component(&text)
+                    );
+                    if let Ok(link) = document().create_element("a") {
+                        let _ = link.set_attribute("href", &href);
+                        let _ = link.set_attribute("download", "branding.json");
+                        if let Ok(link) = link.dyn_into::<HtmlElement>() {
+                            link.click();
+                        }
+                    }
+                }
+                Err(message) => self.patch(
+                    "dlg-status",
+                    format!("<span class=\"error\">{}</span>", view::html::esc(&message)),
+                ),
+            },
+            "brand-import" => {
+                if let Some(chooser) = input("brand-file") {
+                    chooser.set_value("");
+                    chooser.click();
+                }
+            }
+            "logo-pick" | "logo-remove" => {
+                if let Some(kind) = lazy_domain::branding::LogoKind::parse(&attr("kind")) {
+                    if action == "logo-remove" {
+                        self.dispatch(Input::RemoveWorkspaceLogo { kind });
+                    } else if let Some(chooser) = input("logo-input") {
+                        self.attach_logo.set(Some(kind));
+                        chooser.set_value("");
+                        chooser.click();
+                    }
+                }
+            }
             "workspace-menu" => {
                 let open = self.ui.borrow().menu == Some(Menu::Workspace);
                 self.ui.borrow_mut().picker = None;
@@ -1603,9 +2332,70 @@ impl App {
                 }
             }
             "retry-load" => self.dispatch(Input::RetryLoad),
-            "show-register" | "show-sign-in" => {
-                self.ui.borrow_mut().registering = action == "show-register";
+            "path-sign-in" | "path-join" | "path-create" => {
+                // The card is redrawn for the new path: carry what was typed, and put focus back
+                // on the control that was pressed instead of the first field.
+                let mut draft = HashMap::new();
+                for name in ["display_name", "username"] {
+                    let value = document()
+                        .query_selector(&format!(".signin input[name={name}]"))
+                        .ok()
+                        .flatten()
+                        .and_then(|e| e.dyn_into::<HtmlInputElement>().ok())
+                        .map(|field| field.value())
+                        .filter(|value| !value.is_empty());
+                    if let Some(value) = value {
+                        draft.insert(name, value);
+                    }
+                }
+                let mut ui = self.ui.borrow_mut();
+                ui.draft = draft;
+                ui.focus_path = Some(action.to_owned());
+                ui.path = match action {
+                    "path-join" => AuthPath::Join,
+                    "path-create" => AuthPath::Create,
+                    _ => AuthPath::SignIn,
+                };
+                drop(ui);
+                // The form for the new path is drawn from scratch; the code (if any) stays.
+                self.page.borrow_mut().screen = Screen::None;
+                self.ui.borrow_mut().invite_to_preview = true;
                 self.request_frame();
+            }
+            "setup-skip" => {
+                {
+                    let mut ui = self.ui.borrow_mut();
+                    ui.setup = None;
+                    ui.setup_link = None;
+                    ui.setup_emailed.clear();
+                }
+                self.dispatch(Input::CloseInvitations);
+            }
+            "copy-invite" => {
+                if let Some(window) = web_sys::window() {
+                    let _ = window.navigator().clipboard().write_text(&attr("text"));
+                }
+                element.set_text_content(Some("Copied"));
+            }
+            // The address of one message (D51): opens in this client for anyone in the team.
+            "copy-message-link" => {
+                let workspace = self
+                    .core
+                    .borrow()
+                    .primary_workspace()
+                    .map(|info| info.workspace.id);
+                if let (Some(workspace), Some(conversation), Some(message), Some(window)) =
+                    (workspace, conv(), msg(), web_sys::window())
+                {
+                    let path = Route::Message(workspace, conversation, message).to_path();
+                    if let Ok(origin) = window.location().origin() {
+                        let _ = window
+                            .navigator()
+                            .clipboard()
+                            .write_text(&format!("{origin}{path}"));
+                        let _ = element.set_attribute("title", "Link copied");
+                    }
+                }
             }
             "permalink" => {
                 if let Some(link) = lazy_domain::Permalink::parse(&attr("url")) {
@@ -1649,11 +2439,44 @@ impl App {
                 username: value("username"),
                 password: value("password"),
             }),
+            "create-form" => {
+                self.ui.borrow_mut().setup = Some(Setup::Name);
+                self.dispatch(Input::Register {
+                    username: value("username"),
+                    display_name: value("display_name"),
+                    password: value("password"),
+                    invite_code: invite_code_from(&value("invite_code")),
+                });
+            }
+            "join-form" => self.dispatch(Input::AcceptInvitation {
+                code: invite_code_from(&value("code")),
+            }),
+            "setup-email-form" => self.dispatch(Input::EmailInvitation {
+                email: value("email"),
+            }),
+            "setup-name-form" => {
+                let name = value("workspace_name");
+                // A fresh server already seeded the owner's team; otherwise they make a new one.
+                let rename = {
+                    let core = self.core.borrow();
+                    core.workspaces().len() == 1 && core.can_manage_workspace()
+                };
+                self.ui.borrow_mut().setup_sent = true;
+                if rename {
+                    self.dispatch(Input::UpdateWorkspace {
+                        name: Some(name),
+                        settings: None,
+                        branding: None,
+                    });
+                } else {
+                    self.dispatch(Input::CreateWorkspace { name });
+                }
+            }
             "register-form" => self.dispatch(Input::Register {
                 username: value("username"),
                 display_name: value("display_name"),
                 password: value("password"),
-                invite_code: value("invite_code"),
+                invite_code: invite_code_from(&value("invite_code")),
             }),
             "create-channel-form" => {
                 let private = field("private").is_some_and(|f| f.checked());
@@ -1668,6 +2491,25 @@ impl App {
                     description: String::new(),
                 });
             }
+            "settings-form" => {
+                let get = |name: &str| field(name).map(|f| f.value());
+                self.dispatch(Input::UpdateWorkspace {
+                    name: get("name"),
+                    settings: Some(view::settings::settings_from_form(&get)),
+                    branding: None,
+                });
+            }
+            "branding-form" => match self.read_branding_form() {
+                Ok(branding) => self.dispatch(Input::UpdateWorkspace {
+                    name: None,
+                    settings: None,
+                    branding: Some(branding),
+                }),
+                Err(message) => self.patch(
+                    "dlg-status",
+                    format!("<span class=\"error\">{}</span>", view::html::esc(&message)),
+                ),
+            },
             "profile-form" => self.dispatch(Input::UpdateProfile {
                 display_name: Some(value("display_name")),
             }),
@@ -1692,9 +2534,150 @@ impl App {
         }
     }
 
+    /// The branding form as it stands, on top of the saved branding (which keeps the logos).
+    fn read_branding_form(&self) -> Result<lazy_domain::branding::WorkspaceBranding, String> {
+        let base = self.core.borrow().workspace_branding().unwrap_or_default();
+        let Some(form) = by_id("branding-form") else {
+            return Ok(base);
+        };
+        let get = |name: &str| {
+            let field = form
+                .query_selector(&format!("[name=\"{name}\"]"))
+                .ok()
+                .flatten()?
+                .dyn_into::<HtmlInputElement>()
+                .ok();
+            match field {
+                Some(field) if field.type_() == "checkbox" => {
+                    Some(if field.checked() { "true" } else { "false" }.to_owned())
+                }
+                Some(field) => Some(field.value()),
+                // A `select`.
+                None => form
+                    .query_selector(&format!("select[name=\"{name}\"]"))
+                    .ok()
+                    .flatten()
+                    .and_then(|e| e.dyn_into::<web_sys::HtmlSelectElement>().ok())
+                    .map(|s| s.value()),
+            }
+        };
+        view::settings::branding_from_form(base, &get)
+    }
+
+    /// Writes a look into the branding form's fields.
+    fn fill_branding_form(&self, branding: lazy_domain::branding::WorkspaceBranding) {
+        let Some(form) = by_id("branding-form") else {
+            return;
+        };
+        let set = |name: &str, value: &str| {
+            if let Some(element) = form
+                .query_selector(&format!("[name=\"{name}\"]"))
+                .ok()
+                .flatten()
+            {
+                if let Ok(field) = element.clone().dyn_into::<HtmlInputElement>() {
+                    field.set_value(value);
+                } else if let Ok(select) = element.dyn_into::<web_sys::HtmlSelectElement>() {
+                    select.set_value(value);
+                }
+            }
+            if let Some(hex) = form
+                .query_selector(&format!("[data-for=\"{name}\"]"))
+                .ok()
+                .flatten()
+                .and_then(|e| e.dyn_into::<HtmlInputElement>().ok())
+            {
+                hex.set_value(value);
+            }
+        };
+        for (scheme, palette) in [("light", branding.light), ("dark", branding.dark)] {
+            set(&format!("{scheme}.accent"), &palette.accent.to_string());
+            set(&format!("{scheme}.sidebar"), &palette.sidebar.to_string());
+            set(&format!("{scheme}.surface"), &palette.surface.to_string());
+            set(&format!("{scheme}.text"), &palette.text.to_string());
+        }
+        set(
+            "scheme",
+            match branding.scheme {
+                lazy_domain::branding::Scheme::Auto => "auto",
+                lazy_domain::branding::Scheme::Light => "light",
+                lazy_domain::branding::Scheme::Dark => "dark",
+            },
+        );
+        set(
+            "radius",
+            match branding.radius {
+                lazy_domain::branding::Radius::Sharp => "sharp",
+                lazy_domain::branding::Radius::Soft => "soft",
+                lazy_domain::branding::Radius::Round => "round",
+            },
+        );
+    }
+
+    /// Shows the branding form's look on the whole page while it is being edited, or says why it
+    /// cannot be used.
+    fn preview_branding(&self) {
+        let saved = self
+            .core
+            .borrow()
+            .workspace_branding()
+            .and_then(|b| b.scheme.forced());
+        match self.read_branding_form() {
+            Ok(branding) => {
+                // A default look has no stylesheet of its own, so the preview needs the saved
+                // one taken away: an empty override is not enough when the saved look is not.
+                set_preview(Some((branding.css(), branding.scheme.forced())), saved);
+                self.patch("dlg-status", String::new());
+            }
+            Err(message) => self.patch(
+                "dlg-status",
+                format!("<span class=\"error\">{}</span>", view::html::esc(&message)),
+            ),
+        }
+    }
+
     fn on_input(self: &Rc<Self>, target: &Element) {
+        if let Some(field) = target.dyn_ref::<HtmlInputElement>()
+            && target.closest("#branding-form").ok().flatten().is_some()
+        {
+            // The color picker and its hex box follow each other.
+            if field.type_() == "color" {
+                let name = field.name();
+                if let Some(hex) = by_id("branding-form")
+                    .and_then(|f| {
+                        f.query_selector(&format!("[data-for=\"{name}\"]"))
+                            .ok()
+                            .flatten()
+                    })
+                    .and_then(|e| e.dyn_into::<HtmlInputElement>().ok())
+                {
+                    hex.set_value(&field.value());
+                }
+            } else if let Some(name) = field.get_attribute("data-for")
+                && lazy_domain::branding::Rgb::parse(field.value().trim()).is_ok()
+                && let Some(color) = by_id("branding-form")
+                    .and_then(|f| {
+                        f.query_selector(&format!("[name=\"{name}\"]"))
+                            .ok()
+                            .flatten()
+                    })
+                    .and_then(|e| e.dyn_into::<HtmlInputElement>().ok())
+            {
+                color.set_value(field.value().trim());
+            }
+            // A hex box that is half typed has no color yet: the picker keeps the last good one.
+            self.preview_branding();
+            return;
+        }
         match target.id().as_str() {
             id @ ("draft" | "thread-draft") => self.typed(id),
+            "invite-code" => {
+                if let Some(field) = input("invite-code") {
+                    let code = invite_code_from(&field.value());
+                    self.ui.borrow_mut().invite = code.clone();
+                    self.dispatch(Input::PreviewInvitation { code });
+                }
+            }
             "browse-q" => {
                 if let Some(field) = input("browse-q") {
                     self.dispatch(Input::SetBrowseQuery(field.value()));
@@ -1739,9 +2722,42 @@ impl App {
             });
             return true;
         }
+        if self.ui.borrow().menu.is_some()
+            && matches!(key.as_str(), "ArrowDown" | "ArrowUp" | "Home" | "End")
+            && let Ok(items) = document().query_selector_all(".popover .menu button")
+        {
+            let count = items.length();
+            let focused = document().active_element();
+            let current = (0..count).find(|i| {
+                items
+                    .item(*i)
+                    .and_then(|n| n.dyn_into::<Element>().ok())
+                    .is_some_and(|e| Some(e) == focused)
+            });
+            let next = match (key.as_str(), current) {
+                ("Home", _) | ("ArrowDown", None) => 0,
+                ("End", _) | ("ArrowUp", None) => count.saturating_sub(1),
+                ("ArrowDown", Some(i)) => (i + 1) % count.max(1),
+                (_, Some(i)) => (i + count.max(1) - 1) % count.max(1),
+                _ => 0,
+            };
+            if let Some(button) = items
+                .item(next)
+                .and_then(|n| n.dyn_into::<HtmlElement>().ok())
+            {
+                let _ = button.focus();
+            }
+            return true;
+        }
         if key == "Escape" {
             if self.ui.borrow().picker.is_some() || self.ui.borrow().menu.is_some() {
                 self.close_popover();
+                return true;
+            }
+            if self.ui.borrow().sidebar_open && self.ui.borrow().dialog.is_none() {
+                self.ui.borrow_mut().sidebar_open = false;
+                self.focus_after.set(Some(".menu-toggle"));
+                self.request_frame();
                 return true;
             }
             if self.ui.borrow().dialog.is_some() {
@@ -1812,7 +2828,7 @@ impl App {
 /// The page's frame, drawn once after sign-in. The composers and fields in it keep what is typed.
 const SHELL: &str = r#"<div class="shell" id="shell">
 <nav class="sidebar" id="sidebar" aria-label="Conversations"></nav>
-<div class="scrim-side" data-action="toggle-sidebar"></div>
+<button type="button" class="scrim-side" data-action="toggle-sidebar" aria-label="Close conversations" tabindex="-1"></button>
 <main class="main" id="main">
   <header class="header" id="header"></header>
   <div id="banner" class="banner"></div>
@@ -1831,7 +2847,7 @@ const SHELL: &str = r#"<div class="shell" id="shell">
           <button type="button" class="primary send" data-action="send">Send</button>
         </div>
       </div>
-      <div class="hint">Enter to send · Shift+Enter for a new line · **bold** _italic_ `code` · Ctrl+K to jump</div>
+      <div class="hint">Enter to send · Shift+Enter for a new line · **bold** _italic_ `code` · {jump} to jump</div>
     </div>
   </div>
 </main>
@@ -1855,7 +2871,9 @@ const SHELL: &str = r#"<div class="shell" id="shell">
 </div>
 <div id="overlay"></div>
 <div id="popover" class="popover"></div>
-<input type="file" id="file-input" multiple hidden>"#;
+<input type="file" id="file-input" multiple hidden>
+<input type="file" id="logo-input" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
+<input type="file" id="brand-file" accept="application/json,.json" hidden>"#;
 
 /// Puts `rows` in `container`, replacing only the rows whose markup changed and moving the rest.
 /// `shown` is what the container holds, and becomes `rows`.
@@ -2051,6 +3069,40 @@ fn report_window_active() {
     }
 }
 
+/// The eye button an event happened on, if any.
+fn reveal_button(event: &Event) -> Option<Element> {
+    event
+        .target()
+        .and_then(|t| t.dyn_into::<Element>().ok())
+        .and_then(|t| t.closest("[data-reveal]").ok().flatten())
+}
+
+/// Shows or hides the password beside an eye button.
+fn reveal(button: &Element, show: bool) {
+    let _ = button.set_attribute("aria-pressed", if show { "true" } else { "false" });
+    let field = button
+        .parent_element()
+        .and_then(|pw| pw.query_selector("input").ok().flatten())
+        .and_then(|input| input.dyn_into::<HtmlInputElement>().ok());
+    if let Some(field) = field {
+        field.set_type(if show { "text" } else { "password" });
+    }
+}
+
+/// Hides every password that is showing.
+fn hide_passwords() {
+    if let Ok(buttons) = document().query_selector_all("[data-reveal][aria-pressed=true]") {
+        for index in 0..buttons.length() {
+            if let Some(button) = buttons
+                .item(index)
+                .and_then(|node| node.dyn_into::<Element>().ok())
+            {
+                reveal(&button, false);
+            }
+        }
+    }
+}
+
 /// Listens to the page: one listener per kind of event, for every element.
 fn listen() {
     let document = document();
@@ -2140,6 +3192,38 @@ fn listen() {
         "change",
         Box::new(|event: Event| {
             let Some(app) = app() else { return };
+            if let Some(target) = event.target().and_then(|t| t.dyn_into::<Element>().ok())
+                && target.closest("#branding-form").ok().flatten().is_some()
+                && target
+                    .dyn_ref::<HtmlInputElement>()
+                    .is_none_or(|f| f.type_() == "checkbox")
+            {
+                // A select or the checkbox.
+                app.preview_branding();
+                return;
+            }
+            if let Some(chooser) = event
+                .target()
+                .and_then(|t| t.dyn_into::<HtmlInputElement>().ok())
+                .filter(|t| t.id() == "brand-file")
+            {
+                if let Some(file) = chooser.files().and_then(|files| files.get(0)) {
+                    app.load_branding_file(file);
+                }
+                return;
+            }
+            if let Some(logo) = event
+                .target()
+                .and_then(|t| t.dyn_into::<HtmlInputElement>().ok())
+                .filter(|t| t.id() == "logo-input")
+            {
+                if let (Some(kind), Some(files)) = (app.attach_logo.take(), logo.files())
+                    && let Some(file) = files.get(0)
+                {
+                    app.set_logo(kind, file);
+                }
+                return;
+            }
             let Some(chooser) = event
                 .target()
                 .and_then(|t| t.dyn_into::<HtmlInputElement>().ok())
@@ -2252,6 +3336,65 @@ fn listen() {
         "visibilitychange",
         Box::new(|_: Event| report_window_active()),
     );
+    // Hold the eye button to see a password; any release, cancel, blur, or submit hides it again.
+    on(
+        document.as_ref(),
+        "pointerdown",
+        Box::new(|event: Event| {
+            if let Some(button) = reveal_button(&event) {
+                // Keeps focus in the field and stops a long press from selecting or opening a menu.
+                event.prevent_default();
+                reveal(&button, true);
+            }
+        }),
+    );
+    for kind in ["pointerup", "pointercancel", "submit"] {
+        on(
+            document.as_ref(),
+            kind,
+            Box::new(|_: Event| hide_passwords()),
+        );
+    }
+    if let Some(window) = web_sys::window() {
+        on(
+            window.as_ref(),
+            "blur",
+            Box::new(|_: Event| hide_passwords()),
+        );
+    }
+    on(
+        document.as_ref(),
+        "contextmenu",
+        Box::new(|event: Event| {
+            if reveal_button(&event).is_some() {
+                event.prevent_default();
+            }
+        }),
+    );
+    on(
+        document.as_ref(),
+        "keydown",
+        Box::new(|event: Event| {
+            let Some(button) = reveal_button(&event) else {
+                return;
+            };
+            if let Ok(key) = event.clone().dyn_into::<KeyboardEvent>()
+                && matches!(key.key().as_str(), " " | "Enter")
+            {
+                event.prevent_default();
+                reveal(&button, true);
+            }
+        }),
+    );
+    on(
+        document.as_ref(),
+        "keyup",
+        Box::new(|event: Event| {
+            if reveal_button(&event).is_some() {
+                hide_passwords();
+            }
+        }),
+    );
     if let Some(viewport) = web_sys::window().and_then(|w| w.visual_viewport()) {
         for kind in ["resize", "scroll"] {
             on(viewport.as_ref(), kind, Box::new(|_: Event| fit_viewport()));
@@ -2342,6 +3485,13 @@ fn go_back() -> bool {
         return true;
     }
     if app.core.borrow().open_thread().is_some() {
+        // The thread added an entry: leaving it by Back keeps history and page in step.
+        if app.thread_pushed.get()
+            && let Some(history) = web_sys::window().and_then(|window| window.history().ok())
+        {
+            let _ = history.back();
+            return true;
+        }
         app.dispatch(Input::CloseThread);
         return true;
     }

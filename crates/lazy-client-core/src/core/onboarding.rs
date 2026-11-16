@@ -105,6 +105,7 @@ impl ClientCore {
             Ok(preview) => InvitationCheck::Valid(preview),
             Err(PreviewFailure::Invalid) => InvitationCheck::Invalid,
             Err(PreviewFailure::Closed) => InvitationCheck::Closed,
+            Err(PreviewFailure::TooMany) => InvitationCheck::TooMany,
             Err(PreviewFailure::Unsupported) => InvitationCheck::Unchecked,
             Err(PreviewFailure::Failed(reason)) => {
                 self.note_error("invitation", "preview_failed");

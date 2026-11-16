@@ -732,6 +732,18 @@ pub enum Effect {
         workspace: WorkspaceId,
         request: UpdateWorkspaceRequest,
     },
+    /// `PUT /v1/workspaces/{id}/logo/{kind}` with the picture (checking its size against
+    /// `MAX_LOGO_UPLOAD_BYTES` before reading it all). Answered like `UpdateWorkspace`.
+    SetWorkspaceLogo {
+        workspace: WorkspaceId,
+        kind: lazy_domain::branding::LogoKind,
+        source: FileSource,
+    },
+    /// `DELETE /v1/workspaces/{id}/logo/{kind}`. Idempotent. Answered like `UpdateWorkspace`.
+    RemoveWorkspaceLogo {
+        workspace: WorkspaceId,
+        kind: lazy_domain::branding::LogoKind,
+    },
     /// `PUT` a person's role. Answered by `ActionResult { kind: SetMemberRole(user) }`.
     SetMemberRole {
         workspace: WorkspaceId,

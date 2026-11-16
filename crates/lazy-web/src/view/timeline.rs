@@ -52,7 +52,7 @@ pub(crate) fn conversation_rows(
 fn history_row(core: &ClientCore, id: ConversationId) -> String {
     match core.history_status(id) {
         HistoryStatus::NotLoaded | HistoryStatus::Loading => {
-            "<div class=\"history\">Loading messages…</div>".to_owned()
+            "<div class=\"history loading\" role=\"status\"><span class=\"sr-only\">Loading messages…</span><div class=\"skel\" aria-hidden=\"true\"><i></i><i></i><i></i></div></div>".to_owned()
         }
         HistoryStatus::Ready { has_more: true } => format!(
             "<div class=\"history\"><button type=\"button\" class=\"link\" data-action=\"load-older\" data-conv=\"{id}\">Show older messages</button></div>"
@@ -63,18 +63,20 @@ fn history_row(core: &ClientCore, id: ConversationId) -> String {
                 Some(ConversationKind::Channel) => {
                     format!("This is the very beginning of {}.", esc(&name))
                 }
-                _ => format!(
-                    "This is the beginning of your conversation with {}.",
-                    esc(&name)
-                ),
+                _ => "This is the beginning of your conversation.".to_owned(),
+            };
+            let quiet = if core.timeline(id).is_empty() {
+                "<p class=\"history-hint\">Nothing here yet. Write the first message below.</p>"
+            } else {
+                ""
             };
             format!(
-                "<div class=\"history start\"><h2>{}</h2><p>{text}</p></div>",
-                esc(&name)
+                "<div class=\"history start\"><p>{text}</p>{quiet}</div>"
             )
         }
         HistoryStatus::Failed { message } => format!(
-            "<div class=\"history failed\">{} <button type=\"button\" class=\"link\" data-action=\"load-older\" data-conv=\"{id}\">Try again</button></div>",
+            "<div class=\"history failed\" role=\"alert\">{} {} <button type=\"button\" class=\"link\" data-action=\"load-older\" data-conv=\"{id}\">Try again</button></div>",
+            icon("alert"),
             esc(message)
         ),
     }
@@ -400,12 +402,14 @@ fn delivery(conversation: ConversationId, item: &TimelineItem) -> String {
     };
     match &item.delivery {
         Delivery::Confirmed { .. } => String::new(),
-        Delivery::Pending => "<div class=\"delivery\">Sending…</div>".to_owned(),
-        Delivery::UnknownOutcome => {
-            "<div class=\"delivery\">Checking whether it was sent…</div>".to_owned()
-        }
+        Delivery::Pending => format!("<div class=\"delivery\">{} Sending…</div>", icon("clock")),
+        Delivery::UnknownOutcome => format!(
+            "<div class=\"delivery\">{} Checking whether it was sent…</div>",
+            icon("clock")
+        ),
         Delivery::Failed { reason, retry } => format!(
-            "<div class=\"delivery failed\">Not sent: {} <button type=\"button\" class=\"link\"{}>{}</button> <button type=\"button\" class=\"link\"{}>Delete</button></div>",
+            "<div class=\"delivery failed\">{} <span>Not sent: {}</span> <button type=\"button\" class=\"link\"{}>{}</button> <button type=\"button\" class=\"link\"{}>Delete</button></div>",
+            icon("alert"),
             esc(reason),
             ids("retry-send"),
             match retry {
@@ -432,13 +436,15 @@ fn edit_state(conversation: ConversationId, item: &TimelineItem) -> String {
         EditState::None => String::new(),
         EditState::Saving => "<div class=\"delivery\">Saving the edit…</div>".to_owned(),
         EditState::Failed { reason, .. } => format!(
-            "<div class=\"delivery failed\">The edit was not saved: {} <button type=\"button\" class=\"link\"{}>Try again</button> <button type=\"button\" class=\"link\"{}>Discard</button></div>",
+            "<div class=\"delivery failed\">{} <span>The edit was not saved: {}</span> <button type=\"button\" class=\"link\"{}>Try again</button> <button type=\"button\" class=\"link\"{}>Discard</button></div>",
+            icon("alert"),
             esc(reason),
             ids("retry-edit"),
             ids("cancel-edit")
         ),
         EditState::Conflict { .. } => format!(
-            "<div class=\"delivery failed\">Someone changed this message while you were editing it. <button type=\"button\" class=\"link\"{}>Save mine anyway</button> <button type=\"button\" class=\"link\"{}>Keep theirs</button></div>",
+            "<div class=\"delivery failed\">{} <span>Someone changed this message while you were editing it.</span> <button type=\"button\" class=\"link\"{}>Save mine anyway</button> <button type=\"button\" class=\"link\"{}>Keep theirs</button></div>",
+            icon("alert"),
             ids("retry-edit"),
             ids("cancel-edit")
         ),
@@ -558,6 +564,12 @@ fn actions(
             icon("reply")
         );
     }
+    push!(
+        out,
+        "<button type=\"button\" title=\"Copy link\" aria-label=\"Copy link\"{}>{}</button>",
+        ids("copy-message-link"),
+        icon("link")
+    );
     if core.can_edit_message(conversation, message) {
         push!(
             out,

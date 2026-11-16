@@ -66,6 +66,12 @@ pub struct Integrations {
     pub drop_ins: Option<crate::drop_ins::DropInOptions>,
     /// The built web client served under `/web` (D47); `None` serves none.
     pub web_dir: Option<std::path::PathBuf>,
+    /// Limits on the routes before sign-in (see [`crate::throttle`]).
+    pub throttle: crate::throttle::AuthThrottle,
+    /// Requests come through a proxy that adds the client's address to `X-Forwarded-For`.
+    pub trusted_proxy: bool,
+    /// Sends invitation email (D52).
+    pub mailer: crate::mail::Mailer,
 }
 
 /// The kinds of job this server knows how to run. Integrations add theirs here.
@@ -141,6 +147,11 @@ pub async fn run(
             "created the default workspace"
         );
     }
+    if let Some(dir) = &config.brand_dir
+        && crate::branding::seed_from_dir(&pool, dir).await?
+    {
+        tracing::info!("branded the default workspace from LAZY_BRAND_DIR");
+    }
     // Say what the first visitor will find (the text is fixed; no code is ever shown).
     if db::default_workspace_is_empty(&pool).await? == Some(true) {
         if config.setup_code.is_some() {
@@ -169,6 +180,9 @@ pub async fn run(
         jobs: config.run_jobs.then(crate::jobs::WorkerOptions::default),
         drop_ins: config.drop_ins,
         web_dir: config.web_dir,
+        auth_limits: crate::throttle::AuthLimits::DEFAULT,
+        trusted_proxy: config.trusted_proxy,
+        mailer: config.mailer,
         ..IntegrationOptions::default()
     };
     let attachments = AttachmentOptions {
@@ -311,6 +325,9 @@ pub async fn serve_all(
             previews: crate::link_previews::Fetcher::new(integrations.previews),
             drop_ins: integrations.drop_ins,
             web_dir: integrations.web_dir,
+            throttle: crate::throttle::AuthThrottle::new(integrations.auth_limits),
+            trusted_proxy: integrations.trusted_proxy,
+            mailer: integrations.mailer,
         }),
         attachments: Arc::clone(&attachments),
         search,
@@ -336,9 +353,13 @@ pub async fn serve_all(
             token.cancel();
         }
     };
-    let served = axum::serve(listener, app)
-        .with_graceful_shutdown(stop)
-        .await;
+    // With the connection's address, so the limits on signing in can tell people apart.
+    let served = axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(stop)
+    .await;
 
     token.cancel();
     tasks.close();

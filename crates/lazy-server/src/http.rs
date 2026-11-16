@@ -10,7 +10,7 @@ use axum::extract::ws::WebSocketUpgrade;
 use axum::extract::{DefaultBodyLimit, FromRequest, FromRequestParts, Path, Query, Request, State};
 use axum::http::header::{AUTHORIZATION, RETRY_AFTER};
 use axum::http::request::Parts;
-use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post, put};
 use futures_util::FutureExt;
@@ -52,6 +52,7 @@ use tower_http::timeout::TimeoutLayer;
 use crate::accounts::{self, Principal};
 use crate::app::AppState;
 use crate::error::AppError;
+use crate::throttle::{ClientAddr, Gated};
 use crate::{
     admin, attachments, bootstrap, conversations, discovery, emoji, groups, logging, messages,
     notifications, onboarding, page_files, page_notes, pages, profile, realtime, search, threads,
@@ -82,6 +83,11 @@ pub fn router(state: AppState) -> Router {
             put(upload_avatar).delete(delete_avatar),
         )
         .route(paths::USER_AVATAR_ROUTE, get(download_avatar))
+        .route(
+            paths::WORKSPACE_LOGO_ROUTE,
+            put(upload_logo).delete(delete_logo).get(download_logo),
+        )
+        .route(paths::SERVER_LOGO_ROUTE, get(download_server_logo))
         .route(paths::ATTACHMENT_ROUTE, get(download_attachment))
         .route(
             paths::ATTACHMENT_THUMBNAIL_ROUTE,
@@ -301,31 +307,53 @@ async fn health() -> Json<HealthResponse> {
     })
 }
 
-async fn server_info(State(state): State<AppState>) -> Result<Json<ServerInfoResponse>, AppError> {
-    onboarding::server_info(&state).await.map(Json)
+async fn server_info(State(state): State<AppState>) -> Result<Response, AppError> {
+    let info: ServerInfoResponse = onboarding::server_info(&state).await?;
+    // It may carry the owners' look (D54): out of search results and never kept by a shared cache.
+    Ok((
+        [
+            (
+                HeaderName::from_static("x-robots-tag"),
+                HeaderValue::from_static("noindex, nofollow"),
+            ),
+            (
+                axum::http::header::CACHE_CONTROL,
+                HeaderValue::from_static("no-store"),
+            ),
+        ],
+        Json(info),
+    )
+        .into_response())
 }
 
 async fn preview_invitation(
     State(state): State<AppState>,
+    ClientAddr(address): ClientAddr,
     ApiJson(request): ApiJson<PreviewInvitationRequest>,
-) -> Result<Json<InvitationPreview>, AppError> {
-    onboarding::preview_invitation(&state, request)
+) -> Result<Json<InvitationPreview>, Gated> {
+    state.integrations.throttle.preview_attempt(address)?;
+    Ok(onboarding::preview_invitation(&state, request)
         .await
-        .map(Json)
+        .map(Json)?)
 }
 
 async fn register(
     State(state): State<AppState>,
+    ClientAddr(address): ClientAddr,
     ApiJson(request): ApiJson<RegisterRequest>,
-) -> Result<Json<SessionResponse>, AppError> {
-    accounts::register(&state, request).await.map(Json)
+) -> Result<Json<SessionResponse>, Gated> {
+    state.integrations.throttle.register_attempt(address)?;
+    Ok(accounts::register(&state, request).await.map(Json)?)
 }
 
 async fn login(
     State(state): State<AppState>,
+    ClientAddr(address): ClientAddr,
     ApiJson(request): ApiJson<LoginRequest>,
-) -> Result<Json<SessionResponse>, AppError> {
-    accounts::login(&state, request).await.map(Json)
+) -> Result<Json<SessionResponse>, Gated> {
+    crate::throttle::limited_login(&state, address, request)
+        .await
+        .map(Json)
 }
 
 async fn logout(
@@ -1410,6 +1438,73 @@ async fn download_avatar(
     profile::download_avatar(&state.pool, principal.user_id, user_id, query.v, &headers).await
 }
 
+fn logo_kind(text: &str) -> Result<lazy_domain::branding::LogoKind, AppError> {
+    lazy_domain::branding::LogoKind::parse(text)
+        .ok_or_else(|| AppError::not_found("logo not found"))
+}
+
+async fn upload_logo(
+    State(state): State<AppState>,
+    Auth(principal): Auth,
+    ApiPath((workspace_id, kind)): ApiPath<(WorkspaceId, String)>,
+    headers: HeaderMap,
+    body: axum::body::Body,
+) -> Result<Json<WorkspaceResponse>, AppError> {
+    let kind = logo_kind(&kind)?;
+    let workspace = crate::branding::set_logo(
+        &state,
+        principal.user_id,
+        workspace_id,
+        kind,
+        &headers,
+        body,
+    )
+    .await?;
+    Ok(Json(WorkspaceResponse { workspace }))
+}
+
+async fn delete_logo(
+    State(state): State<AppState>,
+    Auth(principal): Auth,
+    ApiPath((workspace_id, kind)): ApiPath<(WorkspaceId, String)>,
+) -> Result<Json<WorkspaceResponse>, AppError> {
+    let kind = logo_kind(&kind)?;
+    let workspace =
+        crate::branding::remove_logo(&state.pool, principal.user_id, workspace_id, kind).await?;
+    Ok(Json(WorkspaceResponse { workspace }))
+}
+
+async fn download_logo(
+    State(state): State<AppState>,
+    Auth(principal): Auth,
+    ApiPath((workspace_id, kind)): ApiPath<(WorkspaceId, String)>,
+    ApiQuery(query): ApiQuery<AvatarQuery>,
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
+    let kind = logo_kind(&kind)?;
+    crate::branding::download_logo(
+        &state.pool,
+        principal.user_id,
+        workspace_id,
+        kind,
+        query.v,
+        &headers,
+    )
+    .await
+}
+
+async fn download_server_logo(
+    State(state): State<AppState>,
+    ClientAddr(address): ClientAddr,
+    ApiPath(kind): ApiPath<String>,
+    ApiQuery(query): ApiQuery<AvatarQuery>,
+    headers: HeaderMap,
+) -> Result<Response, Gated> {
+    state.integrations.throttle.logo_attempt(address)?;
+    let kind = logo_kind(&kind)?;
+    Ok(onboarding::server_logo(&state, kind, query.v, &headers).await?)
+}
+
 async fn put_person_role(
     State(state): State<AppState>,
     Auth(principal): Auth,
@@ -1459,10 +1554,18 @@ async fn create_invitation(
     Auth(principal): Auth,
     ApiPath(workspace_id): ApiPath<WorkspaceId>,
     ApiJson(request): ApiJson<CreateInvitationRequest>,
-) -> Result<Json<CreatedInvitation>, AppError> {
-    admin::create_invitation(&state.pool, principal.user_id, workspace_id, request)
-        .await
-        .map(Json)
+) -> Result<Json<CreatedInvitation>, crate::throttle::Gated> {
+    // An email costs a send, so it counts against the sender's allowance before anything is made.
+    if request.email.is_some() {
+        state
+            .integrations
+            .throttle
+            .invite_email_attempt(principal.user_id.as_uuid())?;
+    }
+    let mut created =
+        admin::create_invitation(&state.pool, principal.user_id, workspace_id, request).await?;
+    admin::email_invitation(&state, principal.user_id, &mut created).await;
+    Ok(Json(created))
 }
 
 async fn revoke_invitation(

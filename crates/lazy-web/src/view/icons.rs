@@ -49,6 +49,9 @@ pub(crate) fn icon(name: &str) -> &'static str {
             r#"<path d="M20 15a3 3 0 01-3 3H9l-4 3v-3.5A3 3 0 013 15V7a3 3 0 013-3h11a3 3 0 013 3z"/>"#
         ),
         "edit" => svg!(r#"<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M14 6l4 4"/>"#),
+        "link" => svg!(
+            r#"<path d="M10 14a4 4 0 005.7 0l3-3a4 4 0 00-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 00-5.7 0l-3 3a4 4 0 005.7 5.7l1-1"/>"#
+        ),
         "delete" => svg!(r#"<path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/>"#),
         "lock" => svg!(
             r#"<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 018 0v3"/>"#
@@ -61,6 +64,13 @@ pub(crate) fn icon(name: &str) -> &'static str {
             r#"<path d="M14 3H7a2 2 0 00-2 2v14a2 2 0 002 2h10a2 2 0 002-2V8z"/><path d="M14 3v5h5"/>"#
         ),
         "arrow" => svg!(r#"<path d="M5 12h13M13 7l5 5-5 5"/>"#),
+        "eye" => svg!(
+            r#"<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/>"#
+        ),
+        "alert" => svg!(
+            r#"<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v5.5"/><circle cx="12" cy="16.2" r=".7" fill="currentColor"/>"#
+        ),
+        "clock" => svg!(r#"<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>"#),
         _ => "",
     }
 }
@@ -85,12 +95,16 @@ mod tests {
             "smile",
             "reply",
             "edit",
+            "link",
             "delete",
             "lock",
             "hash",
             "people",
             "file",
             "arrow",
+            "eye",
+            "alert",
+            "clock",
         ] {
             let svg = icon(name);
             assert!(svg.starts_with("<svg class=\"ic\""), "{name}");

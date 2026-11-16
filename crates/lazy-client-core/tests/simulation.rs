@@ -841,6 +841,7 @@ impl Sim {
                 id: lazy_domain::WorkspaceId::generate(),
                 name: String::new(),
                 settings: WorkspaceSettings::default(),
+                branding: Default::default(),
             },
             my_role: WorkspaceRole::Admin,
             other_role: WorkspaceRole::Member,
@@ -3767,12 +3768,14 @@ impl Sim {
             max_uses: request.max_uses,
             uses: 0,
             state: InvitationState::Active,
+            invitee_email: request.email.clone(),
         };
         self.invitations.insert(0, invitation.clone());
         self.codes_issued.push(code.clone());
         CreatedInvitation {
             invitation,
             code: InviteCode::new(code),
+            emailed: request.email.is_some(),
         }
     }
 
@@ -5529,7 +5532,11 @@ impl Sim {
             }
             Action::UserUpdatesWorkspace(pick) => {
                 let (name, settings) = workspace_variant(pick);
-                self.feed(Input::UpdateWorkspace { name, settings });
+                self.feed(Input::UpdateWorkspace {
+                    name,
+                    settings,
+                    branding: None,
+                });
             }
             Action::ServerSetsMyRole(pick) => {
                 let me = self.world.me.id;

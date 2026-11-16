@@ -171,7 +171,18 @@ impl SignInView {
                     } else {
                         theme.colors.border_strong
                     })
-                    .child(input.clone()),
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(div().flex_1().min_w_0().child(input.clone()))
+                    .when(input.read(cx).secret, |row| {
+                        row.child(crate::text_input::reveal_button(
+                            theme,
+                            "signin-password-reveal",
+                            "Hold to show password",
+                            input,
+                        ))
+                    }),
             )
             .into_any_element()
     }

@@ -416,6 +416,7 @@ mod tests {
                     id: WorkspaceId::generate(),
                     name: "Acme".to_owned(),
                     settings: Default::default(),
+                    branding: Default::default(),
                 },
             },
             Event::MemberRoleChanged {

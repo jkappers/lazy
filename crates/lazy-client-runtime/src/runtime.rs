@@ -88,6 +88,7 @@ fn preview_failure(error: RequestError) -> lazy_client_core::PreviewFailure {
         RequestError::Rejected(rejected) => match rejected.code {
             ErrorCode::InvitationInvalid => PreviewFailure::Invalid,
             ErrorCode::Forbidden => PreviewFailure::Closed,
+            ErrorCode::RateLimited => PreviewFailure::TooMany,
             // No such route: a server older than the question.
             ErrorCode::NotFound => PreviewFailure::Unsupported,
             _ => PreviewFailure::Failed("the server answered with an error".to_owned()),
@@ -1032,6 +1033,18 @@ impl Inner {
                         .await
                         .map(|response| ActionOutcome::Profile(response.user));
                     let kind = ActionKind::SetAvatar;
+                    inner.emit(Input::ActionResult { kind, result }).await;
+                });
+            }
+            // Logos are set from the web client (D53); the desktop app only shows the look.
+            Effect::SetWorkspaceLogo { .. } | Effect::RemoveWorkspaceLogo { .. } => {
+                let inner = self.clone();
+                self.spawn(async move {
+                    let result = Err(RequestError::Rejected(lazy_protocol::ApiError::new(
+                        lazy_protocol::ErrorCode::Forbidden,
+                        "Change the logo in the web client.",
+                    )));
+                    let kind = ActionKind::UpdateWorkspace;
                     inner.emit(Input::ActionResult { kind, result }).await;
                 });
             }

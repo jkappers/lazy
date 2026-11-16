@@ -226,6 +226,7 @@ impl World {
                     id: self.workspace,
                     name: name.into(),
                     settings: Default::default(),
+                    branding: Default::default(),
                 },
                 role,
                 conversations: vec![general],
@@ -594,6 +595,7 @@ impl World {
             max_uses: Some(25),
             uses: 0,
             state: InvitationState::Active,
+            invitee_email: None,
         }
     }
 
@@ -648,6 +650,7 @@ impl World {
                 id: self.workspace,
                 name: name.into(),
                 settings: Default::default(),
+                branding: Default::default(),
             })),
         }
     }
@@ -658,6 +661,7 @@ impl World {
             result: Ok(ActionOutcome::InvitationCreated(CreatedInvitation {
                 invitation: self.invitation(),
                 code: InviteCode::new(CODE),
+                emailed: false,
             })),
         }
     }

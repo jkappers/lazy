@@ -107,7 +107,9 @@ pub async fn set_avatar(
     if declared.is_some_and(|length| length > MAX_AVATAR_UPLOAD_BYTES as u64) {
         return Err(too_large());
     }
-    let bytes: std::sync::Arc<[u8]> = read_capped(body, MAX_AVATAR_UPLOAD_BYTES).await?.into();
+    let bytes: std::sync::Arc<[u8]> = read_capped(body, MAX_AVATAR_UPLOAD_BYTES, too_large)
+        .await?
+        .into();
     let media_type = sniff_media_type(&bytes[..bytes.len().min(32)])
         .filter(|media| is_previewable(media))
         .ok_or_else(|| {
@@ -138,7 +140,11 @@ pub async fn set_avatar(
 }
 
 /// Reads a request body, stopping with `payload_too_large` the moment it exceeds `max` bytes.
-async fn read_capped(body: Body, max: usize) -> Result<Vec<u8>, AppError> {
+pub(crate) async fn read_capped(
+    body: Body,
+    max: usize,
+    too_large: impl Fn() -> AppError,
+) -> Result<Vec<u8>, AppError> {
     let mut stream = body.into_data_stream();
     let mut out = Vec::new();
     while let Some(chunk) = stream.next().await {
