@@ -11,6 +11,7 @@
 //! The rules (who may do what) are `lazy_domain::workspace`; the server applies them to the roles
 //! it reads under the lock, and clients use them only to decide what to offer.
 
+use lazy_domain::branding::WorkspaceBranding;
 use lazy_domain::workspace::{
     DEFAULT_INVITE_TTL_SECS, MAX_ACTIVE_INVITATIONS, MAX_INVITE_TTL_SECS, MAX_INVITE_USES,
     MIN_INVITE_TTL_SECS, MemberActionError, RoleChangeError, WorkspaceSettings,
@@ -52,27 +53,29 @@ pub(crate) async fn lock_workspace(
         .ok_or_else(|| AppError::not_found("workspace not found"))
 }
 
-/// The workspace as clients see it: id, name, settings.
+/// The workspace as clients see it: id, name, settings, branding.
 pub(crate) async fn load_workspace(
     conn: &mut PgConnection,
     workspace: WorkspaceId,
 ) -> Result<Workspace, AppError> {
-    let row: Option<(String, Json<WorkspaceSettings>)> =
-        sqlx::query_as("SELECT name, settings FROM workspaces WHERE id = $1")
+    let row: Option<(String, Json<WorkspaceSettings>, Json<WorkspaceBranding>)> =
+        sqlx::query_as("SELECT name, settings, branding FROM workspaces WHERE id = $1")
             .bind(workspace.as_uuid())
             .fetch_optional(conn)
             .await?;
-    let (name, settings) = row.ok_or_else(|| AppError::not_found("workspace not found"))?;
+    let (name, settings, branding) =
+        row.ok_or_else(|| AppError::not_found("workspace not found"))?;
     Ok(Workspace {
         id: workspace,
         name,
         settings: settings.0,
+        branding: branding.0,
     })
 }
 
 /// An active member who may manage the workspace (an admin or an owner): `not_found` for anyone
 /// else outside it, `forbidden` for a member.
-async fn require_manager(
+pub(crate) async fn require_manager(
     conn: &mut PgConnection,
     workspace: WorkspaceId,
     actor: UserId,
@@ -87,7 +90,7 @@ async fn require_manager(
 
 // --- The workspace ---------------------------------------------------------------------------
 
-/// Changes the workspace's name and/or settings. Admins and owners only. Absent fields are
+/// Changes the workspace's name, settings, and/or branding. Admins and owners only. Absent fields are
 /// unchanged; asking for what already is commits nothing and announces nothing; a change appends
 /// `WorkspaceUpdated` to the whole workspace in the same transaction.
 pub async fn update_workspace(
@@ -105,19 +108,35 @@ pub async fn update_workspace(
         .as_ref()
         .map_or_else(|| current.name.clone(), |n| n.as_str().to_owned());
     let settings = request.settings.unwrap_or(current.settings);
-    if name == current.name && settings == current.settings {
+    let branding = match request.branding {
+        None => current.branding,
+        Some(asked) => {
+            asked
+                .validate()
+                .map_err(|why| AppError::invalid(why.to_string()))?;
+            // Only an upload or a removal changes a logo, so the versions are not the client's.
+            WorkspaceBranding {
+                mark_version: current.branding.mark_version,
+                wordmark_version: current.branding.wordmark_version,
+                ..asked
+            }
+        }
+    };
+    if name == current.name && settings == current.settings && branding == current.branding {
         return Ok(current);
     }
-    sqlx::query("UPDATE workspaces SET name = $2, settings = $3 WHERE id = $1")
+    sqlx::query("UPDATE workspaces SET name = $2, settings = $3, branding = $4 WHERE id = $1")
         .bind(workspace.as_uuid())
         .bind(&name)
         .bind(Json(settings))
+        .bind(Json(branding))
         .execute(&mut *tx)
         .await?;
     let updated = Workspace {
         id: workspace,
         name,
         settings,
+        branding,
     };
     events::append_all(
         &mut tx,

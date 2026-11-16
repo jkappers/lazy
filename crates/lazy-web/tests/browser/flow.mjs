@@ -361,6 +361,44 @@ await step("An address that is nothing shows the default and fixes the address",
   await bob.locator("#sidebar .conv.active").waitFor({ timeout: 15000 });
   await bob.waitForFunction(() => /\/c\/[0-9a-f-]{36}$/.test(location.pathname) && !location.pathname.includes("00000000-0000"));
 });
+await step("Workspace settings: Ada sets the look and a logo; Bob sees it live and has no settings", async () => {
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
+  const scheme = (page) => page.evaluate(() => document.documentElement.getAttribute("data-scheme"));
+  await ada.click(".sb-head .ws");
+  await ada.click("#popover [data-action=settings]");
+  await ada.locator("#settings-form").waitFor({ timeout: 5000 });
+  await ada.screenshot({ path: `${shots}/30-settings-general.png` });
+  await ada.click(".dialog [data-action=settings][data-page=branding]");
+  await ada.locator("#branding-form").waitFor({ timeout: 5000 });
+  // A preset shows on the whole page at once, before anything is saved.
+  await ada.click(".preset >> text=Midnight");
+  if ((await scheme(ada)) !== "dark") throw new Error("preview did not apply");
+  await ada.screenshot({ path: `${shots}/31-settings-branding-preview.png` });
+  // An unreadable choice says why and is not saved.
+  await ada.fill("[data-for='light.text']", "#fdfdfd");
+  await ada.locator("#dlg-status .error", { hasText: "contrast" }).waitFor({ timeout: 5000 });
+  await ada.fill("[data-for='light.text']", "#0b1218");
+  await ada.click("#branding-form button[type=submit]");
+  await bob.waitForFunction(() => document.documentElement.getAttribute("data-scheme") === "dark", null, { timeout: 8000 });
+  // A wordmark replaces the name in the side rail, for Bob as well.
+  const [chooser] = await Promise.all([ada.waitForEvent("filechooser"), ada.click("[data-action=logo-pick][data-kind=wordmark]")]);
+  await chooser.setFiles({ name: "logo.png", mimeType: "image/png", buffer: png });
+  await bob.locator("#sidebar .ws-wordmark").waitFor({ timeout: 8000 });
+  await ada.locator("#brand-logos [data-action=logo-remove][data-kind=wordmark]").waitFor({ timeout: 8000 });
+  await bob.screenshot({ path: `${shots}/32-branded-bob.png` });
+  // Bob is a member: no settings in his workspace menu.
+  await bob.click(".sb-head .ws");
+  await bob.locator("#popover .menu").waitFor();
+  if (await bob.locator("#popover [data-action=settings]").count()) throw new Error("a member was offered settings");
+  await bob.click(".sb-head .ws");
+  // Put it back.
+  await ada.click("[data-action=logo-remove][data-kind=wordmark]");
+  await bob.locator("#sidebar .ws-wordmark").waitFor({ state: "detached", timeout: 8000 });
+  await ada.click("[data-action=brand-reset]");
+  await ada.click("#branding-form button[type=submit]");
+  await bob.waitForFunction(() => !document.documentElement.hasAttribute("data-scheme"), null, { timeout: 8000 });
+  await ada.click(".dialog [data-action=close-dialog]");
+});
 await step("A phone-sized window: the sidebar slides over", async () => {
   await bob.setViewportSize({ width: 390, height: 760 });
   await bob.waitForTimeout(400);

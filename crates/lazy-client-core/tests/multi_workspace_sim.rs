@@ -138,6 +138,7 @@ impl Model {
             id: WorkspaceId::generate(),
             name: name.into(),
             settings: Default::default(),
+            branding: Default::default(),
         };
         let other = user(other);
         let mut general = channel(workspace.id, "general");

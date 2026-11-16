@@ -674,6 +674,21 @@ impl fmt::Debug for Effect {
                 .field("workspace", workspace)
                 .field("request", &Named("UpdateWorkspaceRequest"))
                 .finish(),
+            Effect::SetWorkspaceLogo {
+                workspace,
+                kind,
+                source,
+            } => f
+                .debug_struct("SetWorkspaceLogo")
+                .field("workspace", workspace)
+                .field("kind", kind)
+                .field("source", source)
+                .finish(),
+            Effect::RemoveWorkspaceLogo { workspace, kind } => f
+                .debug_struct("RemoveWorkspaceLogo")
+                .field("workspace", workspace)
+                .field("kind", kind)
+                .finish(),
             Effect::SetMemberRole {
                 workspace,
                 user,

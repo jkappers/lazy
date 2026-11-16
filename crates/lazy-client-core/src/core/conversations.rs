@@ -449,7 +449,7 @@ impl ClientCore {
         }
     }
 
-    pub(super) fn primary_workspace_id(&self) -> Option<WorkspaceId> {
+    pub fn primary_workspace_id(&self) -> Option<WorkspaceId> {
         self.scope
     }
 

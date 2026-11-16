@@ -164,6 +164,7 @@ async fn roles_and_settings_follow_the_rules_and_reach_everyone(pool: PgPool) {
             RegistrationPolicy::Open,
             ChannelCreationPolicy::AdminsOnly,
         )),
+        branding: None,
     });
     carol
         .wait_until("the new name and policy", |core| {
@@ -176,6 +177,7 @@ async fn roles_and_settings_follow_the_rules_and_reach_everyone(pool: PgPool) {
     carol.act(Input::UpdateWorkspace {
         name: Some("Mine now".to_owned()),
         settings: None,
+        branding: None,
     });
     carol
         .wait_until("a refusal", |core| {
@@ -213,6 +215,7 @@ async fn invitations_let_people_in_once_and_only_while_valid(pool: PgPool) {
             RegistrationPolicy::InviteOnly,
             ChannelCreationPolicy::Everyone,
         )),
+        branding: None,
     });
     alice
         .wait_until("invitation-only", |core| {

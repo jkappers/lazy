@@ -255,6 +255,7 @@ impl Cast {
                 id,
                 name: name.into(),
                 settings: Default::default(),
+                branding: Default::default(),
             },
             role: WorkspaceRole::Member,
             conversations: vec![Conversation {
@@ -479,6 +480,7 @@ impl Cast {
                     id: self.workspace,
                     name: "Lazy".into(),
                     settings: self.workspace_settings.get(),
+                    branding: Default::default(),
                 },
                 role: match self.emoji_mode.get() {
                     EmojiMode::Populated => WorkspaceRole::Owner,
@@ -4748,6 +4750,7 @@ fn first_run_as(
                     id: cast.workspace,
                     name: "Acme Design".into(),
                     settings: Default::default(),
+                    branding: Default::default(),
                 },
             )),
         },

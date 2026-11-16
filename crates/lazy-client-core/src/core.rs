@@ -1113,6 +1113,8 @@ impl ClientCore {
             | Input::SetAppearance(_)
             | Input::AvatarLoaded { .. }) => self.workspace_input(input, &mut out),
             input @ (Input::UpdateWorkspace { .. }
+            | Input::SetWorkspaceLogo { .. }
+            | Input::RemoveWorkspaceLogo { .. }
             | Input::SetMemberRole { .. }
             | Input::SetMemberDeactivated { .. }
             | Input::OpenInvitations

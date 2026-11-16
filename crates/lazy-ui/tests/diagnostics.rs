@@ -136,6 +136,7 @@ impl World {
                     id: self.workspace,
                     name: "Zebrafish Collective".into(),
                     settings: Default::default(),
+                    branding: Default::default(),
                 },
                 role: self.role,
                 conversations: vec![

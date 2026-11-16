@@ -7,6 +7,37 @@ use super::html::{count, esc, push};
 use super::icons::icon;
 use super::{Menu, Ui, avatar, direct_partner, presence_dot};
 
+/// What names the workspace at the top of the side rail: its wordmark if it has one, otherwise
+/// its name, with its icon in front if it has one (D53). The name stays as the image's text, so a
+/// screen reader and a failed image both still say it.
+fn workspace_title(
+    core: &ClientCore,
+    workspace: Option<lazy_domain::WorkspaceId>,
+    name: &str,
+) -> String {
+    use lazy_domain::branding::LogoKind;
+    let branding = core.workspace_branding().unwrap_or_default();
+    let Some(workspace) = workspace else {
+        return format!("<span class=\"ws-name\">{}</span>", esc(name));
+    };
+    let image = |kind: LogoKind, class: &str, alt: &str| {
+        format!(
+            "<img class=\"{class}\" src=\"{}\" alt=\"{}\">",
+            lazy_protocol::paths::workspace_logo(workspace, kind, branding.logo_version(kind)),
+            esc(alt)
+        )
+    };
+    if branding.wordmark_version > 0 {
+        return image(LogoKind::Wordmark, "ws-wordmark", name);
+    }
+    let mark = if branding.mark_version > 0 {
+        image(LogoKind::Mark, "ws-mark", "")
+    } else {
+        String::new()
+    };
+    format!("{mark}<span class=\"ws-name\">{}</span>", esc(name))
+}
+
 pub(crate) fn sidebar(core: &ClientCore, ui: &Ui) -> String {
     let mut out = String::new();
     let rail = core.workspace_rail();
@@ -14,11 +45,12 @@ pub(crate) fn sidebar(core: &ClientCore, ui: &Ui) -> String {
     let others_need_attention = rail
         .iter()
         .any(|item| !item.active && (item.attention > 0 || item.unread));
+    let name = active.map(|item| item.name.as_str()).unwrap_or("Lazy");
     push!(
         out,
-        "<div class=\"sb-head\"><button type=\"button\" class=\"ws\" data-action=\"workspace-menu\" aria-haspopup=\"menu\" aria-expanded=\"{}\"><span class=\"ws-name\">{}</span>{}<span class=\"caret\">{}</span></button></div>",
+        "<div class=\"sb-head\"><button type=\"button\" class=\"ws\" data-action=\"workspace-menu\" aria-haspopup=\"menu\" aria-expanded=\"{}\">{}{}<span class=\"caret\">{}</span></button></div>",
         ui.menu == Some(Menu::Workspace),
-        esc(active.map(|item| item.name.as_str()).unwrap_or("Lazy")),
+        workspace_title(core, active.map(|item| item.id), name),
         if others_need_attention {
             "<span class=\"dot unread\" title=\"Another workspace has unread messages\"></span>"
         } else {
@@ -191,6 +223,9 @@ pub(crate) fn workspace_menu(core: &ClientCore) -> String {
             }
         );
     }
+    if core.can_manage_workspace() {
+        out.push_str("<hr><button type=\"button\" role=\"menuitem\" data-action=\"settings\" data-page=\"general\"><span>Workspace settings…</span><span class=\"muted\">Name, rules, and branding</span></button>");
+    }
     out.push_str("</div>");
     out
 }
@@ -253,6 +288,25 @@ pub(crate) fn conversation_menu(core: &ClientCore, id: ConversationId) -> String
 mod tests {
     use super::*;
     use crate::view::testing::world;
+
+    #[test]
+    fn the_workspace_menu_offers_settings_to_managers_only() {
+        let w = world();
+        let html = workspace_menu(&w.core);
+        assert_eq!(
+            html.contains("data-action=\"settings\""),
+            w.core.can_manage_workspace(),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn the_sidebar_names_the_workspace_with_text_until_it_has_a_logo() {
+        let w = world();
+        let html = sidebar(&w.core, &Ui::default());
+        assert!(html.contains("class=\"ws-name\""));
+        assert!(!html.contains("ws-wordmark") && !html.contains("ws-mark"));
+    }
 
     #[test]
     fn the_sidebar_lists_channels_and_people() {

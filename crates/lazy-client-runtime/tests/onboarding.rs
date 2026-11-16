@@ -61,6 +61,7 @@ async fn info(State(stub): State<Arc<Stub>>) -> Response {
             protocol_version: PROTOCOL_VERSION,
             registration,
             setup_code_required,
+            branding: None,
         })
         .into_response(),
         Info::NotFound => refusal(ErrorCode::NotFound),
@@ -69,6 +70,7 @@ async fn info(State(stub): State<Arc<Stub>>) -> Response {
             protocol_version: PROTOCOL_VERSION + 1,
             registration: ServerRegistration::Open,
             setup_code_required: false,
+            branding: None,
         })
         .into_response(),
     }

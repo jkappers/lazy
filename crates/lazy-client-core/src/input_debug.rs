@@ -849,10 +849,24 @@ impl fmt::Debug for Input {
                 .debug_tuple("ChooseQuickSwitcher")
                 .field(&Named("QuickSwitcherTarget"))
                 .finish(),
-            Input::UpdateWorkspace { name, settings } => f
+            Input::UpdateWorkspace {
+                name,
+                settings,
+                branding,
+            } => f
                 .debug_struct("UpdateWorkspace")
                 .field("name", &OptText(name))
                 .field("settings", settings)
+                .field("branding", branding)
+                .finish(),
+            Input::SetWorkspaceLogo { kind, source } => f
+                .debug_struct("SetWorkspaceLogo")
+                .field("kind", kind)
+                .field("source", source)
+                .finish(),
+            Input::RemoveWorkspaceLogo { kind } => f
+                .debug_struct("RemoveWorkspaceLogo")
+                .field("kind", kind)
                 .finish(),
             Input::SetMemberRole { user_id, role } => f
                 .debug_struct("SetMemberRole")

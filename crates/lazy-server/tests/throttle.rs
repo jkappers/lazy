@@ -293,3 +293,24 @@ async fn registering_and_checking_codes_are_limited_per_address(pool: PgPool) {
     assert!(response.headers().contains_key("retry-after"));
     app.server.shutdown().await.unwrap();
 }
+
+#[sqlx::test]
+async fn the_sign_in_logos_run_out_with_a_wait(pool: PgPool) {
+    let app = start(
+        pool,
+        AuthLimits {
+            logo_per_address: rate(2),
+            ..AuthLimits::OFF
+        },
+        false,
+    )
+    .await;
+    let fetch = || app.http.get(app.url("/v1/server/logo/mark")).send();
+    // Nothing is shown, so these are the same 404 a missing logo gets; the third is refused first.
+    assert_eq!(fetch().await.unwrap().status(), 404);
+    assert_eq!(fetch().await.unwrap().status(), 404);
+    let response = fetch().await.unwrap();
+    assert_eq!(response.status(), 429);
+    assert!(response.headers().contains_key("retry-after"));
+    app.server.shutdown().await.unwrap();
+}

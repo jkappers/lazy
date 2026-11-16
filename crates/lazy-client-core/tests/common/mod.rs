@@ -128,6 +128,7 @@ impl World {
             id: WorkspaceId::generate(),
             name: "Lazy".into(),
             settings: Default::default(),
+            branding: Default::default(),
         };
         let mut channel = channel(workspace.id, "general");
         channel.is_default = true;

@@ -286,6 +286,8 @@ pub struct Config {
     pub drop_ins: Option<crate::drop_ins::DropInOptions>,
     /// The built web client (D47) to serve under `/web`; `None` serves none.
     pub web_dir: Option<PathBuf>,
+    /// A directory that brands the default workspace once (D54); see [`crate::branding::seed_from_dir`].
+    pub brand_dir: Option<PathBuf>,
     /// The server sits behind a proxy it trusts: a request's address is the last one in
     /// `X-Forwarded-For`, which the proxy added. Leave off when clients connect directly, where
     /// the header is whatever the client says. See [`crate::throttle`].
@@ -323,6 +325,7 @@ impl std::fmt::Debug for Config {
             .field("run_jobs", &self.run_jobs)
             .field("drop_ins", &self.drop_ins)
             .field("web_dir", &self.web_dir)
+            .field("brand_dir", &self.brand_dir)
             .finish()
     }
 }
@@ -349,6 +352,7 @@ impl Config {
             run_jobs: true,
             drop_ins: None,
             web_dir: None,
+            brand_dir: None,
             trusted_proxy: false,
             mailer: crate::mail::Mailer::Disabled,
         }

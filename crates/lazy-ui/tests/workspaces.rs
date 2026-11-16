@@ -163,6 +163,7 @@ impl World {
                 id,
                 name: name.into(),
                 settings: Default::default(),
+                branding: Default::default(),
             },
             role: WorkspaceRole::Member,
             conversations: vec![self.channel(id, general, "general")],

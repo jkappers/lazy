@@ -188,6 +188,14 @@ impl Runtime {
                 spawn_local(async {
                     // Best effort: the server expires the session anyway.
                     let _ = api::post_unit(paths::WEB_LOGOUT).await;
+                    // What strangers are shown may have changed while this page was open
+                    // (D54); ask again so the sign-in screen is not the old look.
+                    if let Ok(info) =
+                        api::get::<lazy_protocol::ServerInfoResponse>(paths::SERVER_INFO).await
+                    {
+                        store::save_signin_brand(info.branding.as_ref());
+                        crate::app::server_branding(info.branding);
+                    }
                 });
             }
             Effect::ForgetSession => {
@@ -204,16 +212,24 @@ impl Runtime {
                         .map_err(|_| "the server did not answer".to_owned());
                     // What the server says about taking accounts comes just before the answer,
                     // as from the desktop runtime (D29).
+                    let mut branding = None;
                     let facts = match result {
                         Ok(_) => api::get::<lazy_protocol::ServerInfoResponse>(paths::SERVER_INFO)
                             .await
                             .ok()
-                            .map(|info| ServerFacts {
-                                registration: info.registration,
-                                setup_code_required: info.setup_code_required,
+                            .map(|info| {
+                                // Remember what strangers are shown, or forget it once they
+                                // no longer are (D54). A failed check leaves it as it was.
+                                store::save_signin_brand(info.branding.as_ref());
+                                branding = info.branding;
+                                ServerFacts {
+                                    registration: info.registration,
+                                    setup_code_required: info.setup_code_required,
+                                }
                             }),
                         Err(_) => None,
                     };
+                    crate::app::server_branding(branding);
                     if this.epoch.get() != epoch {
                         return;
                     }
@@ -845,6 +861,55 @@ impl Runtime {
                 })
                 .await
                 .map(|response| ActionOutcome::Workspace(response.workspace));
+                Input::ActionResult {
+                    kind: ActionKind::UpdateWorkspace,
+                    result,
+                }
+            }),
+            Effect::SetWorkspaceLogo {
+                workspace,
+                kind,
+                source,
+            } => self.spawn(async move {
+                let path = paths::workspace_logo_upload(workspace, kind);
+                let result = match source {
+                    lazy_client_core::FileSource::Bytes(bytes) => {
+                        let answer = api::send(
+                            "PUT",
+                            &path,
+                            api::Body::Bytes {
+                                bytes: bytes.as_slice().to_vec(),
+                                content_type: "application/octet-stream".to_owned(),
+                                headers: Vec::new(),
+                            },
+                            api::UPLOAD_TIMEOUT,
+                        )
+                        .await;
+                        api::decode::<lazy_protocol::WorkspaceResponse>(
+                            answer,
+                            api::classify_failure,
+                        )
+                        .map(|response| ActionOutcome::Workspace(response.workspace))
+                    }
+                    lazy_client_core::FileSource::Path(_) => {
+                        Err(RequestError::Rejected(ApiError::new(
+                            ErrorCode::InvalidRequest,
+                            "That is not a file of this page.",
+                        )))
+                    }
+                };
+                Input::ActionResult {
+                    kind: ActionKind::UpdateWorkspace,
+                    result,
+                }
+            }),
+            Effect::RemoveWorkspaceLogo { workspace, kind } => self.spawn(async move {
+                // Idempotent: a lost answer is simply asked again.
+                let path = paths::workspace_logo_upload(workspace, kind);
+                let result =
+                    api::retry_read(|| api::delete::<lazy_protocol::WorkspaceResponse>(&path))
+                        .await
+                        .map(|response| ActionOutcome::Workspace(response.workspace));
                 Input::ActionResult {
                     kind: ActionKind::UpdateWorkspace,
                     result,

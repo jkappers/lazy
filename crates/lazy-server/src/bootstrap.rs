@@ -21,6 +21,7 @@ type Membership = (
     i64,
     String,
     sqlx::types::Json<WorkspaceSettings>,
+    sqlx::types::Json<lazy_domain::branding::WorkspaceBranding>,
 );
 
 /// The person's active memberships (`$1`), with the workspace's name, head, role and settings; the
@@ -31,7 +32,7 @@ macro_rules! membership_select {
     };
     ($extra:literal) => {
         concat!(
-            "SELECT w.id, w.name, w.event_head, wm.role, w.settings \
+            "SELECT w.id, w.name, w.event_head, wm.role, w.settings, w.branding \
              FROM workspace_members wm JOIN workspaces w ON w.id = wm.workspace_id \
              WHERE wm.user_id = $1 AND ",
             crate::access::active_member!("wm"),
@@ -121,7 +122,7 @@ pub async fn joined_workspace(
 async fn workspace_bootstrap(
     tx: &mut PgConnection,
     user_id: UserId,
-    (workspace_id, name, head, role, settings): Membership,
+    (workspace_id, name, head, role, settings, branding): Membership,
 ) -> Result<WorkspaceBootstrap, AppError> {
     let role = db::role_from_db(&role)?;
     let workspace_id = WorkspaceId::from_uuid(workspace_id);
@@ -177,6 +178,7 @@ async fn workspace_bootstrap(
             id: workspace_id,
             name,
             settings: settings.0,
+            branding: branding.0,
         },
         role,
         conversations,

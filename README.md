@@ -154,6 +154,7 @@ Set these in `.env` (Docker Compose) or in the environment, or pass them as opti
 | `LAZY_EVENT_RETENTION_DAYS` | `30` | Days of history kept. `0` keeps everything. |
 | `LAZY_MAX_ATTACHMENT_BYTES` | 25 MiB | The largest upload. |
 | `LAZY_TRUSTED_PROXY` | `false` (`true` in the Coolify file) | Set it when a reverse proxy (Traefik, Caddy, nginx) sits in front of the server. Signing in, registering, and checking a code are limited per address, and behind a proxy the address is the last one in `X-Forwarded-For`. Without it everyone behind the proxy shares one allowance; with it and no proxy, a client can claim any address. |
+| `LAZY_BRAND_DIR` | unset | A folder with `branding.json` (download it from Workspace settings, Branding) and optional `mark.png` and `wordmark.png` (JPEG and WebP too). The first start gives the workspace that look, including the sign-in screen when the file says `"show_on_sign_in": true`. Later changes in the app win; a file that is not valid stops the server (D54). |
 | `LAZY_SMTP_URL`, `LAZY_MAIL_FROM` | unset | Send invitation email (D52). Set both or neither: `smtps://user:pass@host:465` (or `smtp://localhost:1025` for a local catcher) and a sender such as `Lazy <invites@example.com>`. Unset, an admin who types an address is shown the invite link to send themself. |
 | `LAZY_LOG`, `LAZY_LOG_FORMAT` | `info,sqlx=warn`, `text` | Logging. Passwords, codes, and message text are never logged. |
 

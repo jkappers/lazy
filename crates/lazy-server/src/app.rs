@@ -147,6 +147,11 @@ pub async fn run(
             "created the default workspace"
         );
     }
+    if let Some(dir) = &config.brand_dir
+        && crate::branding::seed_from_dir(&pool, dir).await?
+    {
+        tracing::info!("branded the default workspace from LAZY_BRAND_DIR");
+    }
     // Say what the first visitor will find (the text is fixed; no code is ever shown).
     if db::default_workspace_is_empty(&pool).await? == Some(true) {
         if config.setup_code.is_some() {

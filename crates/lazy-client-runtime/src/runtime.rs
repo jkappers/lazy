@@ -931,6 +931,18 @@ impl Inner {
                     inner.emit(Input::ActionResult { kind, result }).await;
                 });
             }
+            // Logos are set from the web client (D53); the desktop app only shows the look.
+            Effect::SetWorkspaceLogo { .. } | Effect::RemoveWorkspaceLogo { .. } => {
+                let inner = self.clone();
+                self.spawn(async move {
+                    let result = Err(RequestError::Rejected(lazy_protocol::ApiError::new(
+                        lazy_protocol::ErrorCode::Forbidden,
+                        "Change the logo in the web client.",
+                    )));
+                    let kind = ActionKind::UpdateWorkspace;
+                    inner.emit(Input::ActionResult { kind, result }).await;
+                });
+            }
             Effect::FetchAvatar { user, version } => self.fetch_avatar(user, version),
             Effect::ForgetAvatars { users } => self.forget_avatars(users),
             Effect::PersistActiveWorkspace(workspace) => {

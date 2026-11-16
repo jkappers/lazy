@@ -828,6 +828,19 @@ pub enum Input {
     UpdateWorkspace {
         name: Option<String>,
         settings: Option<WorkspaceSettings>,
+        /// The new look (D53). The logo versions in it are the server's.
+        branding: Option<lazy_domain::branding::WorkspaceBranding>,
+    },
+    /// Set the workspace's logo from a picture (admins and owners; the runtime reads it). Progress
+    /// and failure are `action(ActionKind::UpdateWorkspace)`, as for the other changes to the
+    /// workspace itself.
+    SetWorkspaceLogo {
+        kind: lazy_domain::branding::LogoKind,
+        source: FileSource,
+    },
+    /// Remove one of the workspace's logos (also `action(ActionKind::UpdateWorkspace)`).
+    RemoveWorkspaceLogo {
+        kind: lazy_domain::branding::LogoKind,
     },
     /// Set a person's role. Progress and failure are `action(ActionKind::SetMemberRole(user))`.
     SetMemberRole {

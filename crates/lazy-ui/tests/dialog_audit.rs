@@ -140,6 +140,7 @@ impl World {
                     id: self.workspace,
                     name: "Lazy Labs".into(),
                     settings: Default::default(),
+                    branding: Default::default(),
                 },
                 role: WorkspaceRole::Owner,
                 conversations: vec![

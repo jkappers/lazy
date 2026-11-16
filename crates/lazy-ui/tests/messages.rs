@@ -114,6 +114,7 @@ impl World {
                     id: self.workspace,
                     name: "Lazy".into(),
                     settings: Default::default(),
+                    branding: Default::default(),
                 },
                 role,
                 conversations: vec![Conversation {

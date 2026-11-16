@@ -849,6 +849,7 @@ impl OnboardingView {
         let input = Input::UpdateWorkspace {
             name: Some(name.as_str().to_owned()),
             settings: None,
+            branding: None,
         };
         self.model.update(cx, |model, cx| model.dispatch(input, cx));
         cx.notify();

@@ -841,6 +841,7 @@ impl Sim {
                 id: lazy_domain::WorkspaceId::generate(),
                 name: String::new(),
                 settings: WorkspaceSettings::default(),
+                branding: Default::default(),
             },
             my_role: WorkspaceRole::Admin,
             other_role: WorkspaceRole::Member,
@@ -5527,7 +5528,11 @@ impl Sim {
             }
             Action::UserUpdatesWorkspace(pick) => {
                 let (name, settings) = workspace_variant(pick);
-                self.feed(Input::UpdateWorkspace { name, settings });
+                self.feed(Input::UpdateWorkspace {
+                    name,
+                    settings,
+                    branding: None,
+                });
             }
             Action::ServerSetsMyRole(pick) => {
                 let me = self.world.me.id;

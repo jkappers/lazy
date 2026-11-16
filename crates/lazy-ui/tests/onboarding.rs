@@ -226,6 +226,7 @@ impl World {
                     id: self.workspace,
                     name: name.into(),
                     settings: Default::default(),
+                    branding: Default::default(),
                 },
                 role,
                 conversations: vec![general],
@@ -649,6 +650,7 @@ impl World {
                 id: self.workspace,
                 name: name.into(),
                 settings: Default::default(),
+                branding: Default::default(),
             })),
         }
     }

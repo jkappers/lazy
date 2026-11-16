@@ -105,6 +105,10 @@ pub(crate) struct App {
     url_synced: Cell<bool>,
     /// Which composer the file chooser is for.
     attach_target: Cell<Option<ComposerTarget>>,
+    /// Which logo the logo chooser is for.
+    attach_logo: Cell<Option<lazy_domain::branding::LogoKind>>,
+    /// The look on the page now: its stylesheet, forced scheme, and logo versions.
+    applied_brand: RefCell<Option<AppliedBrand>>,
     /// Where the emoji picker was opened, to place it.
     picker_anchor: RefCell<Option<Element>>,
 }
@@ -115,6 +119,14 @@ thread_local! {
 
 fn app() -> Option<Rc<App>> {
     APP.with(|app| app.borrow().clone())
+}
+
+/// The look the server shows before sign-in, or none (D53). Drawn only while signed out.
+pub(crate) fn server_branding(branding: Option<lazy_domain::branding::WorkspaceBranding>) {
+    if let Some(app) = app() {
+        app.ui.borrow_mut().sign_in_brand = branding;
+        app.request_frame();
+    }
 }
 
 /// Queues an input for the core and handles the queue.
@@ -140,6 +152,126 @@ fn document() -> Document {
     web_sys::window()
         .and_then(|window| window.document())
         .expect("a document")
+}
+
+/// What the page shows of the workspace's branding.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AppliedBrand {
+    css: String,
+    scheme: Option<&'static str>,
+    logos: (u32, u32),
+    title: Option<String>,
+}
+
+thread_local! {
+    /// The workspace's stylesheets: `brand` (saved) and `preview` (being edited), in that order.
+    static SHEETS: RefCell<HashMap<&'static str, JsValue>> = RefCell::new(HashMap::new());
+}
+
+/// Sets, or with `None` removes, one of the workspace's stylesheets. They are constructed
+/// stylesheets adopted by the document, because the page's content security policy allows no
+/// inline `<style>` (D47); adopted sheets come after the page's own, so they override it.
+fn set_sheet(name: &'static str, css: Option<&str>) {
+    use js_sys::{Array, Function, Reflect};
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    SHEETS.with(|sheets| {
+        let mut sheets = sheets.borrow_mut();
+        match css {
+            Some(css) => {
+                if !sheets.contains_key(name) {
+                    let made = Reflect::get(&window, &"CSSStyleSheet".into())
+                        .ok()
+                        .and_then(|ctor| ctor.dyn_into::<Function>().ok())
+                        .and_then(|ctor| Reflect::construct(&ctor, &Array::new()).ok());
+                    match made {
+                        Some(sheet) => {
+                            sheets.insert(name, sheet);
+                        }
+                        // A browser without constructable stylesheets keeps the built-in look.
+                        None => return,
+                    }
+                }
+                if let Some(sheet) = sheets.get(name)
+                    && let Some(replace) = Reflect::get(sheet, &"replaceSync".into())
+                        .ok()
+                        .and_then(|f| f.dyn_into::<Function>().ok())
+                {
+                    let _ = replace.call1(sheet, &JsValue::from_str(css));
+                }
+            }
+            None => {
+                sheets.remove(name);
+            }
+        }
+        let adopted = Array::new();
+        for key in ["brand", "preview"] {
+            if let Some(sheet) = sheets.get(key) {
+                adopted.push(sheet);
+            }
+        }
+        let _ = Reflect::set(&document(), &"adoptedStyleSheets".into(), &adopted);
+    });
+}
+
+fn set_scheme(scheme: Option<&str>) {
+    if let Some(root) = document().document_element() {
+        match scheme {
+            Some(scheme) => {
+                let _ = root.set_attribute("data-scheme", scheme);
+            }
+            None => {
+                let _ = root.remove_attribute("data-scheme");
+            }
+        }
+    }
+}
+
+/// Puts a look on the page: its stylesheet, and the forced color scheme (or none, to follow the
+/// system). The built-in stylesheet stays; this one overrides its colors.
+fn set_look(css: &str, scheme: Option<&str>) {
+    set_sheet("brand", Some(css));
+    set_scheme(scheme);
+}
+
+/// Shows a look that is not saved yet, over the saved one; `None` takes it away and goes back to
+/// the saved look's scheme.
+fn set_preview(look: Option<(String, Option<&'static str>)>, saved: Option<&'static str>) {
+    match look {
+        Some((css, scheme)) => {
+            set_sheet("preview", Some(&css));
+            set_scheme(scheme);
+        }
+        None => {
+            set_sheet("preview", None);
+            set_scheme(saved);
+        }
+    }
+}
+
+/// Colors the preset swatches: `data-colors` holds three colors, which the page's content
+/// security policy does not let an inline `style` attribute carry, so they are set through the
+/// element's style object instead.
+fn paint_swatches(root: &Element) {
+    let Ok(swatches) = root.query_selector_all(".swatch[data-colors]") else {
+        return;
+    };
+    for index in 0..swatches.length() {
+        if let Some(swatch) = swatches
+            .item(index)
+            .and_then(|n| n.dyn_into::<HtmlElement>().ok())
+            && let Some(colors) = swatch.get_attribute("data-colors")
+        {
+            let parts: Vec<&str> = colors.split(',').collect();
+            if let [a, b, c] = parts[..] {
+                let _ = swatch.style().set_property(
+                    "background",
+                    &format!("linear-gradient(90deg,{a} 0 33%,{b} 33% 66%,{c} 66%)"),
+                );
+            }
+        }
+    }
 }
 
 fn by_id(id: &str) -> Option<Element> {
@@ -186,6 +318,8 @@ pub(crate) fn start() {
         focus_after: Cell::new(None),
         url_synced: Cell::new(false),
         attach_target: Cell::new(None),
+        attach_logo: Cell::new(None),
+        applied_brand: RefCell::new(None),
         picker_anchor: RefCell::new(None),
     });
     let runtime = Runtime::new(Rc::new(dispatch));
@@ -193,6 +327,15 @@ pub(crate) fn start() {
     *app.runtime.borrow_mut() = Some(runtime);
     APP.with(|slot| *slot.borrow_mut() = Some(app.clone()));
     listen();
+    // Start in the look last shown, until the workspace says what it is now.
+    // A page that will ask for a sign-in starts in what strangers are shown, not in a past
+    // member's look (D54).
+    let cached = if startup.session_restored {
+        crate::store::branding()
+    } else {
+        crate::store::signin_brand().unwrap_or_default()
+    };
+    set_look(&cached.css(), cached.scheme.forced());
     // An invite link opens the join form with its code in and checked.
     if let Some(search) = web_sys::window().and_then(|window| window.location().search().ok()) {
         let code = invite_code_from(search.trim_start_matches('?'));
@@ -572,6 +715,7 @@ impl App {
                 };
                 let facts = self.core.borrow().server_facts();
                 self.show_screen(Screen::SignIn { path, facts });
+                self.draw_sign_in_brand();
                 if ask_server {
                     // What the server says about taking accounts shapes which paths are offered.
                     self.dispatch(Input::CheckServer);
@@ -761,7 +905,83 @@ impl App {
         }
     }
 
+    /// Puts the workspace's branding on the page when it changed: colors, the browser tab's icon
+    /// and title. Remembers it for the next page load.
+    fn apply_branding(&self) {
+        let core = self.core.borrow();
+        let Some(branding) = core.workspace_branding() else {
+            return;
+        };
+        let name = core
+            .workspace_rail()
+            .into_iter()
+            .find(|item| item.active)
+            .map(|item| item.name);
+        let branded =
+            !branding.is_default_look() || branding.mark_version + branding.wordmark_version > 0;
+        let now = AppliedBrand {
+            css: branding.css(),
+            scheme: branding.scheme.forced(),
+            logos: (branding.mark_version, branding.wordmark_version),
+            title: if branded { name } else { None },
+        };
+        if self.applied_brand.borrow().as_ref() == Some(&now) {
+            return;
+        }
+        set_look(&now.css, now.scheme);
+        crate::store::save_branding(&branding);
+        let document = document();
+        document.set_title(now.title.as_deref().unwrap_or("Lazy"));
+        if let (Some(link), Some(workspace)) = (
+            document.query_selector("link[rel=icon]").ok().flatten(),
+            core.primary_workspace_id(),
+        ) {
+            if branding.mark_version > 0 {
+                let href = lazy_protocol::paths::workspace_logo(
+                    workspace,
+                    lazy_domain::branding::LogoKind::Mark,
+                    branding.mark_version,
+                );
+                let _ = link.set_attribute("href", &href);
+                let _ = link.set_attribute("type", "image/png");
+            } else {
+                let _ = link.set_attribute("href", "favicon.svg");
+                let _ = link.set_attribute("type", "image/svg+xml");
+            }
+        }
+        *self.applied_brand.borrow_mut() = Some(now);
+    }
+
+    /// The sign-in screen in the workspace's look, when the owners show it there: its colors,
+    /// and its wordmark or icon in place of the product name.
+    fn draw_sign_in_brand(&self) {
+        use lazy_domain::branding::LogoKind;
+        // What is on the page before sign-in: what the server says strangers see, or until it has
+        // answered the same as last time. A member's look is never used here (D54).
+        let brand = self
+            .ui
+            .borrow()
+            .sign_in_brand
+            .or_else(crate::store::signin_brand);
+        let look = brand.unwrap_or_default();
+        *self.applied_brand.borrow_mut() = None;
+        set_look(&look.css(), look.scheme.forced());
+        let html = match brand {
+            Some(b) if b.wordmark_version > 0 => format!(
+                "<img class=\"brand-logo\" src=\"{}\" alt=\"Sign in\">",
+                lazy_protocol::paths::server_logo(LogoKind::Wordmark, b.wordmark_version)
+            ),
+            Some(b) if b.mark_version > 0 => format!(
+                "<img class=\"brand-logo mark\" src=\"{}\" alt=\"Sign in\">",
+                lazy_protocol::paths::server_logo(LogoKind::Mark, b.mark_version)
+            ),
+            _ => "Lazy".to_owned(),
+        };
+        self.patch("signin-brand", html);
+    }
+
     fn draw_shell(self: &Rc<Self>) {
+        self.apply_branding();
         let core = self.core.borrow();
         let ui = self.ui.borrow();
         self.patch("sidebar", view::sidebar::sidebar(&core, &ui));
@@ -1050,6 +1270,7 @@ impl App {
                 match &ui.dialog {
                     Some(dialog) => {
                         overlay.set_inner_html(&view::dialogs::shell(&core, dialog));
+                        paint_swatches(&overlay);
                         if let Some(field) = overlay
                             .query_selector(".dialog input")
                             .ok()
@@ -1070,6 +1291,12 @@ impl App {
                     "dlg-status",
                     view::dialogs::account_status(&core, *page, ui.password_changed),
                 );
+            }
+            if let Dialog::Settings(page) = dialog {
+                self.patch("dlg-status", view::settings::status(&core));
+                if *page == view::SettingsPage::Branding {
+                    self.patch("brand-logos", view::settings::logos(&core));
+                }
             }
             if let Dialog::CreateChannel = dialog {
                 self.patch(
@@ -1309,6 +1536,18 @@ impl App {
             Some(Dialog::CreateChannel) => self.dispatch(Input::DismissAction(
                 lazy_client_core::ActionKind::CreateChannel,
             )),
+            Some(Dialog::Settings(_)) => {
+                // A look tried but not saved goes away with the dialog.
+                let saved = self
+                    .core
+                    .borrow()
+                    .workspace_branding()
+                    .map(|b| b.scheme.forced());
+                set_preview(None, saved.flatten());
+                self.dispatch(Input::DismissAction(
+                    lazy_client_core::ActionKind::UpdateWorkspace,
+                ));
+            }
             Some(Dialog::Account(_)) => {
                 {
                     let mut ui = self.ui.borrow_mut();
@@ -1575,6 +1814,54 @@ impl App {
         self.request_frame();
     }
 
+    fn set_logo(self: &Rc<Self>, kind: lazy_domain::branding::LogoKind, file: web_sys::File) {
+        let this = self.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let Ok(buffer) = wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await else {
+                return;
+            };
+            let bytes = js_sys::Uint8Array::new(&buffer).to_vec();
+            this.dispatch(Input::SetWorkspaceLogo {
+                kind,
+                source: FileSource::Bytes(FileBytes::new(bytes)),
+            });
+        });
+    }
+
+    /// Fills the branding form from a `branding.json` and shows it, or says why it cannot be used.
+    fn load_branding_file(self: &Rc<Self>, file: web_sys::File) {
+        let this = self.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let Ok(buffer) = wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await else {
+                return;
+            };
+            let bytes = js_sys::Uint8Array::new(&buffer).to_vec();
+            let loaded = String::from_utf8(bytes)
+                .map_err(|_| "That file is not a Lazy branding file.".to_owned())
+                .and_then(|text| view::settings::branding_from_file(&text));
+            match loaded {
+                Ok(branding) => {
+                    this.fill_branding_form(branding);
+                    if let Some(show) = by_id("branding-form")
+                        .and_then(|form| {
+                            form.query_selector("[name=\"show_on_sign_in\"]")
+                                .ok()
+                                .flatten()
+                        })
+                        .and_then(|e| e.dyn_into::<HtmlInputElement>().ok())
+                    {
+                        show.set_checked(branding.show_on_sign_in);
+                    }
+                    this.preview_branding();
+                }
+                Err(message) => this.patch(
+                    "dlg-status",
+                    format!("<span class=\"error\">{}</span>", view::html::esc(&message)),
+                ),
+            }
+        });
+    }
+
     fn attach(self: &Rc<Self>, target: ComposerTarget, files: web_sys::FileList) {
         let files: Vec<web_sys::File> = (0..files.length()).filter_map(|i| files.get(i)).collect();
         if files.is_empty() {
@@ -1812,6 +2099,62 @@ impl App {
                 if let Some(page) = view::AccountPage::parse(&attr("page")) {
                     self.ui.borrow_mut().menu = None;
                     self.open_dialog(Dialog::Account(page));
+                }
+            }
+            "settings" => {
+                if let Some(page) = view::SettingsPage::parse(&attr("page")) {
+                    self.ui.borrow_mut().menu = None;
+                    if self.core.borrow().can_manage_workspace() {
+                        self.open_dialog(Dialog::Settings(page));
+                    }
+                }
+            }
+            "brand-preset" => {
+                let index: usize = attr("index").parse().unwrap_or(0);
+                if let Some(preset) = lazy_domain::branding::PRESETS.get(index) {
+                    self.fill_branding_form(preset.branding);
+                    self.preview_branding();
+                }
+            }
+            "brand-reset" => {
+                self.fill_branding_form(lazy_domain::branding::WorkspaceBranding::default());
+                self.preview_branding();
+            }
+            "brand-export" => match self.read_branding_form() {
+                Ok(branding) => {
+                    let text = view::settings::branding_file(branding);
+                    let href = format!(
+                        "data:application/json;charset=utf-8,{}",
+                        js_sys::encode_uri_component(&text)
+                    );
+                    if let Ok(link) = document().create_element("a") {
+                        let _ = link.set_attribute("href", &href);
+                        let _ = link.set_attribute("download", "branding.json");
+                        if let Ok(link) = link.dyn_into::<HtmlElement>() {
+                            link.click();
+                        }
+                    }
+                }
+                Err(message) => self.patch(
+                    "dlg-status",
+                    format!("<span class=\"error\">{}</span>", view::html::esc(&message)),
+                ),
+            },
+            "brand-import" => {
+                if let Some(chooser) = input("brand-file") {
+                    chooser.set_value("");
+                    chooser.click();
+                }
+            }
+            "logo-pick" | "logo-remove" => {
+                if let Some(kind) = lazy_domain::branding::LogoKind::parse(&attr("kind")) {
+                    if action == "logo-remove" {
+                        self.dispatch(Input::RemoveWorkspaceLogo { kind });
+                    } else if let Some(chooser) = input("logo-input") {
+                        self.attach_logo.set(Some(kind));
+                        chooser.set_value("");
+                        chooser.click();
+                    }
                 }
             }
             "workspace-menu" => {
@@ -2123,6 +2466,7 @@ impl App {
                     self.dispatch(Input::UpdateWorkspace {
                         name: Some(name),
                         settings: None,
+                        branding: None,
                     });
                 } else {
                     self.dispatch(Input::CreateWorkspace { name });
@@ -2147,6 +2491,25 @@ impl App {
                     description: String::new(),
                 });
             }
+            "settings-form" => {
+                let get = |name: &str| field(name).map(|f| f.value());
+                self.dispatch(Input::UpdateWorkspace {
+                    name: get("name"),
+                    settings: Some(view::settings::settings_from_form(&get)),
+                    branding: None,
+                });
+            }
+            "branding-form" => match self.read_branding_form() {
+                Ok(branding) => self.dispatch(Input::UpdateWorkspace {
+                    name: None,
+                    settings: None,
+                    branding: Some(branding),
+                }),
+                Err(message) => self.patch(
+                    "dlg-status",
+                    format!("<span class=\"error\">{}</span>", view::html::esc(&message)),
+                ),
+            },
             "profile-form" => self.dispatch(Input::UpdateProfile {
                 display_name: Some(value("display_name")),
             }),
@@ -2171,7 +2534,141 @@ impl App {
         }
     }
 
+    /// The branding form as it stands, on top of the saved branding (which keeps the logos).
+    fn read_branding_form(&self) -> Result<lazy_domain::branding::WorkspaceBranding, String> {
+        let base = self.core.borrow().workspace_branding().unwrap_or_default();
+        let Some(form) = by_id("branding-form") else {
+            return Ok(base);
+        };
+        let get = |name: &str| {
+            let field = form
+                .query_selector(&format!("[name=\"{name}\"]"))
+                .ok()
+                .flatten()?
+                .dyn_into::<HtmlInputElement>()
+                .ok();
+            match field {
+                Some(field) if field.type_() == "checkbox" => {
+                    Some(if field.checked() { "true" } else { "false" }.to_owned())
+                }
+                Some(field) => Some(field.value()),
+                // A `select`.
+                None => form
+                    .query_selector(&format!("select[name=\"{name}\"]"))
+                    .ok()
+                    .flatten()
+                    .and_then(|e| e.dyn_into::<web_sys::HtmlSelectElement>().ok())
+                    .map(|s| s.value()),
+            }
+        };
+        view::settings::branding_from_form(base, &get)
+    }
+
+    /// Writes a look into the branding form's fields.
+    fn fill_branding_form(&self, branding: lazy_domain::branding::WorkspaceBranding) {
+        let Some(form) = by_id("branding-form") else {
+            return;
+        };
+        let set = |name: &str, value: &str| {
+            if let Some(element) = form
+                .query_selector(&format!("[name=\"{name}\"]"))
+                .ok()
+                .flatten()
+            {
+                if let Ok(field) = element.clone().dyn_into::<HtmlInputElement>() {
+                    field.set_value(value);
+                } else if let Ok(select) = element.dyn_into::<web_sys::HtmlSelectElement>() {
+                    select.set_value(value);
+                }
+            }
+            if let Some(hex) = form
+                .query_selector(&format!("[data-for=\"{name}\"]"))
+                .ok()
+                .flatten()
+                .and_then(|e| e.dyn_into::<HtmlInputElement>().ok())
+            {
+                hex.set_value(value);
+            }
+        };
+        for (scheme, palette) in [("light", branding.light), ("dark", branding.dark)] {
+            set(&format!("{scheme}.accent"), &palette.accent.to_string());
+            set(&format!("{scheme}.sidebar"), &palette.sidebar.to_string());
+            set(&format!("{scheme}.surface"), &palette.surface.to_string());
+            set(&format!("{scheme}.text"), &palette.text.to_string());
+        }
+        set(
+            "scheme",
+            match branding.scheme {
+                lazy_domain::branding::Scheme::Auto => "auto",
+                lazy_domain::branding::Scheme::Light => "light",
+                lazy_domain::branding::Scheme::Dark => "dark",
+            },
+        );
+        set(
+            "radius",
+            match branding.radius {
+                lazy_domain::branding::Radius::Sharp => "sharp",
+                lazy_domain::branding::Radius::Soft => "soft",
+                lazy_domain::branding::Radius::Round => "round",
+            },
+        );
+    }
+
+    /// Shows the branding form's look on the whole page while it is being edited, or says why it
+    /// cannot be used.
+    fn preview_branding(&self) {
+        let saved = self
+            .core
+            .borrow()
+            .workspace_branding()
+            .and_then(|b| b.scheme.forced());
+        match self.read_branding_form() {
+            Ok(branding) => {
+                // A default look has no stylesheet of its own, so the preview needs the saved
+                // one taken away: an empty override is not enough when the saved look is not.
+                set_preview(Some((branding.css(), branding.scheme.forced())), saved);
+                self.patch("dlg-status", String::new());
+            }
+            Err(message) => self.patch(
+                "dlg-status",
+                format!("<span class=\"error\">{}</span>", view::html::esc(&message)),
+            ),
+        }
+    }
+
     fn on_input(self: &Rc<Self>, target: &Element) {
+        if let Some(field) = target.dyn_ref::<HtmlInputElement>()
+            && target.closest("#branding-form").ok().flatten().is_some()
+        {
+            // The color picker and its hex box follow each other.
+            if field.type_() == "color" {
+                let name = field.name();
+                if let Some(hex) = by_id("branding-form")
+                    .and_then(|f| {
+                        f.query_selector(&format!("[data-for=\"{name}\"]"))
+                            .ok()
+                            .flatten()
+                    })
+                    .and_then(|e| e.dyn_into::<HtmlInputElement>().ok())
+                {
+                    hex.set_value(&field.value());
+                }
+            } else if let Some(name) = field.get_attribute("data-for")
+                && lazy_domain::branding::Rgb::parse(field.value().trim()).is_ok()
+                && let Some(color) = by_id("branding-form")
+                    .and_then(|f| {
+                        f.query_selector(&format!("[name=\"{name}\"]"))
+                            .ok()
+                            .flatten()
+                    })
+                    .and_then(|e| e.dyn_into::<HtmlInputElement>().ok())
+            {
+                color.set_value(field.value().trim());
+            }
+            // A hex box that is half typed has no color yet: the picker keeps the last good one.
+            self.preview_branding();
+            return;
+        }
         match target.id().as_str() {
             id @ ("draft" | "thread-draft") => self.typed(id),
             "invite-code" => {
@@ -2374,7 +2871,9 @@ const SHELL: &str = r#"<div class="shell" id="shell">
 </div>
 <div id="overlay"></div>
 <div id="popover" class="popover"></div>
-<input type="file" id="file-input" multiple hidden>"#;
+<input type="file" id="file-input" multiple hidden>
+<input type="file" id="logo-input" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
+<input type="file" id="brand-file" accept="application/json,.json" hidden>"#;
 
 /// Puts `rows` in `container`, replacing only the rows whose markup changed and moving the rest.
 /// `shown` is what the container holds, and becomes `rows`.
@@ -2693,6 +3192,38 @@ fn listen() {
         "change",
         Box::new(|event: Event| {
             let Some(app) = app() else { return };
+            if let Some(target) = event.target().and_then(|t| t.dyn_into::<Element>().ok())
+                && target.closest("#branding-form").ok().flatten().is_some()
+                && target
+                    .dyn_ref::<HtmlInputElement>()
+                    .is_none_or(|f| f.type_() == "checkbox")
+            {
+                // A select or the checkbox.
+                app.preview_branding();
+                return;
+            }
+            if let Some(chooser) = event
+                .target()
+                .and_then(|t| t.dyn_into::<HtmlInputElement>().ok())
+                .filter(|t| t.id() == "brand-file")
+            {
+                if let Some(file) = chooser.files().and_then(|files| files.get(0)) {
+                    app.load_branding_file(file);
+                }
+                return;
+            }
+            if let Some(logo) = event
+                .target()
+                .and_then(|t| t.dyn_into::<HtmlInputElement>().ok())
+                .filter(|t| t.id() == "logo-input")
+            {
+                if let (Some(kind), Some(files)) = (app.attach_logo.take(), logo.files())
+                    && let Some(file) = files.get(0)
+                {
+                    app.set_logo(kind, file);
+                }
+                return;
+            }
             let Some(chooser) = event
                 .target()
                 .and_then(|t| t.dyn_into::<HtmlInputElement>().ok())

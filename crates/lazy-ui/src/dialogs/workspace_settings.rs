@@ -202,7 +202,14 @@ impl WorkspaceSettingsDialog {
         let settings = self.settings_change();
         self.saved = false;
         self.model.update(cx, |model, cx| {
-            model.dispatch(Input::UpdateWorkspace { name, settings }, cx)
+            model.dispatch(
+                Input::UpdateWorkspace {
+                    name,
+                    settings,
+                    branding: None,
+                },
+                cx,
+            )
         });
     }
 

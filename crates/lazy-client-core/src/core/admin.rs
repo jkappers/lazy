@@ -7,17 +7,19 @@
 //! and says why. Creating an invitation is the exception to repeating: it is never repeated, and
 //! an unknown outcome is reconciled by listing.
 
+use lazy_domain::branding::{LogoKind, MAX_LOGO_UPLOAD_BYTES, WorkspaceBranding};
 use lazy_domain::workspace::{
     MAX_ACTIVE_INVITATIONS, MAX_INVITE_TTL_SECS, MAX_INVITE_USES, MIN_INVITE_TTL_SECS,
     WorkspaceSettings, check_member_action, check_role_change,
 };
-use lazy_domain::{InvitationId, UserId, WorkspaceName, WorkspaceRole};
+use lazy_domain::{InvitationId, UserId, WorkspaceId, WorkspaceName, WorkspaceRole};
 use lazy_protocol::{
     CreateInvitationRequest, CreatedInvitation, ErrorCode, Invitation, InvitationList,
     ServerRegistration, SetDeactivatedRequest, SetRoleRequest, UpdateWorkspaceRequest, Workspace,
 };
 
 use crate::admin::{CreatedInvite, InvitationsView};
+use crate::attachments::FileSource;
 use crate::change::{Change, Output};
 use crate::effect::Effect;
 use crate::input::Input;
@@ -103,6 +105,11 @@ impl ClientCore {
             .unwrap_or_default()
     }
 
+    /// The branding of the person's workspace (the built-in look before one is known).
+    pub fn workspace_branding(&self) -> Option<WorkspaceBranding> {
+        self.primary_workspace().map(|info| info.workspace.branding)
+    }
+
     /// The person's role in their workspace, as it stands now.
     pub fn my_role(&self) -> Option<WorkspaceRole> {
         self.primary_workspace().map(|info| info.role)
@@ -156,7 +163,13 @@ impl ClientCore {
 
     pub(super) fn admin_input(&mut self, input: Input, out: &mut Output) {
         match input {
-            Input::UpdateWorkspace { name, settings } => self.update_workspace(name, settings, out),
+            Input::UpdateWorkspace {
+                name,
+                settings,
+                branding,
+            } => self.update_workspace(name, settings, branding, out),
+            Input::SetWorkspaceLogo { kind, source } => self.set_workspace_logo(kind, source, out),
+            Input::RemoveWorkspaceLogo { kind } => self.remove_workspace_logo(kind, out),
             Input::SetMemberRole { user_id, role } => self.set_member_role(user_id, role, out),
             Input::SetMemberDeactivated {
                 user_id,
@@ -195,6 +208,7 @@ impl ClientCore {
         &mut self,
         name: Option<String>,
         settings: Option<WorkspaceSettings>,
+        branding: Option<WorkspaceBranding>,
         out: &mut Output,
     ) {
         let kind = ActionKind::UpdateWorkspace;
@@ -212,8 +226,13 @@ impl ClientCore {
                 Err(error) => return self.fail_action(kind, error.to_string(), out),
             },
         };
-        if name.is_none() && settings.is_none() {
+        if name.is_none() && settings.is_none() && branding.is_none() {
             return;
+        }
+        if let Some(branding) = &branding
+            && let Err(error) = branding.validate()
+        {
+            return self.fail_action(kind, error.to_string(), out);
         }
         let Some(workspace) = self.primary_workspace_id() else {
             return self.fail_action(kind, "Your workspace hasn't loaded yet.", out);
@@ -221,7 +240,71 @@ impl ClientCore {
         if self.begin_action(kind, out) {
             out.effects.push(Effect::UpdateWorkspace {
                 workspace,
-                request: UpdateWorkspaceRequest { name, settings },
+                request: UpdateWorkspaceRequest {
+                    name,
+                    settings,
+                    branding,
+                },
+            });
+        }
+    }
+
+    /// Shared by the logo changes: whether one may start, and the workspace it is for.
+    fn start_logo_change(&mut self, out: &mut Output) -> Option<WorkspaceId> {
+        let kind = ActionKind::UpdateWorkspace;
+        if self.action(kind) == &ActionState::InFlight || !self.ready_to_administer() {
+            return None;
+        }
+        if !self.can_manage_workspace() {
+            let message = "Only admins and owners can change the workspace.";
+            self.fail_action(kind, message, out);
+            return None;
+        }
+        let Some(workspace) = self.primary_workspace_id() else {
+            self.fail_action(kind, "Your workspace hasn't loaded yet.", out);
+            return None;
+        };
+        Some(workspace)
+    }
+
+    fn set_workspace_logo(&mut self, logo: LogoKind, source: FileSource, out: &mut Output) {
+        let kind = ActionKind::UpdateWorkspace;
+        let Some(workspace) = self.start_logo_change(out) else {
+            return;
+        };
+        if let FileSource::Bytes(bytes) = &source
+            && bytes.len() > MAX_LOGO_UPLOAD_BYTES
+        {
+            let text = format!(
+                "That logo is too large. A logo can be at most {} MiB.",
+                MAX_LOGO_UPLOAD_BYTES / (1024 * 1024)
+            );
+            return self.fail_action(kind, text, out);
+        }
+        if self.begin_action(kind, out) {
+            out.effects.push(Effect::SetWorkspaceLogo {
+                workspace,
+                kind: logo,
+                source,
+            });
+        }
+    }
+
+    fn remove_workspace_logo(&mut self, logo: LogoKind, out: &mut Output) {
+        let kind = ActionKind::UpdateWorkspace;
+        let Some(workspace) = self.start_logo_change(out) else {
+            return;
+        };
+        if self
+            .workspace_branding()
+            .is_none_or(|branding| branding.logo_version(logo) == 0)
+        {
+            return;
+        }
+        if self.begin_action(kind, out) {
+            out.effects.push(Effect::RemoveWorkspaceLogo {
+                workspace,
+                kind: logo,
             });
         }
     }
@@ -686,6 +769,13 @@ pub(super) fn admin_error(kind: ActionKind, error: &RequestError) -> String {
         (ErrorCode::NotFound, ActionKind::RevokeInvitation(_)) => {
             "That invitation no longer exists.".to_owned()
         }
+        (ErrorCode::UnsupportedMedia, ActionKind::UpdateWorkspace) => {
+            "That logo can't be used. Choose a PNG, JPEG, WebP, or GIF picture.".to_owned()
+        }
+        (ErrorCode::PayloadTooLarge, ActionKind::UpdateWorkspace) => format!(
+            "That logo is too large. A logo can be at most {} MiB.",
+            MAX_LOGO_UPLOAD_BYTES / (1024 * 1024)
+        ),
         (ErrorCode::Forbidden, ActionKind::UpdateWorkspace) => {
             said.unwrap_or_else(|| "Only admins and owners can change the workspace.".to_owned())
         }

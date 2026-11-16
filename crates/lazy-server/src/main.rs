@@ -159,6 +159,10 @@ struct ServeArgs {
     /// serves none.
     #[arg(long, env = "LAZY_WEB_DIR")]
     web_dir: Option<std::path::PathBuf>,
+    /// A directory with `branding.json` and optional `mark.*` and `wordmark.*` images that brands
+    /// the default workspace the first time the server starts (D54). Later edits in the app win.
+    #[arg(long, env = "LAZY_BRAND_DIR")]
+    brand_dir: Option<std::path::PathBuf>,
     /// The largest attachment, in bytes.
     #[arg(long, env = "LAZY_MAX_ATTACHMENT_BYTES", default_value_t = lazy_domain::attachment::MAX_ATTACHMENT_BYTES)]
     max_attachment_bytes: u64,
@@ -297,6 +301,7 @@ async fn serve(args: ServeArgs) -> Result<(), lazy_server::AppError> {
     config.public_url = public_url(args.public_url, args.default_public_url);
     config.attachments_dir = args.attachments_dir;
     config.web_dir = args.web_dir.filter(|dir| !dir.as_os_str().is_empty());
+    config.brand_dir = args.brand_dir.filter(|dir| !dir.as_os_str().is_empty());
     config.max_attachment_bytes = args.max_attachment_bytes;
     config.credential_keys = args.keys.keys()?;
     config.run_jobs = args.run_jobs;

@@ -27,7 +27,7 @@ web-sys = { version = "0.3", features = [
     "AbortController", "AbortSignal", "Blob", "BlobPropertyBag", "ClipboardEvent", "CloseEvent",
     "console", "DataTransfer", "Document", "DomRect", "DomTokenList", "Element", "Event",
     "EventTarget", "File", "FileList", "FocusEvent", "Headers", "HtmlElement", "HtmlInputElement",
-    "HtmlTextAreaElement", "InputEvent", "KeyboardEvent", "Location", "MessageEvent", "MouseEvent",
+    "HtmlTextAreaElement", "HtmlSelectElement", "HtmlHeadElement", "InputEvent", "KeyboardEvent", "Location", "MessageEvent", "MouseEvent",
     "Node", "NodeList", "Request", "RequestCredentials", "RequestInit", "Response", "Storage",
     "Url", "Clipboard", "WebSocket", "Window", "Notification", "NotificationOptions", "NotificationPermission",
     "VisibilityState", "ScrollBehavior", "ScrollIntoViewOptions", "ScrollLogicalPosition",

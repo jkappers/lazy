@@ -184,6 +184,7 @@ impl World {
                     id: self.workspace,
                     name: "Lazy".into(),
                     settings: self.settings.get(),
+                    branding: Default::default(),
                 },
                 role,
                 conversations,
@@ -709,6 +710,7 @@ fn the_dialog_follows_a_change_made_elsewhere_and_closes_when_the_person_is_demo
                     registration: RegistrationPolicy::InviteOnly,
                     ..Default::default()
                 },
+                branding: Default::default(),
             },
         },
     );

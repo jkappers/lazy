@@ -89,6 +89,10 @@ pub(crate) fn shell(core: &ClientCore, dialog: &Dialog) -> String {
             account = account_shell(core, *page);
             ("Your account", account.as_str())
         }
+        Dialog::Settings(page) => {
+            account = super::settings::shell(core, *page);
+            ("Workspace settings", account.as_str())
+        }
         Dialog::Browse => (
             "Channels",
             "<div class=\"dlg-row\"><input id=\"browse-q\" type=\"search\" placeholder=\"Search channels\" autocomplete=\"off\" aria-label=\"Search channels\"><button type=\"button\" class=\"primary\" data-action=\"create-channel\">Create channel</button></div>",
@@ -127,7 +131,7 @@ pub(crate) fn body(core: &ClientCore, clock: &dyn Clock, dialog: &Dialog) -> Str
         Dialog::NewMessage { picked } => people(core, picked),
         Dialog::Search => search(core, clock),
         Dialog::Switcher { query, highlighted } => switcher(core, query, *highlighted),
-        Dialog::Account(_) => String::new(),
+        Dialog::Account(_) | Dialog::Settings(_) => String::new(),
     }
 }
 

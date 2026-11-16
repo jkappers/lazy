@@ -285,6 +285,7 @@ mod tests {
             id: WorkspaceId::generate(),
             name: "W".into(),
             settings: Default::default(),
+            branding: Default::default(),
         };
         let conversations = timelines.iter().map(|(c, _)| c.clone()).collect();
         let timelines = timelines

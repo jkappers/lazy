@@ -9,6 +9,7 @@ pub(crate) mod dialogs;
 pub(crate) mod document;
 pub(crate) mod html;
 pub(crate) mod icons;
+pub(crate) mod settings;
 pub(crate) mod sidebar;
 pub(crate) mod signin;
 pub(crate) mod suggest;
@@ -82,6 +83,32 @@ pub(crate) enum Dialog {
     },
     /// The person's own account: their profile, or their password.
     Account(AccountPage),
+    /// The workspace's name, rules, and look (admins and owners).
+    Settings(SettingsPage),
+}
+
+/// A page of the workspace settings dialog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SettingsPage {
+    General,
+    Branding,
+}
+
+impl SettingsPage {
+    pub(crate) fn id(self) -> &'static str {
+        match self {
+            SettingsPage::General => "general",
+            SettingsPage::Branding => "branding",
+        }
+    }
+
+    pub(crate) fn parse(id: &str) -> Option<SettingsPage> {
+        match id {
+            "general" => Some(SettingsPage::General),
+            "branding" => Some(SettingsPage::Branding),
+            _ => None,
+        }
+    }
 }
 
 /// A page of the account dialog.
@@ -119,6 +146,8 @@ impl Dialog {
             Dialog::Switcher { .. } => "switcher",
             Dialog::Account(AccountPage::Profile) => "account-profile",
             Dialog::Account(AccountPage::Security) => "account-security",
+            Dialog::Settings(SettingsPage::General) => "settings-general",
+            Dialog::Settings(SettingsPage::Branding) => "settings-branding",
         }
     }
 }
@@ -203,6 +232,8 @@ pub(crate) struct Ui {
     /// An invitation code from the page's address, asked about once the form is up.
     pub invite: String,
     pub invite_to_preview: bool,
+    /// The look the server shows before sign-in, when the workspace's owners chose to (D53).
+    pub sign_in_brand: Option<lazy_domain::branding::WorkspaceBranding>,
     /// The server has been asked how it takes accounts.
     pub server_asked: bool,
     /// The person just made an account to set up a workspace: the guided steps, if any.
@@ -600,6 +631,7 @@ pub(crate) mod testing {
                     id: workspace,
                     name: "Lazy".to_owned(),
                     settings: Default::default(),
+                    branding: Default::default(),
                 },
                 role: WorkspaceRole::Member,
                 conversations: vec![channel, dm],

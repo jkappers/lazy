@@ -30,7 +30,7 @@ fn masthead(moss: Option<&str>) -> String {
         format!("<img class=\"moss\" src=\"{file}\" alt=\"\" width=\"104\" height=\"104\">")
     });
     format!(
-        "<main class=\"signin\"><div class=\"card\"><header class=\"masthead\">{moss}<div class=\"brand\">Lazy</div><p class=\"tagline\">Good work. Easy conversation.</p></header>"
+        "<main class=\"signin\"><div class=\"card\"><header class=\"masthead\">{moss}<div class=\"brand\" id=\"signin-brand\">Lazy</div><p class=\"tagline\">Good work. Easy conversation.</p></header>"
     )
 }
 

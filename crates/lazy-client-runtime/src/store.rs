@@ -571,6 +571,7 @@ mod tests {
             id: WorkspaceId::generate(),
             name: "W".into(),
             settings: Default::default(),
+            branding: Default::default(),
         };
         let mut conversations = Vec::new();
         let mut cached = Vec::new();

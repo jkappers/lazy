@@ -264,6 +264,7 @@ async fn bootstrap(State(s): State<Arc<Stub>>, headers: HeaderMap) -> Response {
                 id: s.workspace,
                 name: "Stub".into(),
                 settings: Default::default(),
+                branding: Default::default(),
             },
             role: WorkspaceRole::Member,
             conversations: vec![conversation(s.workspace, "general")],
@@ -573,6 +574,7 @@ async fn admin_api(
         id: s.workspace,
         name: "Stub".into(),
         settings: Default::default(),
+        branding: Default::default(),
     };
     if let Some(name) = body["name"].as_str() {
         workspace.name = name.into();
@@ -636,6 +638,7 @@ async fn profile_api(
             id,
             name: name.into(),
             settings: Default::default(),
+            branding: Default::default(),
         };
         Json(lazy_protocol::JoinedWorkspace {
             workspace: WorkspaceBootstrap {
@@ -2018,6 +2021,7 @@ fn sample_cache(cursor: i64, messages: usize) -> ContentCache {
         id: WorkspaceId::generate(),
         name: "Cached workspace".into(),
         settings: Default::default(),
+        branding: Default::default(),
     };
     let conversation = conversation(workspace.id, "general");
     let timeline = CachedTimeline {
@@ -4806,6 +4810,7 @@ fn changing_the_workspace_a_role_or_a_deactivation_is_one_put_or_patch_with_the_
             request: lazy_protocol::UpdateWorkspaceRequest {
                 name: Some(lazy_domain::WorkspaceName::parse("Acme").unwrap()),
                 settings: Some(settings),
+                branding: None,
             },
         },
         action_result(ActionKind::UpdateWorkspace),

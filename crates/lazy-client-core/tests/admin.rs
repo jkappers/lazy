@@ -231,6 +231,7 @@ fn a_name_is_checked_here_and_one_request_carries_the_change() {
     let out = fx.driver.send(Input::UpdateWorkspace {
         name: Some("  Acme Inc  ".into()),
         settings: Some(settings),
+        branding: None,
     });
     assert_eq!(fx.state(ActionKind::UpdateWorkspace), ActionState::InFlight);
     let [Effect::UpdateWorkspace { workspace, request }] = out
@@ -249,6 +250,7 @@ fn a_name_is_checked_here_and_one_request_carries_the_change() {
     let out = fx.driver.send(Input::UpdateWorkspace {
         name: Some("Other".into()),
         settings: None,
+        branding: None,
     });
     assert!(no_requests(&out));
 }
@@ -260,6 +262,7 @@ fn a_blank_or_long_name_and_an_empty_change_send_nothing() {
         let out = fx.driver.send(Input::UpdateWorkspace {
             name: Some(name.into()),
             settings: None,
+            branding: None,
         });
         assert!(no_requests(&out), "{name:?}");
         assert!(matches!(
@@ -273,6 +276,7 @@ fn a_blank_or_long_name_and_an_empty_change_send_nothing() {
     let out = fx.driver.send(Input::UpdateWorkspace {
         name: None,
         settings: None,
+        branding: None,
     });
     assert!(no_requests(&out));
     assert_eq!(fx.state(ActionKind::UpdateWorkspace), ActionState::Idle);
@@ -284,6 +288,7 @@ fn a_member_cannot_change_the_workspace() {
     let out = fx.driver.send(Input::UpdateWorkspace {
         name: Some("Mine now".into()),
         settings: None,
+        branding: None,
     });
     assert!(no_requests(&out));
     assert!(matches!(
@@ -298,6 +303,7 @@ fn the_answer_replaces_the_name_and_settings_and_is_cached() {
     fx.driver.send(Input::UpdateWorkspace {
         name: Some("Acme".into()),
         settings: None,
+        branding: None,
     });
     let mut workspace = fx.world.workspace.clone();
     workspace.name = "Acme".into();
@@ -325,6 +331,7 @@ fn a_refusal_keeps_what_was_shown_and_says_why() {
     fx.driver.send(Input::UpdateWorkspace {
         name: Some("Acme".into()),
         settings: None,
+        branding: None,
     });
     let out = fx.answer(
         ActionKind::UpdateWorkspace,
@@ -346,6 +353,7 @@ fn a_refusal_keeps_what_was_shown_and_says_why() {
     let out = fx.driver.send(Input::UpdateWorkspace {
         name: Some("Acme".into()),
         settings: None,
+        branding: None,
     });
     assert_eq!(
         requests_of(&out, |e| matches!(e, Effect::UpdateWorkspace { .. })),

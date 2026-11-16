@@ -15,6 +15,7 @@ pub mod app_events;
 pub mod apps;
 pub mod attachments;
 pub mod bootstrap;
+pub mod branding;
 pub mod commands;
 pub mod config;
 pub mod connectors;
